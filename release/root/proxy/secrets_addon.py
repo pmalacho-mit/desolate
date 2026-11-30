@@ -86,6 +86,7 @@ def _read_token() -> str:
     try:
         with open(TOKEN_PATH) as handle:
             token = handle.read().strip()
+        # as-proxy.ts's LINK_TOKEN (T1 compares them)
         return token if re.fullmatch(r"[0-9a-f]{64}", token) else ""
     except OSError:
         return ""

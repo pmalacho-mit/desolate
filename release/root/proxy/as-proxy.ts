@@ -364,13 +364,37 @@ export const hasProxyUser = (domain: string) =>
 /** The token a workspace's proxy shows its domain's secrets proxy: made once, in the
  *  domain's directory (its proxies' to read, nobody else's). */
 export const linkTokenFile = (domain: string) => `${proxyDomainDir(domain)}/link-token`;
+/** A token's shape: 32 random bytes in hex. secrets_addon.py's _read_token repeats it (T1:
+ *  proxy-launcher.test.ts). */
+export const LINK_TOKEN = /^[0-9a-f]{64}$/;
+
+/** The token in `file`, or "" when there is none to use. Read by the domain's proxies in a
+ *  directory the root's user owns: so only a plain file named there, never one a link or a
+ *  second name leads to (another file this user may read, a FIFO that would hold the read),
+ *  and only a token's shape of what it holds. */
+export const readLinkToken = (file: string): string => {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  let fd: number;
+  try {
+    fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch {
+    return "";
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) return "";
+    const token = fs.readFileSync(fd, "utf8").trim();
+    return LINK_TOKEN.test(token) ? token : "";
+  } catch {
+    return "";
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
 export const ensureLinkToken = (domain: string) => {
   const file = linkTokenFile(domain);
-  try {
-    if (/^[0-9a-f]{64}$/.test(fs.readFileSync(file, "utf8").trim())) return;
-  } catch {
-    /* none yet */
-  }
+  if (readLinkToken(file)) return;
   const temp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(temp, randomBytes(32).toString("hex") + "\n", { mode: 0o640 });
   fs.renameSync(temp, file);

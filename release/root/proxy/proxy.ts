@@ -31,7 +31,7 @@ import { printable } from "../../shared/text.ts";
 import type { Sniffed } from "../../shared/sniff.ts";
 import { ROOT } from "../layout.ts";
 import type { Running } from "./secrets.ts";
-import { listenerUid, proxyOutDir, VM_NAME } from "./as-proxy.ts";
+import { linkTokenFile, listenerUid, proxyOutDir, readLinkToken, VM_NAME } from "./as-proxy.ts";
 import { AUDIT_MIB, auditWriter } from "./audit.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
@@ -530,14 +530,12 @@ const handle = async (client: Socket, head: string) => {
     // bytes begin after this exchange).
     // And the domain's token: the secrets proxy listens on the root VM's loopback, where any
     // user of the VM can connect, and substitutes only for a connection that shows it.
-    let token = "";
-    try {
-      token = fs.readFileSync(`${DOMAIN_DIR}/link-token`, "utf8").trim();
-    } catch {
+    // (Read as as-proxy.ts says: the directory is the root's user's.)
+    const token = readLinkToken(linkTokenFile(domain!));
+    if (!token)
       return refuse(
         `${host} is a host of one of this domain's secrets, and its handoff token cannot be read`,
       );
-    }
     upstream.write(handoff(address, workspace, host, token));
     let reply = "";
     const onReply = (chunk: Buffer) => {

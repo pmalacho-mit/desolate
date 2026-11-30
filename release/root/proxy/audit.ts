@@ -15,12 +15,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isSlug } from "../../shared/names.ts";
-import { define, mebibytes, valueOf } from "../../shared/settings.ts";
+import { define, mebibytes } from "../../shared/settings.ts";
 import { ROOT } from "../layout.ts";
 import { proxyOutDir } from "./as-proxy.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
-import type { setEnv } from "../../.harness/env.ts";
 import type { emptyRoot, namesIn, readIn, writeIn } from "../../.harness/root-state.ts";
 
 const MiB = 1024 * 1024;
@@ -54,12 +53,6 @@ export const AUDIT_MIB = define({
   default: fromDisk,
   parse: mebibytes(4, 65536),
   why: "How much of each domain's audit log (what its workspaces reached, and the verdict) the root VM keeps on its disk; `net log` and `net recommend` read what is kept. Unset, 1/256 of the root VM's disk, from 16 MiB to 4 GiB.",
-});
-
-/** What a proxy is started with, so that every writer of a domain's log keeps the same
- *  budget: the setting's value now, as its variable. */
-export const auditEnv = (): Record<string, string> => ({
-  [AUDIT_MIB.env]: String(valueOf(AUDIT_MIB)),
 });
 
 /** The files of the series in `dir`, oldest first, by their number. Before the series, a
@@ -285,14 +278,6 @@ declare namespace auditDomains {
       Invoke<typeof writeIn, [where: "proxies", name: "out/Not_A_Slug/audit-1.log", text: ""]>,
     ],
     Expect<Invoke<typeof auditDomains>, "=", ["acme"]>
-  >;
-}
-
-declare namespace auditEnv {
-  /** what every writer is started with: the root's value, so all of them keep one budget */
-  export type Passed = Given<
-    Invoke<typeof setEnv, [name: "DESOLATE_PROXY_AUDIT_MIB", value: "1g"]>,
-    Expect<Invoke<typeof auditEnv>, "=", { DESOLATE_PROXY_AUDIT_MIB: "1024" }>
   >;
 }
 

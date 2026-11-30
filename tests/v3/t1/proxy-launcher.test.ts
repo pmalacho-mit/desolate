@@ -9,8 +9,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
-import { LAUNCHER, NODE } from "../../../release/root/proxy/as-proxy.ts";
+import { after, describe, it } from "node:test";
+import { LAUNCHER, LINK_TOKEN, NODE, readLinkToken } from "../../../release/root/proxy/as-proxy.ts";
 
 const START = path.resolve(import.meta.dirname, "../../../release/root/start.sh");
 const VISUDO = ["/usr/sbin/visudo", "/usr/bin/visudo"].find((file) => fs.existsSync(file));
@@ -63,4 +63,53 @@ describe("T1 the root's user runs only as-proxy.ts as a domain's proxies' user",
       assert.notEqual(parses("lima ALL=(%desolate-proxies NOPASSWD: ALL\n"), 0, "control");
     },
   );
+});
+
+describe("T1 a domain's proxies read its handoff token only from the file itself", () => {
+  // The token's directory is the root's user's: it could name another file there, one the
+  // proxies' user reads and it does not (the domain's secret values).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desolate-token-"));
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const token = "0123456789abcdef".repeat(4);
+  const at = (name: string) => path.join(dir, name);
+  fs.writeFileSync(at("values.json"), `{ "secrets": { "A-SECRET": { "value": "${token}" } } }\n`);
+  fs.writeFileSync(at("bare-value"), `${token}\n`);
+
+  it("a plain file with a token's shape is read (the control)", () => {
+    fs.writeFileSync(at("link-token"), `${token}\n`);
+    assert.equal(readLinkToken(at("link-token")), token);
+  });
+  it("a link, to a token or to the values, is not followed", () => {
+    fs.symlinkSync(at("bare-value"), at("to-token"));
+    fs.symlinkSync(at("values.json"), at("to-values"));
+    assert.equal(readLinkToken(at("to-token")), "");
+    assert.equal(readLinkToken(at("to-values")), "");
+  });
+  it("a second name of another file is not read", () => {
+    fs.linkSync(at("bare-value"), at("hard"));
+    assert.equal(readLinkToken(at("hard")), "");
+  });
+  it("a file that is not a token's shape is no token, its content not given back", () => {
+    fs.writeFileSync(at("json"), fs.readFileSync(at("values.json")));
+    fs.writeFileSync(at("big"), `${token}\n${" ".repeat(200)}`);
+    assert.equal(readLinkToken(at("json")), "");
+    assert.equal(readLinkToken(at("big")), "");
+  });
+  it("a FIFO or a directory is refused, without waiting on it", () => {
+    assert.equal(spawnSync("mkfifo", [at("fifo")]).status, 0);
+    fs.mkdirSync(at("dir"));
+    const started = Date.now();
+    assert.equal(readLinkToken(at("fifo")), "");
+    assert.equal(readLinkToken(at("dir")), "");
+    assert.ok(Date.now() - started < 1000);
+  });
+  it("secrets_addon.py's copy of the shape is LINK_TOKEN", () => {
+    const addon = fs.readFileSync(
+      path.resolve(path.dirname(START), "proxy/secrets_addon.py"),
+      "utf8",
+    );
+    const copy = /re\.fullmatch\(r"([^"]+)", token\)/.exec(addon);
+    assert.ok(copy, "the add-on checks the token with re.fullmatch");
+    assert.equal(`^${copy[1]}$`, LINK_TOKEN.source);
+  });
 });
