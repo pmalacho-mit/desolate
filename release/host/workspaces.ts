@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EXIT, refuse } from "../shared/exit.ts";
+import { EXIT, meant, refuse } from "../shared/exit.ts";
 import {
   devHostname,
   editorHostname,
@@ -460,6 +460,73 @@ const stepInVm = (plan: WorkspacePlan, argv: string[], shown: Shown) =>
     });
   });
 
+/** A step the workspace's VM failed (start.sh, init.ts), as a refusal: what it said, as
+ *  fromVm shows it, and, when its last line is a `fix:` (as start.sh ends a refusal), that
+ *  line as the fix. A refusal, not an Error, so the person is shown no stack of this program.
+ *  (The fix line is the VM's text, printed where the VM's own output would put it anyway.) */
+const refusedInVm = (plan: WorkspacePlan, what: string, summary: string, said: RunResult) => {
+  const text = vmText(said.stderr || said.stdout);
+  const fix = /\n\s*fix: (.+)$/.exec(text);
+  return refuse(
+    `${summary}: ${fromVm(plan, what, fix ? text.slice(0, fix.index) : text, 10)}`,
+    fix?.[1] ?? "desolate doctor",
+  );
+};
+
+declare namespace refusedInVm {
+  type Plan = {
+    domain: "acme";
+    workspace: "w1";
+    vm: "dsl-main-ddb30a57cc";
+    title: "w1";
+    checkouts: [];
+  };
+  /** the VM's own refusal, its reason and its fix, as desolate's; the control: a failure with
+   *  no fix line keeps all it said, and gets doctor */
+  export type Refuses = [
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          f: typeof refusedInVm,
+          args: [
+            plan: Plan,
+            what: "services",
+            summary: "the workspace's services did not start",
+            said: {
+              code: 1;
+              stdout: "";
+              stderr: "start.sh: this workspace's VM was made before 2026-11-12\n  fix: desolate rm acme/w1, then desolate up acme\n";
+            },
+          ],
+        ]
+      >,
+      "=",
+      {
+        message: "the workspace's services did not start: start.sh: this workspace's VM was made before 2026-11-12";
+        fix: "desolate rm acme/w1, then desolate up acme";
+        code: 1;
+      }
+    >,
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          f: typeof refusedInVm,
+          args: [
+            plan: Plan,
+            what: "services",
+            summary: "it failed",
+            said: { code: 1; stdout: "apt: E: no space left\n"; stderr: "" },
+          ],
+        ]
+      >,
+      "=",
+      { message: "it failed: apt: E: no space left"; fix: "desolate doctor"; code: 1 }
+    >,
+  ];
+}
+
 /** What `up` and `start` add for an editor that was not listening yet when they went on. */
 const STILL_STARTING = "   (still starting: it opens once it listens)";
 
@@ -500,9 +567,7 @@ export const startServices = async (plan: WorkspacePlan) => {
   );
   step("its services (start.sh)");
   if (services.code !== 0)
-    throw new Error(
-      `the workspace's services did not start: ${fromVm(plan, "services", services.stderr || services.stdout, 10)}`,
-    );
+    refusedInVm(plan, "services", "the workspace's services did not start", services);
   // Its key, for what it asks of the host through the root (host/spawn.ts).
   await (await import("./spawn.ts")).giveIdentity(b, plan.vm);
   // start.sh puts the user in the docker group; what the host runs next must have it.
@@ -514,9 +579,7 @@ export const startServices = async (plan: WorkspacePlan) => {
   );
   step("its checkouts (init.ts)");
   if (init.code !== 0)
-    throw new Error(
-      `the workspace could not make its checkouts: ${fromVm(plan, "checkouts", init.stderr || init.stdout, 10)}`,
-    );
+    refusedInVm(plan, "checkouts", "the workspace could not make its checkouts", init);
   // A docker daemon only where one is wanted: a checkout with a spec (start.sh says how).
   if (plan.checkouts.some((c) => locateSpec(paths.domainRepos(plan.domain), c)))
     await b.exec(
@@ -891,9 +954,21 @@ export const up = async (
 
 export const list = async (out: Out, json: boolean, only?: string) => {
   const b = backend();
-  const domains = (await rootctl("domain.list", {}, { quiet: true })).domains.filter(
-    (d) => !only || d.slug === only,
-  );
+  // One domain, or one workspace (`<domain>/<workspace>`), or every one.
+  const [slug, name] = (only ?? "").split("/");
+  const all = (await rootctl("domain.list", {}, { quiet: true })).domains;
+  const domains = all
+    .filter((d) => !only || d.slug === slug)
+    .map((d) =>
+      name ? { ...d, workspaces: d.workspaces.filter((w) => w.workspace === name) } : d,
+    );
+  if (only && !domains.some((d) => !name || d.workspaces.length)) {
+    const names = all.flatMap((d) => [
+      d.slug,
+      ...d.workspaces.map((w) => `${w.domain}/${w.workspace}`),
+    ]);
+    refuse(`there is no domain or workspace '${only}'${meant(only, names)}`, "desolate list");
+  }
   const vms = new Map((await b.list()).map((vm) => [vm.name, vm.status]));
   const view = domains.map((d) => ({
     domain: d.slug,
@@ -945,6 +1020,84 @@ export const list = async (out: Out, json: boolean, only?: string) => {
   }
 };
 
+declare namespace list {
+  type Listed = {
+    "domain.list": [
+      {
+        slug: "acme";
+        title: "acme";
+        repos: [];
+        createdAt: "2026-11-16T09:00:00Z";
+        workspaces: [
+          {
+            domain: "acme";
+            workspace: "w1";
+            vm: "dsl-main-ddb30a57cc";
+            title: "w1";
+            checkouts: [];
+            fetch: false;
+            createdAt: "2026-11-16T09:00:00Z";
+            state: "up";
+          },
+        ];
+      },
+    ];
+  };
+  /** a domain or a workspace that is not there is refused, with the names near it, and never
+   *  answered "no domains yet"; the control, a workspace that is there, is listed */
+  export type NotThere = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof rootAnswers, [answers: Listed]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof list, args: [out: typeof collect, json: false, only: "acm"]]
+        >,
+        "=",
+        {
+          message: "there is no domain or workspace 'acm': did you mean acme?";
+          fix: "desolate list";
+          code: 1;
+        }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof list, args: [out: typeof collect, json: false, only: "acme/w2"]]
+        >,
+        "matches",
+        { message: "there is no domain or workspace 'acme/w2': did you mean acme/w1?" }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof list, args: [out: typeof collect, json: false, only: "zzz"]]
+        >,
+        "matches",
+        { message: "there is no domain or workspace 'zzz'" }
+      >,
+      Given<
+        [
+          Invoke<typeof said>,
+          Invoke<typeof list, [out: typeof collect, json: false, only: "acme/w1"]>,
+        ],
+        Expect<
+          Invoke<typeof said>,
+          "=",
+          [
+            'acme  "acme"  (no repositories: desolate domain acme add --repo <owner>/<repo>)',
+            "  acme/w1  missing    started by you",
+          ]
+        >
+      >,
+    ]
+  >;
+}
+
 /** Every running workspace gets its proxy and its link again. A workspace's proxy lives in
  *  the root VM, so a root VM that was restarted left each running workspace with no way out
  *  at all, while `list` still said "running" (found on the M1). Bootstrap calls this.
@@ -963,15 +1116,19 @@ export const editorTokenEpoch = async (vm: string) => {
  *  One whose mark cannot be read is stale then: it is made again. */
 const editorTokenStale = async (vm: string) => retiredAt() > 0 && stale(await editorTokenEpoch(vm));
 
-export const reconnectRunning = async (): Promise<number> => {
+export const reconnectRunning = async (): Promise<{ count: number; wereUp: string[] }> => {
   const b = backend();
   const running = new Set(
     (await b.list()).filter((vm) => vm.status === "running").map((vm) => vm.name),
   );
   let count = 0;
+  // Its record says up, its VM is not running: it stopped without desolate (a restart of the
+  // Mac, a crash), since `stop` and `down` record it stopped. Named for the person to start.
+  const wereUp: string[] = [];
   for (const d of (await rootctl("domain.list", {}, { quiet: true })).domains)
     for (const w of d.workspaces) {
       // (A record naming a VM that is not its own workspace's is not in the list: replies.ts.)
+      if (!running.has(w.vm) && w.state === "up") wereUp.push(`${w.domain}/${w.workspace}`);
       if (!running.has(w.vm)) continue;
       await ensureProxyUser(w.domain);
       const proxy = await rootctl(
@@ -1008,8 +1165,77 @@ export const reconnectRunning = async (): Promise<number> => {
       await (await import("./editor-defaults.ts")).applyTo(w.vm);
       count += 1;
     }
-  return count;
+  return { count, wereUp };
 };
+
+declare namespace reconnectRunning {
+  /** after a restart: a workspace recorded up whose VM is stopped, or gone, is named; one
+   *  recorded stopped (by desolate stop or down) is not */
+  export type NamesWhatWasUp = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof rootAnswers,
+        [
+          answers: {
+            "domain.list": [
+              {
+                slug: "acme";
+                title: "acme";
+                repos: [];
+                createdAt: "2026-11-16T09:00:00Z";
+                workspaces: [
+                  {
+                    domain: "acme";
+                    workspace: "w1";
+                    vm: "dsl-main-ddb30a57cc";
+                    title: "w1";
+                    checkouts: [];
+                    fetch: false;
+                    createdAt: "2026-11-16T09:00:00Z";
+                    state: "up";
+                  },
+                  {
+                    domain: "acme";
+                    workspace: "w2";
+                    vm: "dsl-main-41eb634ef1";
+                    title: "w2";
+                    checkouts: [];
+                    fetch: false;
+                    createdAt: "2026-11-16T09:00:00Z";
+                    state: "stopped";
+                  },
+                  {
+                    domain: "acme";
+                    workspace: "w3";
+                    vm: "dsl-main-7c9fb0e8c5";
+                    title: "w3";
+                    checkouts: [];
+                    fetch: false;
+                    createdAt: "2026-11-16T09:00:00Z";
+                    state: "up";
+                  },
+                ];
+              },
+            ];
+          },
+        ]
+      >,
+      Invoke<
+        typeof vmAnswers,
+        [
+          answers: {
+            list: [
+              { name: "dsl-main-ddb30a57cc"; status: "stopped"; labels: {} },
+              { name: "dsl-main-41eb634ef1"; status: "stopped"; labels: {} },
+            ];
+          },
+        ]
+      >,
+    ],
+    Expect<Invoke<typeof reconnectRunning>, "=", { count: 0; wereUp: ["acme/w1", "acme/w3"] }>
+  >;
+}
 
 /** What a domain's environment asks for (the root's projectSizeOf). */
 type ProjectAsk = ProjectSize & { repo: string; path: string };

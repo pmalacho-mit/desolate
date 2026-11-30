@@ -224,9 +224,56 @@ export const branches = async (domain: string | undefined, out: Out, json: boole
     );
   for (const b of list)
     out(
-      `  ${b.domain}  ${b.repo}  ${plain(b.branch)}  ${b.commit.slice(0, 12)}${b.offered ? "  offered" : ""}${b.landed ? `  merged into ${plain(b.landed)}` : ""}${b.checkedOutIn.length ? `  checked out in ${b.checkedOutIn.join(", ")}` : ""}\n    review: desolate review ${b.domain} ${b.repo} ${plain(b.branch)}`,
+      `  ${b.domain}  ${b.repo}  ${plain(b.branch)}  ${b.commit.slice(0, 12)}${b.offered ? "  offered" : ""}${b.landed ? `  merged into ${plain(b.landed)}` : ""}${b.checkedOutIn.length ? `  checked out in ${b.checkedOutIn.join(", ")}` : ""}`,
     );
+  // Once, at the end: under each branch it doubled the list (130 lines for 65 branches).
+  out(`review one: desolate review ${domain ?? "<domain>"} <owner/repo> <branch>`);
 };
+
+declare namespace branches {
+  /** each branch on a line, and how to review one said once, at the end */
+  export type Lists = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof rootAnswers,
+        [
+          answers: {
+            "branches.list": [
+              {
+                domain: "acme";
+                repo: "acme/web";
+                branch: "fix/login";
+                commit: "0123456789abcdef0123456789abcdef01234567";
+                offered: true;
+                checkedOutIn: ["w1"];
+              },
+              {
+                domain: "acme";
+                repo: "acme/web";
+                branch: "main";
+                commit: "89abcdef0123456789abcdef0123456789abcdef";
+                landed: null;
+                offered: false;
+                checkedOutIn: [];
+              },
+            ];
+          },
+        ]
+      >,
+      Invoke<typeof branches, [domain: "acme", out: typeof collect, json: false]>,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "  acme  acme/web  fix/login  0123456789ab  offered  checked out in w1",
+        "  acme  acme/web  main  89abcdef0123",
+        "review one: desolate review acme <owner/repo> <branch>",
+      ]
+    >
+  >;
+}
 
 /** What `desolate review` lists of a branch before it says how many more there are: a
  *  screenful, not a cut (the count is the root's, and the dashboard lists them all). */
@@ -730,7 +777,6 @@ export const push = async (args: string[]): Promise<number> => {
     args,
     options: {
       expect: { type: "string" },
-      "allow-default": { type: "boolean" },
       squash: { type: "boolean" },
       replace: { type: "boolean" },
     },
