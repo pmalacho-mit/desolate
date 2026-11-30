@@ -116,8 +116,7 @@ workspace, the network rules, upgrading with `git pull` and `desolate bootstrap`
 
 To report a problem, send:
 - what you ran and what it printed (all of it);
-- the output of `desolate doctor`;
-- `git -C ~/desolate log -1 --format=%h` (which desolate you are on);
+- the output of `desolate doctor` (its first line says which desolate you are on);
 - for a workspace problem, `desolate list` and the workspace's name.
 
 desolate's logs on the Mac are in `~/.desolate/logs`; its VMs' are inside them

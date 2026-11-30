@@ -50,35 +50,57 @@ _desolate() {
     # After `--` everything is the command to run inside: not ours to complete.
     local i
     for ((i = 1; i < COMP_CWORD; i++)); do [ "${COMP_WORDS[i]}" = "--" ] && return 0; done
+    # The verbs and each one's flags are the help's (T1, tests/v3/t1/cli-flags.test.ts, holds
+    # them equal): one arm a verb, and an arm lists every flag its verb takes.
     if [ "$COMP_CWORD" -eq 1 ]; then
-        words="bootstrap doctor destroy down clone fetch repos keys domain up list status board start stop resize rm exec editor ui ports offers branches review push approve root net git events notify agent suede upstream settings completion help"
+        words="bootstrap doctor version destroy down clone fetch repos keys domain up list status board start stop resize rm exec editor ui ports offers branches issues issue review push approve root net git events notify agent suede upstream settings host-key completion help"
     else
         case "$verb" in
             domain)
                 if [ "$COMP_CWORD" -eq 2 ]; then words="create $(_desolate_domains)"
-                elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[2]}" != create ]; then words="add show net secret"
+                elif [ "${COMP_WORDS[2]}" = create ]; then if [ "$COMP_CWORD" -gt 3 ]; then words="--title --repo"; fi
+                elif [ "$COMP_CWORD" -eq 3 ]; then words="add show size spawn stats env net secret"
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "$COMP_CWORD" -eq 4 ]; then words="show open enforce allow deny allow-internal recommend hold"
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "${COMP_WORDS[4]:-}" = recommend ]; then words="--all"
-                elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -eq 4 ]; then words="list set copy on off rm"
-                elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "${COMP_WORDS[4]:-}" = set ] && [ "$COMP_CWORD" -gt 5 ]; then words="--hosts --headers --anywhere"
-                elif [ "${COMP_WORDS[3]:-}" = add ]; then words="--repo $(_desolate_repos)"
+                elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -eq 4 ]; then words="list set copy on off rm show import"
+                elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -gt 5 ]; then
+                    case "${COMP_WORDS[4]:-}" in set) words="--hosts --headers --anywhere" ;; copy) words="--from $(_desolate_domains)" ;; on) words="--ttl" ;; import) words="--dry-run --print-env --in-place --choose" ;; esac
+                else case "${COMP_WORDS[3]:-}" in add) words="--repo $(_desolate_repos)" ;; size) words="--cpus --memory --disk --clear" ;; spawn) words="--max" ;; stats) words="--json" ;; env) words="--from $(_desolate_repos)" ;; esac
                 fi ;;
-            up) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"; else words="--name --checkout --base --fetch"; fi ;;
-            start|stop|resize|editor|ports) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; fi ;;
-            status|board|list|offers|branches) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains) --json"; fi ;;
-            rm) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains)"; fi ;;
+            up) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"; else words="--name --branch --checkout --base --fetch --cpus --memory --disk"; fi ;;
+            start|stop) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; fi ;;
+            resize) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--cpus --memory --disk"; fi ;;
+            editor) if [ "$COMP_CWORD" -eq 2 ]; then words="defaults $(_desolate_workspaces)"; elif [ "${COMP_WORDS[2]}" != defaults ]; then words="--open --json"; elif [ "$COMP_CWORD" -eq 3 ]; then words="set unset replace reset --json"; fi ;;
+            ports) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) --json"; fi ;;
+            status|board|list) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains) --json"; fi ;;
+            offers) if [ "$COMP_CWORD" -eq 2 ]; then words="dismiss $(_desolate_domains) --json"; elif [ "${COMP_WORDS[2]}" = dismiss ] && [ "$COMP_CWORD" -eq 3 ]; then words="$(_desolate_domains)"; fi ;;
+            branches) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains) --json"; fi ;;
+            issues) words="--json" ;;
+            issue) if [ "$COMP_CWORD" -eq 2 ]; then words="publish refuse"; fi ;;
+            rm) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains)"; else words="--if-clean --if-pushed"; fi ;;
             exec) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--checkout --vm --"; fi ;;
             clone) if [ "$COMP_CWORD" -gt 2 ]; then words="--no-push --anonymous --domain --no-domain --keys-by-hand"; fi ;;
             fetch) words="$(_desolate_repos)" ;;
+            keys) words="$(_desolate_repos) --json" ;;
             upstream) if [ "$COMP_CWORD" -eq 2 ] || [ "$COMP_CWORD" -eq 4 ]; then words="$(_desolate_repos)"; else words="--from --no-wait --remote"; fi ;;
-            review|push)
+            review)
                 if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"
                 elif [ "$COMP_CWORD" -eq 3 ]; then words="$(_desolate_repos)"
-                elif [ "$verb" = push ]; then words="--expect --allow-default"
+                elif [ "${COMP_WORDS[COMP_CWORD - 1]}" = --against ]; then words="origin domain"
+                elif [ "$COMP_CWORD" -gt 4 ]; then words="--diff --against --json"
                 fi ;;
-            approve) words="--selftest" ;;
+            push)
+                if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"
+                elif [ "$COMP_CWORD" -eq 3 ]; then words="$(_desolate_repos)"
+                elif [ "$COMP_CWORD" -gt 4 ]; then words="--expect --squash --replace"
+                fi ;;
+            approve) words="--web --open --selftest --squash" ;;
+            ui) words="--open --link --json" ;;
+            git) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_repos) --open"; else words="--open"; fi ;;
             root) if [ "$COMP_CWORD" -eq 2 ]; then words="shell"; fi ;;
             net) if [ "$COMP_CWORD" -eq 2 ]; then words="log"; else words="$(_desolate_domains) --last --json"; fi ;;
+            events) words="--replay" ;;
+            suede) if [ "$COMP_CWORD" -eq 2 ]; then words="changed"; elif [ "$COMP_CWORD" -eq 3 ]; then words="$(_desolate_repos)"; else words="--from --json"; fi ;;
             agent)
                 if [ "$COMP_CWORD" -eq 2 ]; then words="start attach list log stop"
                 elif [ "$COMP_CWORD" -eq 3 ]; then words="$(_desolate_workspaces)"
@@ -92,8 +114,9 @@ _desolate() {
             # (A setting's name is not offered: the settings are known by loading desolate's
             # code, which a completion must not do on every key press. `desolate settings` lists them.)
             settings) if [ "$COMP_CWORD" -eq 2 ]; then words="set unset --json"; fi ;;
+            bootstrap) words="--forge" ;;
             destroy) words="--all" ;;
-            doctor|repos|keys) words="--json" ;;
+            doctor|repos) words="--json" ;;
         esac
     fi
     # shellcheck disable=SC2207

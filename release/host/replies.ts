@@ -842,7 +842,7 @@ const issue = shape({
 });
 
 declare namespace issue {
-  type I = {
+  export type I = {
     id: "w1abcd-0123abcd";
     repo: "acme/web";
     title: "Login loops";
@@ -1252,7 +1252,9 @@ const rootState = shape({
   offers: records(["domain", "workspace", "repo", "branch", "commit"]),
   refused: records(["domain", "repo", "why"]),
   approvals: records(["repo", "branch", "commit"]),
-  issues: records(["id", "domain", "workspace", "repo", "title", "state", "url"]),
+  // Each as `issue.list` reads it (the approval page lists them from here), one not in its
+  // form left out.
+  issues: maybe((value, at) => some(issue)(value, at).kept),
   domains: records(["slug"], {
     workspaces: records(["workspace", "state", "startedBy"], {
       checkouts: records(["repo"], { head: maybe(orNull(record(["branch", "commit"]))) }),
@@ -1657,6 +1659,33 @@ declare namespace rootState {
         expected: "the root's answer to 'stated.state' is not in the form this Mac takes (state.offers)",
       ],
     ]
+  >;
+  /** the state's issues are read as `issue.list` reads them, whole (the approval page lists
+   *  them): one past a bound is left out, beside one that is kept */
+  export type Issues = Expect<
+    Invoke<
+      typeof answered,
+      [
+        op: "stated.state",
+        value: {
+          tag: "0123456789abcdef";
+          state: {
+            issues: [
+              Invoke<typeof changed, [value: issue.I, changes: { title: Repeat<"t", 257> }]>,
+              Invoke<typeof changed, [value: issue.I, changes: { body: "it loops\n" }]>,
+            ];
+          };
+        },
+        asked: {},
+      ]
+    >,
+    "=",
+    {
+      tag: "0123456789abcdef";
+      state: {
+        issues: [Invoke<typeof changed, [value: issue.I, changes: { body: "it loops\n" }]>];
+      };
+    }
   >;
   /** a request is passed on as it came, for hostArgv to build or refuse; one whose id is not
    *  one the service makes is left out and counted, beside one that is kept */

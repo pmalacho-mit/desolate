@@ -534,3 +534,362 @@ export const pipeEnds = async (
   await settled();
   return { held, after: all() };
 };
+
+// ------------------------------------------------------------------ what the log says, once
+/** What the log says (daemon.ts, failuresSaid, of "dashboard requests") of `events` in turn,
+ *  each at its time (ms): a failure, with its words and how long its question had waited, or
+ *  an answer. */
+export const saidOf = (
+  said: (
+    log: (line: string) => void,
+    what: string,
+  ) => {
+    failed: (why: string, waitedMs: number, now?: number) => void;
+    answered: (now?: number) => void;
+  },
+  events: ([at: number, why: string, waitedMs: number] | [at: number])[],
+) => {
+  const lines: string[] = [];
+  const run = said((line) => lines.push(line), "dashboard requests");
+  for (const e of events)
+    if (e.length === 1) run.answered(e[0]);
+    else run.failed(e[1], e[2], e[0]);
+  return lines;
+};
+
+// ------------------------------------------------------------------ a workspace's VM gone
+/** The proxies stopped (daemon.ts, proxyGone: "<vm> <proxy>") of one workspace whose watch
+ *  ended once for each of `running`, its VM running or not at each. */
+export const proxyStops = (
+  gone: (
+    entry: { vm: string; proxy: string | null },
+    running: boolean,
+    stop: (vm: string, proxy: string) => void,
+  ) => void,
+  running: boolean[],
+) => {
+  const entry: { vm: string; proxy: string | null } = { vm: "dsl-a-1", proxy: "a.sock" };
+  const stops: string[] = [];
+  for (const r of running) gone(entry, r, (vm, proxy) => stops.push(`${vm} ${proxy}`));
+  return stops;
+};
+
+// ------------------------------------------------------------------ the pusher's log
+/** The root's end of the pusher's log (daemon.ts, PUSHER_WATCH), run with this node on a log
+ *  in this test file's home (`rotated`: the name it reads a rotated log from), told to start
+ *  where the log ends. What it says, each as it comes; `stop` and `go` pause and resume it,
+ *  so that what is written meanwhile is found all at once. */
+const pusherLogRun = async (
+  program: string,
+  rotatedName = "pusher.log.1",
+  most = "1048576",
+  begun = "old\n",
+) => {
+  const { spawn } = await import("node:child_process");
+  const dir = fs.mkdtempSync(path.join(process.env.DESOLATE_HOME!, "pusher-"));
+  const file = path.join(dir, "pusher.log");
+  // Where the log is rotated to (the root's log writer's `.1`), and where the program reads it.
+  const rotated = path.join(dir, "pusher.log.1");
+  if (begun !== null) fs.writeFileSync(file, begun);
+  const child = spawn(process.execPath, ["-e", program, file, path.join(dir, rotatedName), most], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  onTestFinished(() => void child.kill("SIGKILL"));
+  const said: Record<string, unknown>[] = [];
+  let rest = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    rest += chunk;
+    for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+      said.push(JSON.parse(rest.slice(0, end)) as Record<string, unknown>);
+      rest = rest.slice(end + 1);
+    }
+  });
+  /** Until it has said `count` in all, or 5 s. */
+  const until = async (count: number) => {
+    for (let waited = 0; said.length < count && waited < 5000; waited += 20)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  child.stdin.write(`${JSON.stringify({ gen: 0, inode: "", from: -1 })}\n`);
+  if (begun !== null) await until(1);
+  const rotate = (rest: string) => {
+    fs.renameSync(file, rotated);
+    fs.writeFileSync(file, rest, { mode: 0o640 });
+  };
+  return {
+    file,
+    rotated,
+    said,
+    ask: (asked: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(asked)}\n`),
+    until,
+    rotate,
+    stop: () => child.kill("SIGSTOP"),
+    go: () => child.kill("SIGCONT"),
+    end: () => {
+      const ended = new Promise((resolve) => child.once("close", resolve));
+      child.stdin.end();
+      return ended;
+    },
+  };
+};
+
+/** Lines written to the log, and the log rotated while the program is paused: once mid-line
+ *  ("tw", rotated, "o\n"), once after a line it had not read ("three\n", rotated, "four\n").
+ *  What it said, without `n`, each file's inode written A, B, C in the order they came; the
+ *  lines it said when it had no rotated log to read; and how it ended once its input did. */
+export const pusherLogRotated = async (program: string) => {
+  // (Each waits for as many as it should then have said: one fewer at the end without `.1`.)
+  const lines = async (last: number, rotatedName?: string) => {
+    const run = await pusherLogRun(program, rotatedName);
+    fs.appendFileSync(run.file, "one\n");
+    await run.until(2);
+    run.stop();
+    fs.appendFileSync(run.file, "tw");
+    run.rotate("o\n");
+    run.go();
+    await run.until(3);
+    run.stop();
+    // (Kept, so that the next file is not given its inode again.)
+    fs.renameSync(run.rotated, `${run.rotated}.kept`);
+    fs.appendFileSync(run.file, "three\n");
+    run.rotate("four\n");
+    run.go();
+    await run.until(last);
+    const ended = await run.end();
+    return { said: run.said, ended };
+  };
+  const { said, ended } = await lines(5);
+  const inodes: string[] = [];
+  const letter = (inode: string) =>
+    "ABC"[inodes.includes(inode) ? inodes.indexOf(inode) : inodes.push(inode) - 1];
+  const without = await lines(4, "not-there");
+  return {
+    lines: said.map((s) => ({ ...s, inode: letter(String(s.inode)) })),
+    withoutRotated: without.said.flatMap((s) => (typeof s.line === "string" ? [s.line] : [])),
+    ended,
+  };
+};
+
+/** A line longer than `most`, then another, written to the log: what was said of them. */
+export const pusherLogLong = async (program: string, most: number) => {
+  const run = await pusherLogRun(program, undefined, String(most));
+  fs.appendFileSync(run.file, `${"a".repeat(most * 2)}\nnext\n`);
+  await run.until(3);
+  await run.end();
+  return run.said
+    .slice(1)
+    .map((s) => (s.skipped ? { skipped: true } : { line: s.line, end: Number(s.end) - 4 }));
+};
+
+/** Stands in for the root's end of the pusher's log (daemon.ts, PUSHER_WATCH) for a follower
+ *  (pusherFollower, its place kept 100 ms after the last listener): a log of 100 bytes, file
+ *  "7". Told to start, it says where the log ends, then each of `appends` not yet said, as a
+ *  line written; asked for a mark, where the log ends. How many watchers the words and a last
+ *  mark were under. `wants` are told the follower in turn, `pauseMs` apart. Each start it was
+ *  told, each word heard (its type and where its line ends), how many sessions were opened and
+ *  how many closed. */
+export const pusherSessions = async (
+  follower: (
+    open: () => Duplex,
+    publish: (event: { type: string; log: { watcher: number; gen: number; end: number } }) => void,
+    log: (line: string) => void,
+    keptMs: number,
+  ) => { want: (yes: boolean) => void },
+  appends: string[],
+  wants: boolean[],
+  pauseMs: number,
+) => {
+  let size = 100;
+  const left = [...appends];
+  const asked: string[] = [];
+  const heard: unknown[] = [];
+  let opened = 0;
+  let closed = 0;
+  const follows = follower(
+    () => {
+      opened += 1;
+      const stream: Duplex = new Duplex({
+        read() {},
+        write(chunk, _encoding, done) {
+          for (const line of String(chunk).split("\n").filter(Boolean)) {
+            const { mark } = JSON.parse(line) as { mark?: number };
+            if (mark !== undefined) {
+              setImmediate(() =>
+                stream.push(`${JSON.stringify({ mark, gen: 0, offset: size })}\n`),
+              );
+              continue;
+            }
+            asked.push(line);
+            const said: Record<string, unknown>[] = [{ gen: 0, inode: "7", end: size }];
+            for (let more = left.shift(); more !== undefined; more = left.shift()) {
+              size += Buffer.byteLength(more);
+              said.push({ line: more.replace(/\n$/, ""), gen: 0, inode: "7", end: size });
+            }
+            setImmediate(() => {
+              for (const s of said) stream.push(`${JSON.stringify(s)}\n`);
+            });
+          }
+          done();
+        },
+        destroy(error, callback) {
+          closed += 1;
+          callback(error);
+        },
+      });
+      return stream;
+    },
+    (event) => {
+      if (!watchers.includes(event.log.watcher)) watchers.push(event.log.watcher);
+      heard.push({ type: event.type, log: event.log });
+    },
+    () => {},
+    100,
+  );
+  const watchers: number[] = [];
+  for (const want of wants) {
+    follows.want(want);
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+  // (Which watcher the follower is under now: a mark says it.)
+  const now = await (
+    follows as unknown as { mark: () => Promise<{ watcher: number } | null> }
+  ).mark();
+  if (now && !watchers.includes(now.watcher)) watchers.push(now.watcher);
+  const seen = { opened, closed, asked: [...asked], heard, watchers: watchers.length };
+  follows.want(false);
+  return seen;
+};
+
+/** The program on no log: a mark at once; then the log made ("a\n"); then, paused, cut and
+ *  written shorter ("b"), and the line ended. The mark, and the lines with their generations. */
+export const pusherLogCut = async (program: string) => {
+  const run = await pusherLogRun(program, undefined, undefined, null as never);
+  run.ask({ mark: 1 });
+  await run.until(1);
+  fs.writeFileSync(run.file, "a\n");
+  await run.until(2);
+  run.stop();
+  fs.writeFileSync(run.file, "b");
+  run.go();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  fs.appendFileSync(run.file, "\n");
+  await run.until(3);
+  await run.end();
+  return {
+    mark: run.said[0],
+    lines: run.said.slice(1).map((s) => ({ line: s.line, gen: s.gen, end: s.end })),
+  };
+};
+
+/** The follower (pusherFollower) on the real program (PUSHER_WATCH) and a log here, and the
+ *  approval page's rule (`ended`, approve-web.ts endedBy) for one approval of a move, marked
+ *  at each step: which of the move's words end it. */
+export const endedAcross = async (
+  follower: (
+    open: () => Duplex,
+    publish: (event: Record<string, any>) => void,
+    log: (line: string) => void,
+    keptMs: number,
+  ) => { want: (yes: boolean) => void; mark: () => Promise<unknown> },
+  program: string,
+  ended: (approvals: any[], said: any, now: number) => number[],
+) => {
+  const { spawn } = await import("node:child_process");
+  const { duplexOf } = await import("../host/vm/stream.ts");
+  const dir = fs.mkdtempSync(path.join(process.env.DESOLATE_HOME!, "pusher-"));
+  const file = path.join(dir, "pusher.log");
+  const rotated = `${file}.1`;
+  fs.writeFileSync(file, "old\n");
+  let child: ReturnType<typeof spawn> | null = null;
+  const words: Record<string, any>[] = [];
+  const follows = follower(
+    () => {
+      child = spawn(process.execPath, ["-e", program, file, rotated, "1048576"], {
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      const mine = child;
+      onTestFinished(() => void mine.kill("SIGKILL"));
+      return duplexOf(child);
+    },
+    (event) => words.push(event),
+    () => {},
+    100,
+  );
+  const move = {
+    repo: "acme/widgets",
+    branch: "main",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    onto: null,
+  };
+  const word = (type: string) => `EVENT ${JSON.stringify({ type, ...move })}\n`;
+  const ends = (after: unknown, said: unknown) =>
+    ended(
+      [{ token: "t", ...move, squashes: null, at: Date.now(), pushed: false, after }],
+      said,
+      Date.now(),
+    );
+  const until = async (count: number) => {
+    for (let waited = 0; words.length < count && waited < 5000; waited += 20)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  follows.want(true);
+  const before = await follows.mark();
+  // Written, then the log rotated before the program read it; marked after.
+  child!.kill("SIGSTOP");
+  fs.appendFileSync(file, word("push-failed"));
+  fs.renameSync(file, rotated);
+  fs.writeFileSync(file, "", { mode: 0o640 });
+  child!.kill("SIGCONT");
+  const inNew = await follows.mark();
+  await until(1);
+  fs.appendFileSync(file, word("pushed"));
+  await until(2);
+  const beforeRotation = await follows.mark();
+  fs.renameSync(file, rotated);
+  fs.writeFileSync(file, word("pushed"), { mode: 0o640 });
+  await until(3);
+  const lastWatcher = await follows.mark();
+  follows.want(false);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  follows.want(true);
+  const nextWatcher = await follows.mark();
+  fs.appendFileSync(file, word("pushed"));
+  await until(4);
+  follows.want(false);
+  return {
+    lateFromRotated: ends(inNew, words[0]),
+    lateFromRotatedMarkedBefore: ends(before, words[0]),
+    afterMark: ends(inNew, words[1]),
+    acrossRotation: ends(beforeRotation, words[2]),
+    acrossWatchers: ends(lastWatcher, words[3]),
+    lastWatcherMarkedSince: ends(nextWatcher, words[2]),
+  };
+};
+
+/** A follower (pusherFollower) whose root's end ends at once each time it is opened, having
+ *  said "node: not found" of itself: what the daemon's log said in the second it was tried
+ *  (each line's time written "…"). */
+export const pusherDies = async (
+  follower: (
+    open: () => Duplex & { said?: () => string },
+    publish: (event: unknown) => void,
+    log: (line: string) => void,
+    keptMs: number,
+  ) => { want: (yes: boolean) => void },
+) => {
+  const logged: string[] = [];
+  const follows = follower(
+    () => {
+      const stream = new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() });
+      setImmediate(() => stream.push(null));
+      return Object.assign(stream, { said: () => "node: not found\n" });
+    },
+    () => {},
+    (line) => logged.push(line.replace(/\(after [\d.]+ s\)/, "(after …)")),
+    100,
+  );
+  follows.want(true);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  follows.want(false);
+  return logged;
+};

@@ -55,7 +55,6 @@ export const argsOf = (argv: string[]) => {
     repoArg: repoArg!,
     branch: branch!,
     expect: value("--expect"),
-    allowDefault: args.includes("--allow-default"),
     message: Buffer.from(value("--message") ?? "", "base64").toString("utf8"),
     signature: value("--signature") ?? "",
   };
@@ -85,7 +84,6 @@ declare namespace argsOf {
       repoArg: "acme/app";
       branch: "fix";
       expect: "0123456789abcdef0123456789abcdef01234567";
-      allowDefault: false;
       message: "";
       signature: "";
     }
@@ -99,7 +97,6 @@ declare namespace argsOf {
           "acme",
           "acme/app",
           "main",
-          "--allow-default",
           "--expect",
           "0123456789abcdef0123456789abcdef01234567",
           "--message",
@@ -113,7 +110,6 @@ declare namespace argsOf {
     {
       mode: "run";
       branch: "main";
-      allowDefault: true;
       message: "desolate push approval v3\nrepo: acme/app\nbranch: fix\ncommit: 0123456789abcdef0123456789abcdef01234567\nonto: none\nsquashes: none\npack: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nlfs: 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nnonce: 00112233445566778899aabbccddeeff\n";
       signature: "c2ln";
     }
@@ -153,7 +149,7 @@ declare namespace argsOf {
 /** Every refusal that needs no person, of the branch as the review found it: a repository the
  *  root holds no write key for, a push that does not name the commit reviewed (or names one
  *  the branch has moved from), nothing to send. The default branch is pushed like any other
- *  (the dashboard says so, loudly): --allow-default is still taken, and changes nothing. */
+ *  (the dashboard says so, loudly). */
 export const refusePush = (
   r: Pick<Review, "repo" | "commit" | "pushable" | "isDefault" | "commits">,
   domain: string,
