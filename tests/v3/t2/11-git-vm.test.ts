@@ -21,6 +21,21 @@ const forgeRefs = (repo: string) =>
       .filter(Boolean)
       .map((line) => line.split(" ") as [string, string]),
   );
+/** WCAG 2's contrast ratio of two opaque colours as getComputedStyle gives them, from their
+ *  relative luminance (as tests/v3/t1/contrast.test.ts works it out for the dashboard). */
+const contrast = (a: string, b: string) => {
+  const luminance = (css: string) => {
+    const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(css);
+    assert.ok(rgb, `an opaque colour: ${css}`);
+    const [r, g, b] = rgb.slice(1).map((v) => {
+      const c = Number(v) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p) as [number, number];
+  return (x + 0.05) / (y + 0.05);
+};
 
 /** HTTP to one of the host daemon's pages, by its name, as the browser would send it. */
 const client = (name: string, port: number) => {
@@ -849,6 +864,96 @@ setTimeout(() => {
     );
     assert.match(ours?.last ?? "", /\/git\/acme\/widgets\$$/);
     await other.close();
+  });
+
+  it("the git terminal draws text readable on its background whatever colour it is printed in, black on black too (control: the default colour)", async () => {
+    // A line of a diff printed in its background's colour is hidden from the person reading
+    // it (a reviewer's, 38;5;16 on this black). xterm.js's minimumContrastRatio (git.js)
+    // acts only as it draws, so it is measured here, as the browser draws it.
+    const chrome = findChrome();
+    assert.ok(chrome, "this check needs Chrome or Chromium");
+    const browser = await openBrowser(
+      chrome,
+      fs.mkdtempSync(path.join(stack.work, "chrome-git-contrast-")),
+    );
+    after(() => browser.close());
+    const address = /(http:\S+)/.exec(stack.desolate("git", "acme/widgets").stdout)![1]!;
+    const tab = await browser.tab(address);
+    // Shells earlier tests left open are offered first: this one opens its own.
+    const status = `document.getElementById("status").textContent`;
+    const shown = await tab.until<string>(
+      `${status} === "waiting for you" ? "offered" : ${status} === "" && sessionStorage.getItem("desolate-git-shell") ? "attached" : ""`,
+      "a shell, or the shells left offered back",
+      60_000,
+    );
+    if (shown === "offered") {
+      await tab.click("button", "New shell");
+      await tab.until(
+        `${status} === "" && sessionStorage.getItem("desolate-git-shell")`,
+        "a new shell",
+        60_000,
+      );
+    }
+    // Each marker is one run of one colour, on a line of its own, so one span holds it whole
+    // (the DOM renderer starts a span where a cell's attributes change). Each is written as
+    // two quoted halves: the command line the shell echoes holds INK''…, never the marker.
+    const printed: [marker: string, sgr: string][] = [
+      ["INKBLACKPALETTE", "\\033[38;5;16m"], // black, from the 256 colours
+      ["INKBLACKRGB", "\\033[38;2;0;0;0m"], // black, as truecolour
+      ["INKBLACKANSI", "\\033[30m"], // ANSI black
+      ["INKWHITEONWHITE", "\\033[48;5;15m\\033[38;5;15m"], // its background set too
+      ["INKPLAIN", ""], // the control: the default colour
+    ];
+    const line = printed.map(([m, sgr]) => `${sgr}${m.slice(0, 3)}''${m.slice(3)}\\033[m\\n`);
+    await tab.evaluate(`document.querySelector(".xterm-helper-textarea").focus()`);
+    await tab.type(`printf '${line.join("")}'`);
+    await tab.key("Enter");
+    const markers = JSON.stringify(printed.map(([m]) => m));
+    await tab.until(
+      `${markers}.every((m) => document.querySelector(".xterm-rows").textContent.includes(m))`,
+      "every marker in the terminal's rows",
+    );
+    // Each marker's colour, and what is behind it: its own background where it has one, else
+    // the terminal's, which xterm.js paints on .xterm-viewport (the rows lie over it).
+    const drawn = await tab.evaluate<
+      Record<string, { color: string; background: string }>
+    >(`(() => {
+      const terminal = getComputedStyle(document.querySelector(".xterm-viewport")).backgroundColor;
+      const walk = document.createTreeWalker(document.querySelector(".xterm-rows"), NodeFilter.SHOW_TEXT);
+      const found = {};
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        for (const m of ${markers})
+          if (n.data.includes(m)) {
+            const style = getComputedStyle(n.parentElement);
+            const own = style.backgroundColor;
+            found[m] = { color: style.color, background: own === "rgba(0, 0, 0, 0)" ? terminal : own };
+          }
+      return found;
+    })()`);
+    const ratios = Object.fromEntries(
+      printed.map(([m]) => {
+        assert.ok(drawn[m], `${m} is in a span of the terminal's rows: ${JSON.stringify(drawn)}`);
+        return [m, contrast(drawn[m]!.color, drawn[m]!.background)];
+      }),
+    );
+    // 4.5:1 is what git.js asks for; 4.4 leaves room for the rounding of a colour to whole
+    // bytes. Without minimumContrastRatio, the black-on-black marker measures 1: reasoned, not
+    // run, from the colours: git.js sets no theme, so the background is xterm.js's default
+    // #000000, and the palette's 16 is #000000 too (truecolour black the same; ANSI black,
+    // #2e3436, about 1.7; white on white, the palette's 15 on itself, 1).
+    for (const [m, sgr] of printed.slice(0, -1))
+      assert.ok(
+        ratios[m]! >= 4.4,
+        `${m} (printed after ${sgr}) is drawn ${drawn[m]!.color} on ${drawn[m]!.background}: ${ratios[m]!.toFixed(2)}:1`,
+      );
+    // CONTROL: the default colour, white on black, is far above it: the measure reads the
+    // colours drawn, not 4.5 whatever they are.
+    assert.ok(
+      ratios.INKPLAIN! >= 15,
+      `INKPLAIN is drawn ${drawn.INKPLAIN!.color} on ${drawn.INKPLAIN!.background}: ${ratios.INKPLAIN!.toFixed(2)}:1`,
+    );
+    await tab.type("exit");
+    await tab.key("Enter");
   });
 
   it("an offered branch's new LFS file checks out in the git VM, from the root's store, whole", async () => {
