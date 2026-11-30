@@ -42,19 +42,14 @@ export const attachFiltered = (
   const child = spawn(command, args, { stdio: stdioFor(out, err), env: env ?? process.env });
   const shown = terminalFilter(),
     said = terminalFilter();
-  let drew = false;
-  if (out)
-    child.stdout!.on("data", (chunk: Buffer) => {
-      const passed = shown(chunk);
-      drew ||= passed.includes(0x1b);
-      process.stdout.write(passed);
-    });
+  if (out) child.stdout!.on("data", (chunk: Buffer) => process.stdout.write(shown(chunk)));
   if (err) child.stderr!.on("data", (chunk: Buffer) => process.stderr.write(said(chunk)));
   return new Promise((resolve) =>
     child.on("close", (code) => {
-      // A full-screen program's modes, off again: the terminal is the person's shell's. (Only
-      // after one that sent escapes at all: plain output changed no mode.)
-      if (out && drew) process.stdout.write(shown.reset());
+      // A full-screen program's modes, off again: the terminal is the person's shell's. (After
+      // plain output, which changed nothing, reset() is empty.)
+      if (out) process.stdout.write(shown.reset());
+      if (err) process.stderr.write(said.reset());
       resolve(code ?? 1);
     }),
   );

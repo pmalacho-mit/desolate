@@ -23,6 +23,9 @@
 import type { Expect, Invoke, Repeat, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { byteByByte, inChunks } from "../.harness/host-terminal.ts";
 
+/** `reset()`: what puts the terminal back after the stream, or "" when nothing that passed
+ *  could have changed its state (only text, CR, LF, TAB, BS, BEL): a caller writes it as it
+ *  is, and a plain `ls` gets nothing printed after it. */
 export type TerminalFilter = ((chunk: Buffer) => Buffer) & { reset: () => string };
 
 export const terminalFilter = (): TerminalFilter => {
@@ -43,8 +46,11 @@ export const terminalFilter = (): TerminalFilter => {
   // The alternate screen, as far as what passed says (a full-screen program's own): the mode
   // that entered it (47, 1047 or 1049), to leave it as the program would have; or 0.
   let alternate = 0;
+  // Whether anything passed that changes the terminal's state: an escape, or SO or SI.
+  let changed = false;
   let out: number[] = [];
   const put = (c: number) => {
+    if (c === 0x0e || c === 0x0f) changed = true;
     if (c < 0x80) out.push(c);
     else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
     else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
@@ -52,6 +58,7 @@ export const terminalFilter = (): TerminalFilter => {
       out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
   };
   const pass = (text: string) => {
+    changed = true;
     for (const ch of text) out.push(ch.charCodeAt(0));
   };
   const escape = (final: string) => {
@@ -126,7 +133,7 @@ export const terminalFilter = (): TerminalFilter => {
     // DCS's head, ignored), DEL is ignored, and a character past ASCII ends the sequence,
     // dropped with it.
     else if (c < 0x20) {
-      if (!dcs) out.push(c);
+      if (!dcs) put(c);
     } else if (c === 0x7f) return;
     else if (c >= 0xa0) state = state === "csiIgnore" ? state : "ground";
     else if (state === "csiIgnore") state = c >= 0x40 ? "ground" : state;
@@ -176,7 +183,7 @@ export const terminalFilter = (): TerminalFilter => {
     }
     return Buffer.from(out);
   };
-  return Object.assign(filter, { reset: () => resetAfter(alternate) });
+  return Object.assign(filter, { reset: () => (changed ? resetAfter(alternate) : "") });
 };
 
 declare namespace terminalFilter {
@@ -379,6 +386,28 @@ declare namespace resetOwed {
       [args: [text: "\u001b[?01049h"], expected: true],
       [args: [text: "\u001b[?1049h\u001b[?01049l"], expected: false],
       [args: [text: "\u001b[?1049h\u001bc"], expected: false],
+    ]
+  >;
+}
+
+/** Whether a reset is sent after this output: for the tests below. */
+export const resetSent = (text: string): boolean => {
+  const filter = terminalFilter();
+  filter(Buffer.from(text, "utf8"));
+  return filter.reset() !== "";
+};
+
+declare namespace resetSent {
+  /** only after what changed the terminal's state passed: an escape, or SO or SI with none;
+   *  not after text and the controls that only move the cursor, nor after a string dropped */
+  export type Cases = Table<
+    typeof resetSent,
+    [
+      [args: [text: "plain output\r\n\tls\b\u0007\u000b\f"], expected: false],
+      [args: [text: "a\u001b]0;title\u0007b"], expected: false],
+      [args: [text: "drawing\u000eqqq"], expected: true],
+      [args: [text: "\u000f"], expected: true],
+      [args: [text: "\u001b[31mred"], expected: true],
     ]
   >;
 }

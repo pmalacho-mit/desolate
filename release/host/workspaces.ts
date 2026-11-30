@@ -1576,15 +1576,16 @@ export const exec = async (
   if (process.stdout.isTTY)
     child.stdout!.on("data", (chunk: Buffer) => process.stdout.write(shown(chunk)));
   else child.stdout!.pipe(process.stdout);
-  if (process.stderr.isTTY) {
-    const filter = terminalFilter();
-    child.stderr!.on("data", (chunk: Buffer) => process.stderr.write(filter(chunk)));
-  } else child.stderr!.pipe(process.stderr);
+  const said = terminalFilter();
+  if (process.stderr.isTTY)
+    child.stderr!.on("data", (chunk: Buffer) => process.stderr.write(said(chunk)));
+  else child.stderr!.pipe(process.stderr);
   const code = await new Promise<number>((resolve) =>
     child.on("close", (status) => resolve(status ?? 1)),
   );
   // A full-screen program's modes, off again: the terminal is your shell's.
   if (process.stdout.isTTY) process.stdout.write(shown.reset());
+  if (process.stderr.isTTY) process.stderr.write(said.reset());
   process.stdin.unpipe();
   process.stdin.pause();
   return code;

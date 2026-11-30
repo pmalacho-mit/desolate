@@ -316,6 +316,8 @@ describe("T1 what a detach puts back", () => {
     ...["\x1b[?1003h", "\x1b[?1006h", "\x1b[?1004h", "\x1b[?2004h", "\x1b[?25l", "\x1b(0"],
     ...["\x1b(0\x0e", "\x1b*0\x1bn", "\x1b[1;7;31;44m", "\x1b[?5h", "\x1b[20h", "\x1b[2h"],
     ...["\x1b[>4;2m", "\x1b[>1u", "\x1b[=3;1u", "\x1b[?2026h", "\x1b[?1047h"],
+    // A shifted charset with no escape at all: SO, and SI and SO mixed.
+    ...["\x0e", "\x0f\x0e", "\x0eqqq\x0fx\x0e"],
   ];
   // Of those, what xterm.js does not keep, so is checked by what reset() sends: reverse video,
   // automatic newline, the keyboard lock, modifyOtherKeys, kitty's keyboard flags, synchronized
@@ -329,6 +331,19 @@ describe("T1 what a detach puts back", () => {
     "\x1b[=3;1u": "\x1b[=0;1u",
     "\x1b[?2026h": "\x1b[?2026l",
   };
+
+  it("reset() is sent after each (the callers write it as it is), and is empty after plain output", () => {
+    for (const set of SET) {
+      const filter = terminalFilter();
+      filter(Buffer.from(set, "latin1"));
+      assert.notEqual(filter.reset(), "", JSON.stringify(set));
+    }
+    // The control: after text and the controls that only move the cursor, `ls` say, or after
+    // a string that was dropped, nothing is printed.
+    const plain = terminalFilter();
+    plain(Buffer.from("total 8\r\n\tREADME.md\b\u0007\u000b\f\u001b]0;title\u0007\r\n"));
+    assert.equal(plain.reset(), "");
+  });
 
   it("each is undone by reset(), the cursor left where it was, or (after ?1049) where the program found it", () => {
     for (const set of SET) {

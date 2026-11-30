@@ -885,11 +885,8 @@ export const log = async (
   const state = agentsIn(w.vm, `${w.domain}/${w.workspace}`).catch(() => null);
   // To a terminal, what a screen needs and no more; to a pipe or file, its text (--raw: the
   // terminal's bytes, as it printed them).
-  const filter = process.stdout.isTTY
-    ? terminalFilter()
-    : options.raw
-      ? (bytes: Buffer) => bytes
-      : plain();
+  const screen = process.stdout.isTTY ? terminalFilter() : null;
+  const filter = screen ?? (options.raw ? (bytes: Buffer) => bytes : plain());
   let head: Buffer | null = Buffer.alloc(0);
   const stderr = gather(reading.stderr!);
   let unlike = false;
@@ -917,6 +914,7 @@ export const log = async (
     if (rest.length) process.stdout.write(filter(rest));
   });
   const code = await new Promise<number>((resolve) => reading.on("close", (c) => resolve(c ?? 1)));
+  if (screen) process.stdout.write(screen.reset());
   if (unlike)
     refuse(
       "the VM's agent holder did not answer as one: nothing of its log was shown",
