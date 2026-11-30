@@ -29,10 +29,12 @@ export const FEATURES: Feature[] = [
     code: [
       "release/root/ui/",
       "release/root/stated.ts",
+      "release/host/daemon.ts",
       "release/shared/actions.ts",
       "release/shared/status.ts",
       "release/shared/stats.ts",
       "release/shared/ui/",
+      "release/host/forward.ts",
     ],
     tests: ["t2/09-ui", "t2/19-journeys"],
     docs: [
@@ -82,6 +84,8 @@ export const FEATURES: Feature[] = [
       "release/host/approve-ui/approve.html",
       "release/host/approve-ui/approve.js",
       "release/shared/approval.ts",
+      "release/host/daemon.ts",
+      "release/root/stated.ts",
     ],
     tests: [
       "t2/04-offers",
@@ -112,6 +116,7 @@ export const FEATURES: Feature[] = [
       "release/git/git-remote-desolate-out.ts",
       "release/git/provision.sh",
       "release/git/terminal.py",
+      "release/host/daemon.ts",
     ],
     tests: ["t2/11-git-vm", "t2/19-journeys"],
     docs: [
@@ -138,6 +143,7 @@ export const FEATURES: Feature[] = [
       "release/root/git-remote-desolate-push.ts",
       "release/root/pre-push.ts",
       "release/root/hooks/",
+      "release/root/rootd.ts",
     ],
     tests: ["t2/04-offers", "t2/10-hostile-content", "t2/19-journeys", "t2/24-requests"],
     docs: [
@@ -156,6 +162,7 @@ export const FEATURES: Feature[] = [
       "release/root/git.ts",
       "release/root/forge-pin.ts",
       "release/root/github_known_hosts",
+      "release/root/rootd.ts",
     ],
     tests: ["t2/01-root", "t2/02-domains"],
     docs: ["release/docs/getting-started.md: 3. Clone a repository"],
@@ -169,7 +176,7 @@ export const FEATURES: Feature[] = [
       "release/host/workspaces.ts",
       "release/host/templates.ts",
       "release/host/spawn.ts",
-      "release/host/vm/",
+      "release/host/vm/", // the VMs: every T4 file starts them (T2 has the fake backend)
       "release/host/image.ts",
       "release/image/",
       "release/root/domains.ts",
@@ -184,6 +191,8 @@ export const FEATURES: Feature[] = [
       "release/workspace/desolate",
       "release/workspace/desolate.ts",
       "release/workspace/entry",
+      "release/host/daemon.ts",
+      "release/root/rootd.ts",
     ],
     tests: [
       "t2/02-domains",
@@ -192,6 +201,8 @@ export const FEATURES: Feature[] = [
       "t2/18-size",
       "t3/01-boundaries",
       "t3/02-dev-stack",
+      "t3/03-share-lock",
+      "t3/04-root-reviewer",
       "t3/05-host-keys",
     ],
     docs: [
@@ -227,6 +238,8 @@ export const FEATURES: Feature[] = [
       "release/host/approve-ui/editor-defaults.html",
       "release/host/approve-ui/editor-defaults.js",
       "release/host/retired.ts",
+      "release/host/daemon.ts",
+      "release/host/forward.ts",
     ],
     tests: ["t2/06-editor", "t2/08-devcontainer", "t3/01-boundaries"],
     docs: [
@@ -249,6 +262,7 @@ export const FEATURES: Feature[] = [
       "release/shared/link.ts",
       "release/shared/sniff.ts",
       "release/host/held-ports.ts",
+      "release/host/daemon.ts",
       "release/host/forward.ts",
     ],
     tests: ["t2/03-ports", "t2/05-egress", "t3/01-boundaries", "t3/02-dev-stack"],
@@ -287,6 +301,7 @@ export const FEATURES: Feature[] = [
       "release/host/terminal-filter.ts",
       "release/workspace/agent-holder.py",
       "release/recipes/",
+      "release/host/daemon.ts",
     ],
     tests: ["t2/12-agent"],
     docs: ["release/docs/agents.md", "release/recipes/README.md"],
@@ -295,7 +310,14 @@ export const FEATURES: Feature[] = [
   {
     id: "issues",
     what: "GitHub issues a workspace offers, edited on the dashboard and published as you",
-    code: ["release/host/issues.ts", "release/root/issues.ts", "release/shared/issues.ts"],
+    code: [
+      "release/host/issues.ts",
+      "release/root/issues.ts",
+      "release/shared/issues.ts",
+      "release/host/daemon.ts",
+      "release/root/stated.ts",
+      "release/root/rootd.ts",
+    ],
     tests: ["t2/17-issues"],
     docs: ["release/docs/reference.md: Issues a workspace offers"],
     shots: [],

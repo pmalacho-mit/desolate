@@ -392,10 +392,15 @@ describe("T1 the root's rule for a downstream/... push", () => {
     const lib = path.join(work, "lib");
     // 1,200 branches the proposal shares nothing with, in refname order before the release,
     // as root/repos.ts gives them: until 2026-11-21 only the first 200 were searched.
+    // Written by one git, not 1,200 commit-trees (14 s of this file's 15, measured).
     const empty = g(lib, "mktree");
-    const others = Array.from({ length: 1200 }, (_, i) =>
-      g(lib, "commit-tree", empty, "-m", `unrelated ${i}`),
+    const who = "seed <seed@example.invalid> 0 +0000";
+    const objects = fs.mkdtempSync(path.join(work, "unrelated-"));
+    const files = Array.from({ length: 1200 }, (_, i) => path.join(objects, `${i}`));
+    files.forEach((file, i) =>
+      fs.writeFileSync(file, `tree ${empty}\nauthor ${who}\ncommitter ${who}\n\nunrelated ${i}\n`),
     );
+    const others = g(lib, "hash-object", "-t", "commit", "-w", ...files).split("\n");
     const fine = g(
       lib,
       "commit-tree",
