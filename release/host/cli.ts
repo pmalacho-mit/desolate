@@ -410,7 +410,7 @@ const main = async (argv: string[]): Promise<number> => {
     const { values, positionals } = flags(rest, {});
     const { status } = await import("./status.ts");
     await status(positionals[0], out, values.json === true, async () => {
-      const { ports } = await import("./daemon.ts");
+      const { ports } = await import("./daemon-client.ts");
       return new Map((await ports().catch(() => [])).map((w) => [w.workspace, w.notes]));
     });
     return EXIT.ok;
@@ -508,7 +508,7 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "ui") {
     const { values } = flags(rest, { open: { type: "boolean" }, link: { type: "boolean" } });
-    const { ui, signinAddress } = await import("./daemon.ts");
+    const { ui, signinAddress } = await import("./daemon-client.ts");
     // One link for all three pages (signin.ts), each signed in until the browser quits: opened
     // (--open), or printed for a browser of your choosing (--link). Good once, for a minute.
     if (values.link === true) {
@@ -639,7 +639,7 @@ const main = async (argv: string[]): Promise<number> => {
     if (values.web === true) {
       // The page's address carries this stack's token: it is the person's to open in a
       // browser on this Mac, and not to paste anywhere else.
-      const { ensureDaemon, tokenAddressesSafe } = await import("./daemon.ts");
+      const { ensureDaemon, tokenAddressesSafe } = await import("./daemon-client.ts");
       await ensureDaemon();
       await tokenAddressesSafe();
       const address = (await import("./approve-web.ts")).approveAddress();
@@ -657,7 +657,7 @@ const main = async (argv: string[]): Promise<number> => {
     const replay = values.replay === undefined ? 0 : Number(values.replay);
     if (!Number.isInteger(replay) || replay < 0)
       refuse("--replay takes a number", "desolate events --replay 20", EXIT.usage);
-    const { followEvents } = await import("./daemon.ts");
+    const { followEvents } = await import("./daemon-client.ts");
     // (A reader that stops reading is let go by the daemon, with a "lagged" line: this
     // process does not pile lines up either, it stops when stdout does.)
     process.stdout.on("error", () => process.exit(0));
@@ -782,7 +782,7 @@ const main = async (argv: string[]): Promise<number> => {
     const { ensureGitVm, ensureGitClone } = await import("./git-vm.ts");
     await ensureGitVm(err);
     if (repo) await ensureGitClone(parseRepo(repo)!);
-    const { ensureDaemon, tokenAddressesSafe } = await import("./daemon.ts");
+    const { ensureDaemon, tokenAddressesSafe } = await import("./daemon-client.ts");
     await ensureDaemon();
     await tokenAddressesSafe();
     const address = (await import("./git-web.ts")).gitAddress(repo);
@@ -831,7 +831,7 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "ports") {
     const { values, positionals } = flags(rest, {});
-    const { ports } = await import("./daemon.ts");
+    const { ports } = await import("./daemon-client.ts");
     const view = (await ports()).filter((w) => !positionals[0] || w.workspace === positionals[0]);
     if (values.json === true) out(JSON.stringify(view));
     else if (view.length === 0) out("no workspace is running.");

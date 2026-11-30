@@ -19,7 +19,9 @@ import { catchUp, parseApproval, parseSigned, signedFor } from "../shared/approv
 import { checkedAccount, isListed } from "./approve-web.ts";
 import { formatBytes } from "../shared/limits.ts";
 import type { Account, AccountLine, AccountRequest } from "../shared/review-account.ts";
+import { announceApproved } from "./daemon-client.ts";
 import { guest } from "./paths.ts";
+import { reviewerSummary } from "./reviewer.ts";
 import { backend, ROOT_VM, rootctl } from "./stack.ts";
 import type {
   Expect,
@@ -755,7 +757,7 @@ export const push = async (args: string[]): Promise<number> => {
   });
   if (typeof chosen === "number") return chosen;
   const signature = await sign(chosen.text, chosen.line, chosen.replaces, chosen.size);
-  void (await import("./daemon.ts")).announceApproved(plan.message);
+  void announceApproved(plan.message);
   const code = await backend().attach(
     ROOT_VM,
     [
@@ -792,7 +794,6 @@ export const chosenText = async (
 ): Promise<{ text: string; line: string[]; replaces: boolean; size: number } | number> => {
   const push = parseApproval(message);
   if (!push) return refuse("the root's approval text is not one", "desolate doctor");
-  const { reviewerSummary } = await import("./daemon.ts");
   // As long as the person waits (R4): what the reviewer is doing is said while it does it,
   // and Ctrl-C ends it.
   const ask = (request: AccountRequest) => reviewerSummary(request);
@@ -1125,7 +1126,7 @@ export const approve = async (
     });
     if (typeof chosen === "number") return chosen;
     const signature = await sign(chosen.text, chosen.line, chosen.replaces, chosen.size);
-    void (await import("./daemon.ts")).announceApproved(request.message);
+    void announceApproved(request.message);
     await rootctl("approvals.answer", { message: chosen.text, signature }, { quiet: true });
     out("approved; the push waiting in the root continues.");
     const signed = parseSigned(chosen.text);

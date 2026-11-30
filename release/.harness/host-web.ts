@@ -8,7 +8,7 @@
 //     given), a reviewer with nothing to say yet, and a keyring that is only written down
 //     (`approved`, `refused`). Nothing is signed.
 //   - `noShell` is the git terminal's way into the git VM, for a test that never opens one.
-//   - `vmRunning` is the VM layer for the host's questions to the reviewer (host/daemon.ts,
+//   - `vmRunning` is the VM layer for the host's questions to the reviewer (host/reviewer.ts,
 //     reviewerSummary): each program it is asked to run as root in a VM is a local shell
 //     running `script`; `stillRunning` says how many of those are, and ends them; `firstOf`
 //     reads one line of an answer and leaves the rest unread, its asker still there.
