@@ -43,6 +43,9 @@ export const findChrome = () =>
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ].find((file) => file && fs.existsSync(file)) ?? "";
 
+/** What has the focus, as a person would name it: its tag, class and first words, the card
+ *  (a section with a .branch) it is in, and whether the page itself has the focus. */
+const FOCUSED = `((e) => { const branch = e.closest("section")?.querySelector(".branch"); return (e === document.body ? "body" : e.tagName.toLowerCase() + "." + e.className + " " + JSON.stringify((e.textContent || "").trim().slice(0, 24)) + (branch ? " in " + branch.textContent : "")) + (document.hasFocus() ? "" : " (page unfocused)"); })(document.activeElement || document.body)`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The most one DevTools call may take before it fails. */
 const CDP_MS = 120_000;
@@ -271,8 +274,8 @@ export const openBrowser = async (
           : { type: "rawKeyDown", ...base },
         sessionId,
       );
+      // (Answered once the page has handled it: no wait after.)
       await send("Input.dispatchKeyEvent", { type: "keyUp", ...base }, sessionId);
-      await sleep(100);
     };
     let pointer = { x: width / 2, y: height / 2 };
     const self = {
@@ -287,9 +290,13 @@ export const openBrowser = async (
         for (const end = Date.now() + 30_000; loads === before; await sleep(50))
           if (Date.now() > end) throw new Error("the page did not load again in 30 s");
       },
+      /** `to` loaded, and once it has (its deferred scripts run): a jump within the page loads
+       *  nothing, and is waited for by nothing. */
       goto: async (to: string) => {
-        await send("Page.navigate", { url: to }, sessionId);
-        await sleep(1000);
+        const before = loads;
+        const { loaderId } = await send("Page.navigate", { url: to }, sessionId);
+        for (const end = Date.now() + 30_000; loaderId && loads === before; await sleep(50))
+          if (Date.now() > end) throw new Error(`${to} did not load in 30 s`);
       },
       /** The value of `expression` once it is truthy; or a failure that says what the page
        *  showed. */
@@ -427,16 +434,29 @@ export const openBrowser = async (
         await sleep(300);
       },
       key: pressKey,
-      /** Tab pressed until the focus is on `element` (an expression), from the page's top (the
-       *  focus let go first: past the last element, Tab leaves a headless page): at most 200
-       *  times. */
+      /** Tab pressed until the focus is on `element` (an expression), at most 50 times, each
+       *  press waited on until the focus moved. The focus is let go first, so that it comes to
+       *  `element` by a Tab; Tab goes on from where it was (past the last element it may leave
+       *  the page for a press, then comes back at the top: Chromium 131, Chrome 158). If it
+       *  never comes, it says where the focus went. */
       tabTo: async (element: string) => {
         await evaluate("document.activeElement?.blur(); true");
-        for (let i = 0; i < 200; i++) {
-          if (await evaluate<boolean>(`document.activeElement === ${element}`)) return;
+        const went: string[] = [];
+        for (let i = 0; i < 50; i++) {
+          const [at, there] = (await evaluate<[string, boolean]>(
+            `(window.tabbedFrom = document.activeElement, [${FOCUSED}, document.activeElement === ${element}])`,
+          )) ?? ["no answer from the browser", false];
+          if (there) return;
           await pressKey("Tab");
+          let moved = false;
+          for (const end = Date.now() + 2000; !moved && Date.now() < end; await sleep(50))
+            moved = await evaluate<boolean>("document.activeElement !== window.tabbedFrom");
+          went.push(moved ? at : `${at} (Tab moved nothing in 2 s)`);
         }
-        throw new Error(`Tab never reached ${element}`);
+        // (The first dozen, and the last: where it started, and whether it went round.)
+        throw new Error(
+          `Tab never reached ${element}. The focus, press by press: ${[...went.slice(0, 12), ...(went.length > 12 ? ["...", went.at(-1)] : [])].join(" | ")}`,
+        );
       },
       /** This tab brought in front of the others, as a person's click on it does. */
       front: async () => {
