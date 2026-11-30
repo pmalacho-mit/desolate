@@ -1066,9 +1066,8 @@ export const domainCommand = async (
     );
   }
   if (second === "net") {
-    // desolate domain <d> net [show] | open | enforce | allow <host>... | deny <host>... | allow-internal <ip>
+    // desolate domain <d> net [show] | open | enforce | allow <host>... | deny <host>...
     const [, , action, ...rest] = args;
-    type Policy = { mode: string; hosts: string[]; internal: string[]; heldMiB?: number };
     if (action === "recommend") return netRecommend(first, values, out);
     const change =
       action === "open" || action === "enforce"
@@ -1077,15 +1076,13 @@ export const domainCommand = async (
           ? { allow: rest }
           : action === "deny"
             ? { deny: rest }
-            : action === "allow-internal"
-              ? { internal: rest }
-              : action === "hold" && rest.length === 1
-                ? { held: rest[0] }
-                : null;
+            : action === "hold" && rest.length === 1
+              ? { held: rest[0] }
+              : null;
     if (action && action !== "show" && !change)
       refuse(
         `'net ${action}' is not understood`,
-        `desolate domain ${first} net show | open | enforce | allow <host>... | deny <host>... | allow-internal <address> | hold <size>|default | recommend [--all]`,
+        `desolate domain ${first} net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all]`,
         EXIT.usage,
       );
     const policy = await rootctl(
@@ -1099,8 +1096,6 @@ export const domainCommand = async (
     );
     if (policy.mode === "open" && policy.hosts.length)
       out(`  listed, for when it is enforced: ${policy.hosts.join(", ")}`);
-    if (policy.internal.length)
-      out(`  internal addresses it may reach: ${policy.internal.join(", ")}`);
     if (policy.heldMiB !== undefined)
       out(
         `  its secrets proxy holds a body whole up to ${policy.heldMiB} MiB (desolate domain ${first} net hold default: the stack's)`,
@@ -1394,6 +1389,21 @@ declare namespace domainCommand {
       [
         args: [
           run: typeof domainCommand,
+          args: [
+            args: ["acme", "net", "allow-internal", "10.0.0.5"],
+            values: {},
+            out: typeof collect,
+          ],
+        ],
+        expected: {
+          message: "'net allow-internal' is not understood";
+          fix: "desolate domain acme net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all]";
+          code: 64;
+        },
+      ],
+      [
+        args: [
+          run: typeof domainCommand,
           args: [args: ["acme", "frobnicate"], values: {}, out: typeof collect],
         ],
         condition: "matches",
@@ -1522,7 +1532,6 @@ declare namespace domainCommand {
             "net.policy": {
               mode: "enforce";
               hosts: ["registry.npmjs.org", "pypi.org"];
-              internal: ["10.0.0.5"];
             };
           },
         ]
@@ -1532,10 +1541,7 @@ declare namespace domainCommand {
     Expect<
       Invoke<typeof said>,
       "=",
-      [
-        "acme: only these hosts are reachable: registry.npmjs.org, pypi.org",
-        "  internal addresses it may reach: 10.0.0.5",
-      ]
+      ["acme: only these hosts are reachable: registry.npmjs.org, pypi.org"]
     >
   >;
 

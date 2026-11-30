@@ -589,6 +589,20 @@ export const newStack = (label: string): Stack => {
   return stack;
 };
 
+/** Let a domain's workspaces reach the stand-in forge's private address, which no command
+ *  does: added, as root, to the rules its proxies read (root/proxy/proxy.ts `internal`). */
+export const forgeReachable = (stack: Stack, domain: string) => {
+  const file = `/var/lib/desolate-proxies/domains/${domain}/policy.json`;
+  const now = stack.inRoot(["cat", file], { root: true });
+  const forge = stack.env.DESOLATE_FORGE_SPEC!.replace(/^.*@/, "").replace(/:\d+$/, "");
+  const rules = JSON.stringify({ ...JSON.parse(now.code ? "{}" : now.stdout), internal: [forge] });
+  // Owned as its directory is (root/proxy-user.sh): the root's user still rewrites it.
+  const put =
+    'umask 027; cat > "$1.new" && chown --reference="${1%/*}" "$1.new" && mv "$1.new" "$1"';
+  const wrote = stack.inRoot(["bash", "-c", put, "-", file], { root: true, input: rules });
+  if (wrote.code) throw new Error(`the forge's address could not be allowed: ${wrote.stderr}`);
+};
+
 /** bootstrap with the stand-in forge: the first command of every end-to-end test. */
 export const bootstrap = (stack: Stack) =>
   stack.desolate(

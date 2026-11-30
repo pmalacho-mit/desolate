@@ -1357,7 +1357,6 @@ const REPLIES = {
     shape({
       mode: oneOf("open", "enforce"),
       hosts: list(line(SAID.name)),
-      internal: list(line(SAID.name)),
       heldMiB: maybe(count),
     }),
   ),
