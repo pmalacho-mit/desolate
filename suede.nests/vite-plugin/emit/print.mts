@@ -50,6 +50,7 @@ import type {
   printMatcher,
   printStatements,
   syntaxErrorsIn,
+  syntaxErrorsInPrinted,
 } from "../../_internal/harness.mts";
 
 const quote = (s: string) => JSON.stringify(s);
@@ -1153,6 +1154,30 @@ declare namespace printBody {
     Expect<Invoke<typeof syntaxErrorsIn, [Unchecked]>, "=", []>,
     Expect<Invoke<typeof moduleWarnings, [Unchecked]>, "=", ["`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])"]>,
   ];
+
+  /**
+   * the parse check reports what each parser alone finds, by test: oxc a
+   * TypeScript syntax error that stripping the types repairs, V8 an await in an
+   * arrow's default that oxc lets pass; and an error in AB does not hide one in A
+   */
+  export type CheckReports = Expect<
+    Invoke<
+      typeof syntaxErrorsInPrinted,
+      [
+        printed: [
+          { name: "A"; text: "test(\"A\", async () => {\n  const D = (X = await f()) => X;\n});" },
+          { name: "AB"; text: "test(\"AB\", () => {\n  const a: number[ = [];\n});" },
+          { name: "B"; text: "test(\"B\", () => {\n  await f();\n});" },
+        ],
+      ]
+    >,
+    "=",
+    [
+      "AB: Expected `]` but found `=`: const a: number[ = [];",
+      "B: `await` is only allowed within async functions and at the top levels of modules: await f();",
+      "A: Illegal await-expression in formal parameters of async function",
+    ]
+  >;
 
   type Matrix = `    const later = (ms: number): Promise<string> => new Promise((r) => setTimeout(() => r("done"), ms));
     const fails = async (ms: number): Promise<string> => { throw new Error("late"); };

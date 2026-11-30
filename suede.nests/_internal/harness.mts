@@ -265,7 +265,7 @@ const V8_PARSE = `const vm = require("node:vm"); let input = "";
 process.stdin.on("data", (d) => (input += d)).on("end", () => {
   const out = [];
   for (const [name, code] of JSON.parse(input))
-    try { new vm.SourceTextModule(code); } catch (e) { out.push(name + ": " + e.message); }
+    try { new vm.SourceTextModule(code); } catch (e) { out.push([name, e.message]); }
   process.stdout.write(JSON.stringify(out));
 });`;
 
@@ -281,48 +281,64 @@ process.stdin.on("data", (d) => (input += d)).on("end", () => {
  * Printing that fails is reported too.
  */
 export function syntaxErrorsIn(code: string): string[] {
+  let printed: { name: string; text: string }[];
   try {
     const { header, tests } = emitTests(inputFor(code));
-    const printed = [
+    printed = [
       { name: "(header)", text: header.join("\n") },
       ...tests.map((t) => ({ name: t.name, text: printTest(t).code })),
     ];
-    const oxc = printed.flatMap(({ name, text }) =>
-      parseSync(`${name}.ts`, text, { lang: "ts", sourceType: "module" }).errors.map(
-        (e) => {
-          const at = e.labels?.[0]?.start ?? 0;
-          const line = text.slice(0, at).split("\n").length - 1;
-          return `${name}: ${e.message}: ${text.split("\n")[line]?.trim() ?? ""}`;
-        },
-      ),
-    );
-    const stripped = printed.map(({ name, text }) => [
-      name,
-      ts.transpileModule(text, {
-        compilerOptions: {
-          target: ts.ScriptTarget.ES2022,
-          module: ts.ModuleKind.ESNext,
-          verbatimModuleSyntax: true,
-        },
-      }).outputText,
-    ]);
-    let v8: string[];
-    try {
-      v8 = JSON.parse(
-        execFileSync(
-          process.execPath,
-          ["--experimental-vm-modules", "--no-warnings", "-e", V8_PARSE],
-          { input: JSON.stringify(stripped), encoding: "utf8" },
-        ),
-      ) as string[];
-    } catch (error) {
-      // a parse that did not run found nothing: it is an error of the check's own
-      return [...oxc, `V8's parse did not run: ${(error as Error).message}`];
-    }
-    return [...oxc, ...v8.filter((e) => !oxc.some((o) => o.startsWith(e.split(":")[0]!)))];
   } catch (error) {
     return [`printing failed: ${(error as Error).message}`];
   }
+  return syntaxErrorsInPrinted(printed);
+}
+
+/** `syntaxErrorsIn` over printed tests: each `{ name, text }` parsed by oxc, then by V8. */
+export function syntaxErrorsInPrinted(
+  printed: { name: string; text: string }[],
+): string[] {
+  const failed = new Set<string>();
+  const oxc = printed.flatMap(({ name, text }) =>
+    parseSync(`${name}.ts`, text, { lang: "ts", sourceType: "module" }).errors.map(
+      (e) => {
+        failed.add(name);
+        const at = e.labels?.[0]?.start ?? 0;
+        const line = text.slice(0, at).split("\n").length - 1;
+        return `${name}: ${e.message}: ${text.split("\n")[line]?.trim() ?? ""}`;
+      },
+    ),
+  );
+  const stripped = printed.map(({ name, text }) => [
+    name,
+    ts.transpileModule(text, {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        verbatimModuleSyntax: true,
+      },
+    }).outputText,
+  ]);
+  let v8: [name: string, message: string][];
+  try {
+    v8 = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ["--experimental-vm-modules", "--no-warnings", "-e", V8_PARSE],
+        { input: JSON.stringify(stripped), encoding: "utf8" },
+      ),
+    ) as [string, string][];
+  } catch (error) {
+    // a parse that did not run found nothing: it is an error of the check's own
+    return [...oxc, `V8's parse did not run: ${(error as Error).message}`];
+  }
+  // V8's for a test oxc has already said, the same error said less well, are left out
+  return [
+    ...oxc,
+    ...v8
+      .filter(([name]) => !failed.has(name))
+      .map(([name, message]) => `${name}: ${message}`),
+  ];
 }
 
 /** The whole generated module: preamble, then every test. */
