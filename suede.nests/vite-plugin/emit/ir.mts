@@ -334,7 +334,10 @@ export function settled(t: TestCase): TestCase {
           ? { ...st, expr: checked(st.expr) }
           : st
         : st.condition === "throws"
-          ? { ...st, actual: checked(st.actual) }
+          ? {
+              ...st,
+              actual: st.actual.kind === "name" ? checked(st.actual) : st.actual,
+            }
           : {
               ...st,
               actual: st.actual.kind === "caught" ? checked(st.actual) : st.actual,

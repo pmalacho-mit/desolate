@@ -1210,6 +1210,20 @@ declare namespace printBody {
     Throws<NamesLate, "late">
   >;
 
+  type OfCaught_ = `
+    const fails = async (ms: number, m: string): Promise<never> => { throw new Error(m); };
+    declare namespace fails {
+      type F = Invoke<typeof fails, [ms: 10, m: "late"]>;
+      export type ThrowsOfCaught = Given<[FakeTimers, F, AdvanceTimers<10>], Throws<Caught<F>, "late">>;
+    }
+  `;
+
+  /** a Throws' subject that is a Caught of the started alias is not a check of it: left as written, and said */
+  export type ThrowsOfCaught = [
+    Expect<Invoke<typeof printAlias, [OfCaught_, "ThrowsOfCaught"]>, "=", "test(\"fails > ThrowsOfCaught\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  expect(() => (nt.caught(() => (F), \"F\"))).toThrow(\"late\");\n});">,
+    Expect<Invoke<typeof moduleWarnings, [OfCaught_]>, "=", ["`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])"]>,
+  ];
+
   type Matrix = `    const later = (ms: number): Promise<string> => new Promise((r) => setTimeout(() => r("done"), ms));
     const fails = async (ms: number): Promise<string> => { throw new Error("late"); };
     const g = (x: string): string => x + "!";

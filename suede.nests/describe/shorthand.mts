@@ -474,15 +474,17 @@ export const claimLines = (t: TestCase, lookup: Lookup = () => null) =>
       );
 
 // A started test read as written, every alias with its call where the test names
-// it, but each claim and alias that is still there as settled: a check of the
+// it, but each statement and alias that is still there as settled: a check of the
 // started call says what it checks (a rejection). `pending` is the printer's.
 const asWritten = ({ written, ...t }: TestCase): TestCase =>
   written
     ? {
         ...written,
-        body: written.body.map((s, i) =>
-          s.kind === "assert" ? t.body[i]! : s,
-        ),
+        // a start effect as written (the alias it starts); every other statement as settled
+        body: written.body.map((s, i) => {
+          const now = t.body[i]!;
+          return now.kind === "effect" && now.start ? s : now;
+        }),
         bindings: written.bindings.map((b) => {
           const now = t.bindings.find((n) => n.name === b.name);
           return now && !now.pending ? { ...b, value: now.value } : b;
@@ -680,6 +682,7 @@ declare namespace shorthand {
       export type Unused = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<1, "=", 1>>;
       export type OfAlias = Given<[FakeTimers, FF, AdvanceTimers<10>], Throws<FF, "late">>;
       export type Named = Given<[FakeTimers, AA, AdvanceTimers<10>], Expect<AA, "=", "done">>;
+      export type CaughtEffect = Given<[FakeTimers, F, AdvanceTimers<10>, Caught<F>], Expect<1, "=", 1>>;
       export type Checked = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<C, "matches", { message: "late" }>>;
     }
   `;
@@ -708,6 +711,11 @@ declare namespace shorthand {
           'C matches { message: "late" }',
         ],
       ]
+    >,
+    Expect<
+      Invoke<typeof harness.shorthandOf, [Started, "CaughtEffect"]>,
+      "=",
+      [["fakeTimers()", 'F = fails(ms: 10, m: "late")', "F", "advanceTimers(10)", "rejection(F)", "1 → 1"]]
     >,
   ];
 }
