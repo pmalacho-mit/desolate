@@ -55,41 +55,50 @@
     "acme/payments"
    ],
    "home": null,
-   "branches": [
-    {
-     "repo": "acme/storefront",
-     "branch": "main",
-     "commit": "2627f48a68c2fedfaf50292ed778c8d65637fd03",
-     "landed": null
-    },
-    {
-     "repo": "acme/storefront",
-     "branch": "feature/checkout-v2",
-     "commit": "131efd9fd588bed3689b1edb0cb930b476eff881",
-     "landed": null
-    },
-    {
-     "repo": "acme/storefront",
-     "branch": "fix/cart-rounding",
-     "commit": "329567331bccf801d12e82529ae41a6d46d32764",
-     "landed": {
-      "into": "main",
-      "how": "squash"
+   "branches": {
+    "items": [
+     {
+      "repo": "acme/storefront",
+      "branch": "main",
+      "commit": "2627f48a68c2fedfaf50292ed778c8d65637fd03",
+      "landed": null,
+      "pushed": null
+     },
+     {
+      "repo": "acme/storefront",
+      "branch": "feature/checkout-v2",
+      "commit": "22e522ec10cc6cd3ac907bc9c99a4f4a323c1c9d",
+      "landed": null,
+      "pushed": null
+     },
+     {
+      "repo": "acme/storefront",
+      "branch": "fix/cart-rounding",
+      "commit": "329567331bccf801d12e82529ae41a6d46d32764",
+      "landed": {
+       "into": "main",
+       "how": "squash"
+      },
+      "pushed": null
+     },
+     {
+      "repo": "acme/payments",
+      "branch": "main",
+      "commit": "2d20c5006814d9ce3c60317a0d6aba4a276eaaaa",
+      "landed": null,
+      "pushed": null
+     },
+     {
+      "repo": "acme/payments",
+      "branch": "refunds",
+      "commit": "dc7577ef31b8158ab4634ae9d169cd9f97f758d0",
+      "landed": null,
+      "pushed": null
      }
-    },
-    {
-     "repo": "acme/payments",
-     "branch": "main",
-     "commit": "2d20c5006814d9ce3c60317a0d6aba4a276eaaaa",
-     "landed": null
-    },
-    {
-     "repo": "acme/payments",
-     "branch": "refunds",
-     "commit": "dc7577ef31b8158ab4634ae9d169cd9f97f758d0",
-     "landed": null
-    }
-   ],
+    ],
+    "total": 5,
+    "from": 0
+   },
    "net": "enforce",
    "secrets": [
     {
@@ -105,6 +114,13 @@
      "on": false
     }
    ],
+   "env": {
+    "used": "acme/storefront",
+    "choices": [
+     "acme/storefront",
+     "acme/payments"
+    ]
+   },
    "building": null,
    "workspaces": [
     {
@@ -315,20 +331,26 @@
     "acme/billing-api"
    ],
    "home": null,
-   "branches": [
-    {
-     "repo": "acme/billing-api",
-     "branch": "main",
-     "commit": "c288e78b06bf036ab1af18ebde3afa497e42a81d",
-     "landed": null
-    },
-    {
-     "repo": "acme/billing-api",
-     "branch": "rate-limits",
-     "commit": "7289cb3406dd4838f20a71c780c32abdff77f948",
-     "landed": null
-    }
-   ],
+   "branches": {
+    "items": [
+     {
+      "repo": "acme/billing-api",
+      "branch": "main",
+      "commit": "e1ccc10b245128d0a02c8c098925b88cd7924af8",
+      "landed": null,
+      "pushed": null
+     },
+     {
+      "repo": "acme/billing-api",
+      "branch": "rate-limits",
+      "commit": "7289cb3406dd4838f20a71c780c32abdff77f948",
+      "landed": null,
+      "pushed": null
+     }
+    ],
+    "total": 2,
+    "from": 0
+   },
    "net": "open",
    "secrets": [
     {
@@ -336,6 +358,12 @@
      "on": true
     }
    ],
+   "env": {
+    "used": "acme/billing-api",
+    "choices": [
+     "acme/billing-api"
+    ]
+   },
    "building": null,
    "workspaces": [
     {
@@ -412,22 +440,34 @@
     "acme/docs"
    ],
    "home": null,
-   "branches": [
-    {
-     "repo": "acme/docs",
-     "branch": "main",
-     "commit": "be9cb3cfb6cc6c05e70cafe52b5d18a68ceba54f",
-     "landed": null
-    },
-    {
-     "repo": "acme/docs",
-     "branch": "fix/typos",
-     "commit": "65087bf21e0ae366560507a77e97911fa2539f37",
-     "landed": null
-    }
-   ],
+   "branches": {
+    "items": [
+     {
+      "repo": "acme/docs",
+      "branch": "main",
+      "commit": "be9cb3cfb6cc6c05e70cafe52b5d18a68ceba54f",
+      "landed": null,
+      "pushed": null
+     },
+     {
+      "repo": "acme/docs",
+      "branch": "fix/typos",
+      "commit": "305ac26ff30e4dc2ea43fba33e8ec6203469ecbf",
+      "landed": null,
+      "pushed": null
+     }
+    ],
+    "total": 2,
+    "from": 0
+   },
    "net": "open",
    "secrets": [],
+   "env": {
+    "used": "acme/docs",
+    "choices": [
+     "acme/docs"
+    ]
+   },
    "building": null,
    "workspaces": [
     {
@@ -498,16 +538,27 @@
     "acme/ranker"
    ],
    "home": null,
-   "branches": [
-    {
-     "repo": "acme/ranker",
-     "branch": "main",
-     "commit": "dda7bf7fc08fa898a316f226fb2c1a738363225e",
-     "landed": null
-    }
-   ],
+   "branches": {
+    "items": [
+     {
+      "repo": "acme/ranker",
+      "branch": "main",
+      "commit": "dda7bf7fc08fa898a316f226fb2c1a738363225e",
+      "landed": null,
+      "pushed": null
+     }
+    ],
+    "total": 1,
+    "from": 0
+   },
    "net": "open",
    "secrets": [],
+   "env": {
+    "used": "acme/ranker",
+    "choices": [
+     "acme/ranker"
+    ]
+   },
    "building": null,
    "workspaces": []
   }
@@ -526,7 +577,8 @@
    "commit": "22e522ec10cc6cd3ac907bc9c99a4f4a323c1c9d",
    "workspace": "checkout-v2",
    "lfs": 0,
-   "at": "2026-11-19T17:58:00.000Z"
+   "at": "2026-11-19T17:58:00.000Z",
+   "now": "22e522ec10cc6cd3ac907bc9c99a4f4a323c1c9d"
   },
   {
    "domain": "billing",
@@ -535,7 +587,8 @@
    "commit": "e1ccc10b245128d0a02c8c098925b88cd7924af8",
    "workspace": "rate-limits",
    "lfs": 0,
-   "at": "2026-11-19T17:40:00.000Z"
+   "at": "2026-11-19T17:40:00.000Z",
+   "now": "e1ccc10b245128d0a02c8c098925b88cd7924af8"
   },
   {
    "domain": "docs",
@@ -544,7 +597,8 @@
    "commit": "305ac26ff30e4dc2ea43fba33e8ec6203469ecbf",
    "workspace": "typos",
    "lfs": 0,
-   "at": "2026-11-19T16:12:00.000Z"
+   "at": "2026-11-19T16:12:00.000Z",
+   "now": "305ac26ff30e4dc2ea43fba33e8ec6203469ecbf"
   }
  ],
  "issues": [
@@ -603,5 +657,35 @@
    "at": "2026-11-19T16:00:00.000Z",
    "code": 2
   }
- ]
+ ],
+ "lookAsked": 0,
+ "bounds": {
+  "slug": 40,
+  "issueTitle": 256,
+  "size": {
+   "limits": {
+    "cpus": [
+     1,
+     64
+    ],
+    "memoryMiB": [
+     1024,
+     262144
+    ],
+    "diskGiB": [
+     30,
+     2048
+    ]
+   },
+   "defaults": {
+    "cpus": 4,
+    "memoryMiB": 8192,
+    "diskGiB": 30
+   },
+   "most": {
+    "cpus": 10,
+    "memoryMiB": 49152
+   }
+  }
+ }
 }

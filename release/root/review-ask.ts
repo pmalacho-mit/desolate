@@ -101,7 +101,7 @@ const main = async () => {
   process.exit(0);
 };
 
-// Run by the host as root (host/daemon.ts: node with this file's path, the request on stdin);
+// Run by the host as root (host/reviewer.ts: node with this file's path, the request on stdin);
 // imported, it does nothing.
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)
   await main();

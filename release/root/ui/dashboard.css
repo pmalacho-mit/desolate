@@ -1,4 +1,4 @@
-/* The dashboard's look ("Slate", chosen 2026-11-19 from tests/v3/demo/themes). Neutral greys,
+/* The dashboard's look ("Slate"). Neutral greys,
    colour only where it means something: a state, or what kind of thing a name is (an icon in
    its kind's colour). Everything sits on one grid:
      - a 4px scale (--s1 to --s8), and gaps, never margins, between the parts of a thing;

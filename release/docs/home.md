@@ -142,7 +142,9 @@ Only the Mac sees these.
 - **`approver/`**: the key that approves pushes (`key`; `approver.pub` is its public half,
   which the root holds), and `kind`, how you approve (`terminal`, or `touchid` with the
   Mac's Secure Enclave). A push needs a signature with this key.
-- **`logs/daemon.log`**: the host daemon's log. A VM's own logs are in `lima/<vm>/`.
+- **`logs/daemon.log`**: the host daemon's log. The VMs' services log inside each VM (`lima/<vm>/`
+  holds only Lima's own): [developing-desolate.md](developing-desolate.md) says where, and how to
+  read each.
 - **`logs/failures/`**: when another layer fails (the root, `limactl`, a provisioning, `gh`)
   and what it said is longer than an error shows (its last ten lines), the whole of it is
   kept here, one file each, named by the time and what failed, and the error names the file.
