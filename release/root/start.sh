@@ -137,6 +137,15 @@ if [ "$(cat "$SYS/code" 2>/dev/null)" != "$CODE" ]; then
   for proxy in "${proxies[@]}"; do pkill -f "$proxy" 2>/dev/null || true; done
   [ -d "$STATE" ] && as_user bash -c 'rm -f "$1"/proxy/running/*.json' _ "$STATE" 2>/dev/null || true
   rm -f /var/lib/desolate-proxies/domains/*/secrets-proxy.json
+  # And whatever else a domain's proxies' user runs or left to run, and in mitmproxy's own
+  # directory anything but mitmproxy's CA files (it reads config.yaml there, which can turn
+  # off its checks of upstream certificates): each proxies' user runs only what as-proxy.ts
+  # starts, and these were made by whatever ran as it before.
+  for user in $(getent group desolate-proxies | cut -d: -f4 | tr , ' '); do
+    pkill -KILL -u "$user" 2>/dev/null || true
+    find /var/spool/cron -xdev -user "$user" -type f -delete 2>/dev/null || true
+  done
+  find /var/lib/desolate-proxies/out/*/ca -mindepth 1 -maxdepth 1 ! \( -type f -name 'mitmproxy-ca*' \) -exec rm -rf {} + 2>/dev/null || true
   # Nothing new starts until every one of them is gone: what was told to end is waited for,
   # by its processes. (Before: one second, and then on, whether or
   # not the old code had stopped.) No count here: how long a start may take is the host's to

@@ -556,9 +556,16 @@ reached from one domain read every domain's secrets. Now:
   user, so the keyring's sockets refuse it. The root's user may run one thing as a member of
   that group (the last line of `99-desolate`): root's copy of `proxy/as-proxy.ts`, named by
   its path alone with no words (sudo matches a rule's words as one string, so a wildcard in
-  them admits a single word that names another script to node), started by its first line. Its verbs start or stop that domain's proxies, or say what its user
-  reaches, building the command and environment themselves. A domain's secret values are its proxies' alone: the
-  root's user cannot read them, directly or as those users (doctor and T4 try both).
+  them admits a single word that names another script to node), started by its first line.
+  Its verbs start or stop that domain's proxies, or say what its user reaches, building the
+  command and environment themselves.
+- **What that holds, and what it does not.** The root's user cannot read a domain's values
+  file, cannot run a program of its choosing as the domain's proxies' user, and gets no value
+  out of what those proxies write (doctor and T4 try each). It can still do with a domain's
+  secrets what that domain's workspaces can: it writes the handoff token and the policy and
+  relays every workspace's traffic, so it can use a secret toward its hosts, or read an
+  unconfined one back from a host that echoes it. Closing that takes the root's user out of
+  the path between a workspace and its secrets proxy, a design of its own.
 - **Two directories per domain, in root's `/var/lib/desolate-proxies`**, where nothing of
   the root's user's is on the way: `domains/<d>` (the root's user's, group: the domain's
   proxies, 2750) holds the policy, where the secrets proxy listens and a handoff token (the

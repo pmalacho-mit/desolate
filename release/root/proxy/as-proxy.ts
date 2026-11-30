@@ -15,8 +15,14 @@
 // when a domain's proxies are first wanted). The root's user, which parses every domain's
 // data, may run one thing as them (root/start.sh's sudo rule): this file, by its path, whose
 // verbs (`launch`) build the whole command and environment themselves, and only as the
-// domain's own user with its own groups. So it starts and stops proxies, and cannot read what they read: a domain's
-// secret values are its proxies' alone.
+// domain's own user with its own groups.
+//
+// The root's user cannot read a domain's values file, cannot run a program of its choosing
+// as the domain's proxies' user, and gets no value out of what those proxies write. It can
+// still do with a domain's secrets what that domain's workspaces can: it writes the handoff
+// token and the policy and relays every workspace's traffic, so it can use a secret toward its
+// hosts, or read an unconfined one back from a host that echoes it. Closing that would take
+// the root's user out of the path between a workspace and its secrets proxy.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
@@ -370,28 +376,43 @@ export const linkTokenFile = (domain: string) => `${proxyDomainDir(domain)}/link
  *  proxy-launcher.test.ts). */
 export const LINK_TOKEN = /^[0-9a-f]{64}$/;
 
-/** The token in `file`, or "" when there is none to use. Read by the domain's proxies in a
- *  directory the root's user owns: so only a plain file named there, never one a link or a
- *  second name leads to (another file this user may read, a FIFO that would hold the read),
- *  and only a token's shape of what it holds. */
-export const readLinkToken = (file: string): string => {
+/** What `file` holds, or null: only a plain file of at most `most` bytes, with one name,
+ *  opened without following a link or waiting on a FIFO. For what the domain's proxies read by
+ *  name in the domain's directory, which the root's user owns: never another file this user
+ *  may read, and never a read held open. secrets_addon.py's read_plain is the same (T1). */
+export const readPlain = (file: string, most: number): string | null => {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let fd: number;
   try {
     fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch {
-    return "";
+    return null;
   }
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) return "";
-    const token = fs.readFileSync(fd, "utf8").trim();
-    return LINK_TOKEN.test(token) ? token : "";
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > most) return null;
+    return fs.readFileSync(fd, "utf8");
   } catch {
-    return "";
+    return null;
   } finally {
     fs.closeSync(fd);
   }
+};
+/** The most a domain's policy (or where its secrets proxy listens) is, read so. */
+export const POLICY_BYTES = 1024 * 1024;
+/** `file`'s JSON, read so; `fallback` when there is none to read. */
+export const readPlainJson = <T>(file: string, fallback: T): T => {
+  try {
+    return JSON.parse(readPlain(file, POLICY_BYTES) ?? "") as T;
+  } catch {
+    return fallback;
+  }
+};
+
+/** The token in `file`, or "" when there is none to use: only a token's shape. */
+export const readLinkToken = (file: string): string => {
+  const token = (readPlain(file, 128) ?? "").trim();
+  return LINK_TOKEN.test(token) ? token : "";
 };
 
 export const ensureLinkToken = (domain: string) => {
@@ -523,44 +544,77 @@ declare namespace sameGroups {
   >;
 }
 
-/** What `sudo -n -l` (`listing`, as the root's user sees it) says that user may do beyond
- *  start.sh's rule: any other command, as anyone; an environment it keeps (`setenv`, no
- *  `env_reset`, a node or Python variable kept or checked); defaults for one command. Each is
- *  said; none is the rule as start.sh writes it. */
+/** The Defaults a stock Ubuntu 24.04 gives the root's user, with start.sh's own (secure_path
+ *  aside, whatever it names: the rule names its file by its whole path). */
+const DEFAULTS = ["env_reset", "mail_badpass", "use_pty", "!setenv"];
+
+/** What `sudo -n -l` (`listing`, run as the root's user with LC_ALL=C) says it may do beyond
+ *  start.sh's rule: any other command, as anyone; any Default but a stock one and the rule's;
+ *  anything else it says. Each is said with sudo's own words, so a listing read wrongly is
+ *  seen in one doctor run. sudo folds a long line when its output is not a terminal: a line
+ *  indented deeper than its section's entries goes on with the one before. */
 export const grantsBeyond = (listing: string): string[] => {
-  const sections = new Map<string, string[]>();
-  let heading = "";
-  for (const line of listing.split("\n").filter((each) => each.trim()))
-    if (/^\s/.test(line)) sections.get(heading)?.push(line.trim());
-    else sections.set((heading = line.trim()), []);
-  const under = (start: string) =>
-    [...sections].filter(([h]) => h.startsWith(start)).flatMap(([, lines]) => lines);
-  const defaults = under("Matching Defaults entries").join(", ");
-  const runs = under("User ");
+  const sections: [heading: string, lines: string[]][] = [];
+  for (const line of listing.split("\n").filter((each) => each.trim())) {
+    const indent = line.length - line.trimStart().length;
+    const lines = sections.at(-1)?.[1];
+    if (indent === 0 || !lines) sections.push([line.trim(), []]);
+    else if (indent > 4 && lines.length > 0) lines[lines.length - 1] += ` ${line.trim()}`;
+    else lines.push(line.trim());
+  }
+  const said = (text: string) => printable(text.replace(/\s+/g, " "), 300);
   const allowed = ["(ALL) !ALL", `(%desolate-proxies) NOPASSWD: ${LAUNCHER}`];
+  const defaults: string[] = [];
+  const beyond: string[] = [];
+  let runs = 0;
+  for (const [heading, lines] of sections)
+    if (heading.startsWith("Matching Defaults entries for "))
+      defaults.push(
+        ...lines
+          .join(" ")
+          .split(/,\s*/)
+          .map((entry) => entry.trim()),
+      );
+    else if (/^User \S+ may run the following commands on /.test(heading))
+      for (const run of lines.map((line) => line.replace(/\s+/g, " "))) {
+        runs++;
+        if (!allowed.includes(run)) beyond.push(`sudo lets it run ${said(run)}`);
+      }
+    else beyond.push(`sudo says ${said([heading, ...lines].join(" "))}`);
   return [
-    ...(runs.length === 0 ? ["sudo -n -l lists nothing it may run"] : []),
-    ...runs.filter((run) => !allowed.includes(run)).map((run) => `sudo lets it run ${run}`),
-    ...(/(^|[\s,])env_reset\b/.test(defaults) && !/!env_reset/.test(defaults)
-      ? []
-      : ["sudo keeps its environment (no env_reset)"]),
-    ...(/(^|[\s,])setenv\b/.test(defaults) ? ["sudo lets it set the environment (setenv)"] : []),
-    ...(/NODE_|PYTHON/.test(defaults) ? ["sudo keeps a node or Python variable"] : []),
-    ...(under("Runas and Command-specific defaults").length > 0
-      ? ["sudo has defaults for one command or user to run as"]
-      : []),
+    ...(runs === 0 ? ["sudo -n -l lists nothing it may run"] : []),
+    ...beyond,
+    ...defaults
+      .filter((entry) => !DEFAULTS.includes(entry) && !entry.startsWith("secure_path="))
+      .map((entry) => `sudo has the Default ${said(entry)}`),
+    ...(defaults.includes("env_reset") ? [] : ["sudo does not reset its environment"]),
   ];
 };
 
 declare namespace grantsBeyond {
-  /** what Ubuntu 24.04's sudo is expected to say for start.sh's rule (to be checked against
-   *  the real output from a root VM) */
-  type Listed =
-    "Matching Defaults entries for lima on dsl-t-root:\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty, env_reset, !setenv\n\nUser lima may run the following commands on dsl-t-root:\n    (ALL) !ALL\n    (%desolate-proxies) NOPASSWD: /opt/desolate/proxy-code/root/proxy/as-proxy.ts\n";
-  /** the rule as start.sh writes it: nothing beyond it
+  /** what Ubuntu 24.04's sudo is expected to say for start.sh's rule, on one line each and
+   *  folded at 80 columns (to be checked against the real output from a root VM) */
+  type Head = "Matching Defaults entries for lima on dsl-t-root:\n";
+  type Defaults =
+    "    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty, env_reset, !setenv\n";
+  type Folded =
+    "    env_reset, mail_badpass,\n    secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin,\n    use_pty, env_reset, !setenv\n";
+  type Runs = "\nUser lima may run the following commands on dsl-t-root:\n    (ALL) !ALL\n";
+  type Rule = "    (%desolate-proxies) NOPASSWD: /opt/desolate/proxy-code/root/proxy/as-proxy.ts\n";
+  type RuleFolded =
+    "    (%desolate-proxies) NOPASSWD:\n        /opt/desolate/proxy-code/root/proxy/as-proxy.ts\n";
+  type Listed = `${Head}${Defaults}${Runs}${Rule}`;
+  /** the rule as start.sh writes it, on one line or folded: nothing beyond it
    *  @control */
-  export type TheRule = Expect<Invoke<typeof grantsBeyond, [listing: Listed]>, "=", []>;
-  /** another grant beside it (cloud-init's, back), or the launcher behind node with a wildcard */
+  export type TheRule = Table<
+    typeof grantsBeyond,
+    [
+      [args: [listing: Listed], expected: []],
+      [args: [listing: `${Head}${Folded}${Runs}${RuleFolded}`], expected: []],
+    ]
+  >;
+  /** another grant beside it (cloud-init's, back), the launcher behind node with a wildcard,
+   *  or a heading doctor does not read: each said as sudo said it */
   export type Beyond = Table<
     typeof grantsBeyond,
     [
@@ -570,41 +624,50 @@ declare namespace grantsBeyond {
       ],
       [
         args: [
-          listing: "Matching Defaults entries for lima on h:\n    env_reset\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n    (%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *\n",
+          listing: `${Head}${Defaults}${Runs}    (%desolate-proxies) NOPASSWD: /usr/local/bin/node\n        /opt/desolate/proxy-code/root/proxy/as-proxy.ts *\n`,
         ],
         expected: [
           "sudo lets it run (%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *",
         ],
       ],
-    ]
-  >;
-  /** an environment that passes: node's options kept, setenv, or no env_reset */
-  export type Environment = Table<
-    typeof grantsBeyond,
-    [
       [
         args: [
-          listing: "Matching Defaults entries for lima on h:\n    env_reset, env_keep+=NODE_OPTIONS\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
+          listing: `${Listed}\nRunas and Command-specific defaults for lima:\n    Defaults!/bin/sh setenv\n`,
         ],
-        expected: ["sudo keeps a node or Python variable"],
-      ],
-      [
-        args: [
-          listing: "Matching Defaults entries for lima on h:\n    env_reset, setenv\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
+        expected: [
+          "sudo says Runas and Command-specific defaults for lima: Defaults!/bin/sh setenv",
         ],
-        expected: ["sudo lets it set the environment (setenv)"],
-      ],
-      [
-        args: [
-          listing: "Matching Defaults entries for lima on h:\n    !env_reset\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
-        ],
-        expected: ["sudo keeps its environment (no env_reset)"],
       ],
       [
         args: [listing: ""],
+        expected: ["sudo -n -l lists nothing it may run", "sudo does not reset its environment"],
+      ],
+    ]
+  >;
+  /** a Default that is not stock nor the rule's: a root of its choosing, variables kept for
+   *  the loader or OpenSSL or node, open descriptors, its own environment */
+  export type NotStock = Table<
+    typeof grantsBeyond,
+    [
+      [
+        args: [listing: `${Head}    env_reset, runchroot=*, closefrom_override${Runs}${Rule}`],
+        expected: ["sudo has the Default runchroot=*", "sudo has the Default closefrom_override"],
+      ],
+      [
+        args: [
+          listing: `${Head}    env_reset, env_keep+=LD_PRELOAD, env_keep+="node_options"${Runs}${Rule}`,
+        ],
         expected: [
-          "sudo -n -l lists nothing it may run",
-          "sudo keeps its environment (no env_reset)",
+          "sudo has the Default env_keep+=LD_PRELOAD",
+          'sudo has the Default env_keep+="node_options"',
+        ],
+      ],
+      [
+        args: [listing: `${Head}    !env_reset, setenv${Runs}${Rule}`],
+        expected: [
+          "sudo has the Default !env_reset",
+          "sudo has the Default setenv",
+          "sudo does not reset its environment",
         ],
       ],
     ]

@@ -2,7 +2,9 @@
 // can use them.
 //
 // A secret's VALUE lives here, in the root, in a file root writes and only the domain's
-// proxies read (secret-store.ts). A workspace holds the secret's NAME, a placeholder it sends
+// proxies read (secret-store.ts). The root's user, which relays every workspace's traffic,
+// cannot read it either, but can use it as the domain's workspaces can (as-proxy.ts). A
+// workspace holds the secret's NAME, a placeholder it sends
 // in place of the value. The domain's secrets proxy (mitmproxy with secrets_addon.py, one
 // per domain that has any) swaps name for value on the way out, for the hosts the secret
 // names and no others.

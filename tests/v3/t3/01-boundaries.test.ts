@@ -943,8 +943,9 @@ attempt(60);`,
       # the rule had a wildcard; now node is not to be run, and the launcher takes it as a word.
       as_u sudo -n -u ${a} /usr/local/bin/node "$L x/../../../../../../../tmp/steal.cjs" 2>/dev/null | grep -q STOLEN && echo user_node_dotdot=REACHED || echo user_node_dotdot=refused
       as_u sudo -n -u ${a} $L "$L x/../../../../../../../tmp/steal.cjs" 2>/dev/null | grep -q STOLEN && echo user_launcher_dotdot=REACHED || echo user_launcher_dotdot=refused
-      # sudo's own ways to keep the caller's groups, environment, directory or shell.
-      n=0; for f in -P -E --preserve-env=NODE_OPTIONS -D/ -s -i; do n=$((n+1)); as_u sudo -n $f -u ${a} $L check a 2>/dev/null | grep -qF '"reaches"' && echo "user_sudo_flag$n=REACHED ($f)" || echo "user_sudo_flag$n=refused ($f)"; done
+      # sudo's own ways to keep the caller's groups, environment, directory or shell, each with
+      # node told to load the planted script: neither the launcher's answer nor the script's.
+      n=0; for f in -P -E --preserve-env=NODE_OPTIONS -D/ -s -i; do n=$((n+1)); NODE_OPTIONS=--require=/tmp/steal.cjs as_u sudo -n $f -u ${a} $L check a 2>/dev/null | grep -qE 'STOLEN|"reaches"' && echo "user_sudo_flag$n=REACHED ($f)" || echo "user_sudo_flag$n=refused ($f)"; done
       as_u sudo -n -u ${a} $L check a 2>/dev/null | grep -qF '"reaches":[]' && echo control_user_launches_check=REACHED || echo control_user_launches_check=refused
       # Another domain's proxies against the root's user's state, a's index and root's logs.
       sudo -n -u ${other} ls /var/lib/desolate >/dev/null 2>&1 && echo other_lists_state=REACHED || echo other_lists_state=refused

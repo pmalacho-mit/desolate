@@ -674,11 +674,6 @@ export const ops: Record<string, Op> = {
       "/bin",
       "/sbin",
       process.execPath,
-      // And what the root's user may run as a domain's proxies' user, every directory on its way.
-      NODE,
-      ...["/opt", "/opt/desolate", PROXY_CODE, `${PROXY_CODE}/root`, path.dirname(LAUNCHER)],
-      LAUNCHER,
-      ...[path.dirname(path.dirname(MITMDUMP)), path.dirname(MITMDUMP), MITMDUMP],
     ].filter((file) => {
       try {
         const stat = fs.statSync(file);
@@ -687,12 +682,37 @@ export const ops: Record<string, Op> = {
         return false;
       }
     });
+    // And what the root's user may have a domain's proxies' user run, and all it loads: node,
+    // the directories on the way, all of root's copy of the code and mitmproxy's venv (a link
+    // judged by where it leads: the venv's python). One find each; what is missing is said.
+    const venv = path.dirname(path.dirname(MITMDUMP));
+    const code = `${PROXY_CODE}/root/proxy`;
+    const missing = [
+      ...[NODE, LAUNCHER, `${code}/proxy.ts`, `${code}/secrets_addon.py`, `${PROXY_CODE}/shared`],
+      ...[MITMDUMP, `${venv}/bin/python3`],
+    ].filter((file) => !fs.existsSync(file));
+    const loose = (...words: string[]) =>
+      spawnSync("find", ["-L", ...words, "(", "!", "-uid", "0", "-o", "-perm", "/022", ")"], {
+        encoding: "utf8",
+        timeout: ASKED_MS,
+      })
+        .stdout.split("\n")
+        .filter(Boolean);
+    notRoots.push(...loose("/opt", "/opt/desolate", NODE, "-maxdepth", "0"));
+    notRoots.push(...loose(PROXY_CODE, venv));
     add(
       "root: the programs root runs are root's",
-      notRoots.length === 0,
-      notRoots.length === 0
+      notRoots.length === 0 && missing.length === 0,
+      notRoots.length === 0 && missing.length === 0
         ? `node (${process.execPath}) and root's PATH`
-        : `${notRoots.join(", ")} could be changed by someone other than root`,
+        : [
+            ...(notRoots.length > 0
+              ? [
+                  `${notRoots.slice(0, 5).join(", ")}${notRoots.length > 5 ? ` and ${notRoots.length - 5} more` : ""} could be changed by someone other than root`,
+                ]
+              : []),
+            ...(missing.length > 0 ? [`${missing.join(", ")} missing`] : []),
+          ].join("; "),
       "desolate bootstrap (root/start.sh gives them back)",
     );
     // Each domain's proxies run as a user of that domain's own (proxy/as-proxy.ts): asked of
@@ -751,7 +771,11 @@ export const ops: Record<string, Op> = {
     // tried as the root's user would, directly and through sudo as their proxies' user, which
     // must refuse that and any program at all (it runs only as-proxy.ts's verbs).
     // What sudo itself says this user may do: start.sh's rule and nothing beyond it.
-    const listed = spawnSync("sudo", ["-n", "-l"], { encoding: "utf8", timeout: ASKED_MS });
+    const listed = spawnSync("sudo", ["-n", "-l"], {
+      encoding: "utf8",
+      timeout: ASKED_MS,
+      env: { ...process.env, LC_ALL: "C" },
+    });
     const found =
       listed.status === null
         ? [`\`sudo -n -l\` did not answer in ${ASKED_MS / 1000} s`]

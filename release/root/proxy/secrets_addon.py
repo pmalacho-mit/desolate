@@ -50,15 +50,27 @@ import logging
 import os
 import re
 import stat
+import sys
 import time
+import traceback
 
 from mitmproxy import http
 
 log = logging.getLogger("desolate-secrets")
 
+
+def failed(what):
+    """`what` failed, said with the exception's type and where it was raised, never its text:
+    an exception's text can quote a request whose names were already replaced by values, and
+    this log is the root's user's to read."""
+    kind, _, trace = sys.exc_info()
+    where = " < ".join(f"{os.path.basename(f.filename)}:{f.lineno}" for f in traceback.extract_tb(trace)[::-1][:6])
+    log.error(f"{what} ({kind.__name__ if kind else '?'} at {where})")
+
 # (Both are always set by the proxy's start, secrets.ts: the defaults name no file there is.)
 SETTINGS_PATH = os.environ.get("DESOLATE_SECRETS", "/var/lib/desolate/secrets/unset.json")
 POLICY_PATH = os.environ.get("DESOLATE_POLICY", "/var/lib/desolate/proxy/policy/unset.json")
+POLICY_BYTES = 1024 * 1024  # as-proxy.ts's POLICY_BYTES
 # The domain's audit log: a directory of files every proxy of the domain writes, by the rule
 # of root/proxy/audit.ts (its AUDIT, which T1 checks this repeats): append to the newest,
 # begin the next by an exclusive create when the newest is over its share, unlink the oldest
@@ -83,24 +95,29 @@ AUDIT_SHARE = max(1, _audit_budget() // AUDIT_FILES)
 TOKEN_PATH = os.environ.get("DESOLATE_LINK_TOKEN", "")
 
 
-def _read_token() -> str:
-    """As as-proxy.ts's readLinkToken: the directory is the root's user's, so only a plain
-    file named there (no link, no second name, no FIFO to hold the read), and only a token's
-    shape (its LINK_TOKEN; T1 runs this function beside that one)."""
+def read_plain(path, most):
+    """As as-proxy.ts's readPlain: what `path` holds, if it is a plain file there with one name
+    and at most `most` bytes, opened without following a link or waiting on a FIFO; else None.
+    The domain's directory is the root's user's (T1 runs this beside that one)."""
     try:
-        fd = os.open(TOKEN_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return ""
+        return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128:
-            return ""
-        token = os.read(fd, 129).decode("ascii", "replace").strip()
-        return token if re.fullmatch(r"[0-9a-f]{64}", token) else ""
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > most:
+            return None
+        return os.read(fd, most + 1).decode("utf-8", "replace")
     except OSError:
-        return ""
+        return None
     finally:
         os.close(fd)
+
+
+def _read_token() -> str:
+    """Only a token's shape (as-proxy.ts's LINK_TOKEN; T1 compares them)."""
+    token = (read_plain(TOKEN_PATH, 128) or "").strip()
+    return token if re.fullmatch(r"[0-9a-f]{64}", token) else ""
 
 
 LINK_TOKEN = _read_token()
@@ -300,7 +317,7 @@ class Scrub:
             self.carry = data[cut:]
             return _chunks(data[:cut])
         except Exception:
-            log.exception("response scrub failed; withholding the rest of it (fail-closed)")
+            failed("response scrub failed; withholding the rest of it (fail-closed)")
             self.failed = True
             return []
 
@@ -375,7 +392,7 @@ class Watch:
             self.carry = data[cut:]
             return _chunks(data[:cut])
         except Exception:
-            log.exception("request body watch failed; refusing the request (fail-closed)")
+            failed("request body watch failed; refusing the request (fail-closed)")
             self._refuse("internal error; request refused", [])
             return []
 
@@ -443,11 +460,11 @@ class DesolateSecrets:
             return
         if policy_mtime != self._policy_mtime:
             try:
-                with open(POLICY_PATH) as handle:
-                    policy = json.load(handle)
+                policy = json.loads(read_plain(POLICY_PATH, POLICY_BYTES) or "{}")
                 self.internal = {str(a) for a in (policy.get("internal") or [])}
                 held = policy.get("heldMiB")
-                self.held = (held if isinstance(held, int) and not isinstance(held, bool) and held > 0
+                # The bound the root starts this proxy with (as-proxy.ts launch: 1 to 1024).
+                self.held = (held if isinstance(held, int) and not isinstance(held, bool) and 0 < held <= 1024
                              else HELD_DEFAULT_MIB) * 1024 * 1024
             except (OSError, ValueError, AttributeError):
                 self.internal, self.held = set(), HELD_DEFAULT_MIB * 1024 * 1024
@@ -540,7 +557,7 @@ class DesolateSecrets:
         entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z", "domain": self.domain,
                  "workspace": tunnel.get("workspace", "?"), "host": cut(host, NAME_CHARS), "port": 443,
                  "verdict": verdict, "method": cut(flow.request.method, NAME_CHARS),
-                 "route": cut(flow.request.path.split("?", 1)[0], ROUTE_CHARS)}
+                 "route": cut(flow.metadata.get("desolate-route", flow.request.path).split("?", 1)[0], ROUTE_CHARS)}
         if secrets:
             entry["secrets"] = sorted(secrets)   # names, never values
         if reason:
@@ -641,7 +658,7 @@ class DesolateSecrets:
                 return self._block(flow, 403, "this proxy is reached only through a workspace's own proxy")
             self.tunnels[flow.client_conn.id] = {"workspace": workspace, "host": host}
         except Exception:
-            log.exception("http_connect failed; refusing the tunnel (fail-closed)")
+            failed("http_connect failed; refusing the tunnel (fail-closed)")
             self._block(flow, 502, "internal error; tunnel refused")
 
     def client_disconnected(self, client):
@@ -685,7 +702,9 @@ class DesolateSecrets:
 
     def _put_in_head(self, flow, found):
         """Each placeholder in `found` replaced by its value in the request's headers (only
-        those its secret names, when it names some) and in its path."""
+        those its secret names, when it names some) and in its path. The path as it was is kept
+        for the audit log, which the root's user reads: never one with a value in it."""
+        flow.metadata.setdefault("desolate-route", flow.request.path)
         for name in found:
             value, allowed = self.secrets[name]["value"], self.secrets[name]["headers"]
             if allowed is None and name in flow.request.path:
@@ -780,7 +799,7 @@ class DesolateSecrets:
                                         holding=size is None, domain=self.domain, size=size)
             state["watch"] = flow.request.stream
         except Exception:
-            log.exception("request handling failed; refusing the request (fail-closed)")
+            failed("request handling failed; refusing the request (fail-closed)")
             flow.metadata["desolate-stream"] = {"refused": True}
             if flow.killable:
                 flow.kill()
@@ -805,7 +824,7 @@ class DesolateSecrets:
                 return
             self._request(flow)
         except Exception:
-            log.exception("request handling failed; refusing the request (fail-closed)")
+            failed("request handling failed; refusing the request (fail-closed)")
             if flow.metadata.get("desolate-stream") is None:
                 self._block(flow, 502, "internal error; request refused")
 
@@ -873,7 +892,7 @@ class DesolateSecrets:
             if flow.request.http_version == "HTTP/1.1":
                 flow.response.headers["transfer-encoding"] = "chunked"
         except Exception:
-            log.exception("response handling failed; withholding the response (fail-closed)")
+            failed("response handling failed; withholding the response (fail-closed)")
             if flow.killable:
                 flow.kill()
 
@@ -901,7 +920,7 @@ class DesolateSecrets:
             if scrubbed is not body:
                 flow.response.content = scrubbed
         except Exception:
-            log.exception("response scrub failed; withholding the response (fail-closed)")
+            failed("response scrub failed; withholding the response (fail-closed)")
             self._block(flow, 502, "internal error; response withheld")
 
     def websocket_message(self, flow: http.HTTPFlow):
@@ -922,7 +941,7 @@ class DesolateSecrets:
             if scrubbed is not content:
                 message.content = scrubbed
         except Exception:
-            log.exception("websocket scrub failed; dropping the message (fail-closed)")
+            failed("websocket scrub failed; dropping the message (fail-closed)")
             if messages:
                 messages[-1].drop()
 

@@ -14,8 +14,9 @@
 // Not the root's ordinary user's: it runs everything in the root VM that parses what a domain
 // sends (git on agent-written packs, outbox files, the dashboard), so it holds names. The
 // values are root's to write and the domain's proxies' to read; the root's user starts those
-// proxies only through as-proxy.ts, which runs nothing it names. No domain's proxies read
-// another domain's index.
+// proxies only through as-proxy.ts, which runs nothing it names. It cannot read a value, but
+// it can still use a domain's secrets as that domain's workspaces can (as-proxy.ts says how
+// far). No domain's proxies read another domain's index.
 //
 // What it prints is the index (as `list` in secrets.ts would): never a value.
 import { spawnSync } from "node:child_process";
