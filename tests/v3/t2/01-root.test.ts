@@ -547,6 +547,54 @@ describe("T2 phase 1: the root VM", () => {
     assert.equal(socket.code, 0, "the root's CLI service has its socket again");
   });
 
+  it("a line a root service writes is in its log within a second (kept.sh log holds none back)", () => {
+    // rootd: a junk request in a domain's outbox (its requests/ is a workspace's to make; this
+    // domain has none) is refused, its line logged, then its reply written. Once the reply is there, the line must be in rootd.log within a second.
+    const d = "/desolate/domains/acme--widgets";
+    const rootd = stack.inRoot(
+      [
+        "bash",
+        "-c",
+        `n=logged-$$; mkdir -p "$1/outbox/requests"; chown --reference="$1/outbox" "$1/outbox/requests"
+        printf '{}' >"$1/outbox/requests/$n.json"
+        chown --reference="$1/outbox/requests" "$1/outbox/requests/$n.json"
+        for i in $(seq 400); do [ -f "$1/inbox/replies/$n.json" ] && break; sleep 0.05; done
+        [ -f "$1/inbox/replies/$n.json" ] || { echo "rootd did not answer in 20 s"; exit 1; }
+        for i in $(seq 20); do
+          grep -q 'acme--widgets .*-> refused: not a request' /var/lib/desolate/rootd.log && { echo logged; exit 0; }
+          sleep 0.05
+        done
+        echo "answered, and not in rootd.log a second later"; exit 1`,
+        "_",
+        d,
+      ],
+      { root: true },
+    );
+    assert.equal(rootd.stdout.trim(), "logged", rootd.stdout + rootd.stderr);
+    // The pusher, whose log the Mac follows for a push's word: ended, its supervisor says so,
+    // and the new one says it listens. Once its socket is back, both are in pusher.log
+    // within a second.
+    const pusher = stack.inRoot(
+      [
+        "bash",
+        "-c",
+        `log=/var/lib/desolate-root/pusher.log s=/run/desolate/pusher/control.sock
+        before=$(grep -c 'pusher: listening at' "$log")
+        pkill -KILL -u desolate-pusher
+        for i in $(seq 400); do [ -S "$s" ] || break; sleep 0.05; done
+        for i in $(seq 400); do [ -S "$s" ] && break; sleep 0.05; done
+        [ -S "$s" ] || { echo "the pusher did not start again in 20 s"; exit 1; }
+        for i in $(seq 20); do
+          [ "$(grep -c 'pusher: listening at' "$log")" -gt "$before" ] && grep -q 'pusher: ended with' "$log" && { echo logged; exit 0; }
+          sleep 0.05
+        done
+        echo "listening again, and not in pusher.log a second later: $(tail -c 300 "$log")"; exit 1`,
+      ],
+      { root: true },
+    );
+    assert.equal(pusher.stdout.trim(), "logged", pusher.stdout + pusher.stderr);
+  });
+
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-01-root");
   });

@@ -325,14 +325,12 @@ export const ensure = async (domain: string): Promise<Running | null> => {
   if (port === 0) throw new Error("no free port for a secrets proxy in the root");
   // Its output, as the root's user saw it start (its audit log is its own, in out/<domain>).
   fs.mkdirSync(path.join(DIR, "logs"), { recursive: true, mode: 0o700 });
-  const log = fs.openSync(path.join(DIR, "logs", `secrets-${domain}.log`), "a");
   const child = spawnAsProxy(
     domain,
     "secrets",
     [String(port), String(valueOf(AUDIT_MIB)), String(valueOf(HELD_MIB))],
-    log,
+    path.join(DIR, "logs", `secrets-${domain}.log`),
   );
-  fs.closeSync(log);
   const ca = path.join(confdir(domain), "mitmproxy-ca-cert.pem");
   for (
     let waited = 0;
