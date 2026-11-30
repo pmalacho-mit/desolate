@@ -30,7 +30,7 @@ import type { ProjectSize, Size } from "../shared/size.ts";
 import { RUN_MAX } from "../shared/run.ts";
 import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
-import { terminalFilter } from "./terminal-filter.ts";
+import { resetOnExit, screenOf, terminalFilter } from "./terminal-filter.ts";
 import { BEAT_MS, elapsed } from "../shared/step.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
@@ -1572,11 +1572,13 @@ export const exec = async (
   child.stdin!.on("error", () => {});
   // To a terminal (a person running an agent by hand): kept to what a screen needs
   // (host/terminal-filter.ts). To a pipe or a file (a script): unchanged.
-  const shown = terminalFilter();
+  const screen = screenOf();
+  const shown = terminalFilter(screen);
+  const settle = resetOnExit(shown, process.stdout.isTTY ? 1 : 2);
   if (process.stdout.isTTY)
     child.stdout!.on("data", (chunk: Buffer) => process.stdout.write(shown(chunk)));
   else child.stdout!.pipe(process.stdout);
-  const said = terminalFilter();
+  const said = terminalFilter(screen);
   if (process.stderr.isTTY)
     child.stderr!.on("data", (chunk: Buffer) => process.stderr.write(said(chunk)));
   else child.stderr!.pipe(process.stderr);
@@ -1584,8 +1586,7 @@ export const exec = async (
     child.on("close", (status) => resolve(status ?? 1)),
   );
   // A full-screen program's modes, off again: the terminal is your shell's.
-  if (process.stdout.isTTY) process.stdout.write(shown.reset());
-  if (process.stderr.isTTY) process.stderr.write(said.reset());
+  settle();
   process.stdin.unpipe();
   process.stdin.pause();
   return code;

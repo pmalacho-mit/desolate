@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { terminalFilter } from "../../../release/host/terminal-filter.ts";
+import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { STATE, screenOf, terminalFilter } from "../../../release/host/terminal-filter.ts";
 
 type Filter = (chunk: Buffer) => Buffer;
 const RELEASE = path.resolve(import.meta.dirname, "../../../release");
@@ -65,14 +67,17 @@ const xterm = (() => {
   };
 })();
 
-/** The reference reading of `bytes`: what a terminal shows of them, and the first thing in
- *  them it would obey that the filter's header says it drops. */
+/** The reference reading of `bytes`: what a terminal shows of them, the first thing in them
+ *  it would obey that the filter's header says it drops, and every escape, CSI and SO it
+ *  carries out (an escape as its intermediates and final, a CSI as its head and final). */
 const reference = (bytes: Buffer) => {
   let state = "ground";
   let head = "";
   let shown = "";
   let why: string | null = null;
+  const done: { esc?: string; csi?: string; so?: true }[] = [];
   const dispatch = (seq: string) => {
+    done.push({ csi: seq });
     const [, prefix, params, inter, final] = /^([<-?]?)([0-;]*)([ -/]*)(.)$/.exec(seq) ?? [];
     const parts = params!.split(";").map((p) => p.split(":").map(Number));
     if (final === "t") why ??= `a window operation, CSI ${seq}`;
@@ -99,8 +104,10 @@ const reference = (bytes: Buffer) => {
       if (c === 0x98 || c >= 0x9e) state = "sos";
     } else if (c === 0x1b) [state, head] = ["esc", ""];
     else if (c === 0x18 || c === 0x1a) state = "ground";
-    else if (state === "ground") shown += c >= 0x20 && c !== 0x7f ? char : "";
-    else if (state === "osc") state = c === 0x07 ? "ground" : state;
+    else if (state === "ground") {
+      shown += c >= 0x20 && c !== 0x7f ? char : "";
+      if (c === 0x0e) done.push({ so: true });
+    } else if (state === "osc") state = c === 0x07 ? "ground" : state;
     else if (state === "sos") state = c >= 0xa0 ? "ground" : state;
     else if (state === "dcsData" || c < 0x20 || c === 0x7f) continue;
     else if (c >= 0xa0) state = /Ignore/.test(state) ? state : "ground";
@@ -112,6 +119,7 @@ const reference = (bytes: Buffer) => {
       head += char;
       if (c >= 0x30 && head.startsWith("%")) why ??= `out of UTF-8, ESC ${head}`;
       if (head === "k") why ??= "a title to screen and tmux, ESC k";
+      if (c >= 0x30) done.push({ esc: head });
       state = c >= 0x30 ? "ground" : "escInter";
     } else if (state === "csiIgnore") state = c >= 0x40 ? "ground" : state;
     else if (state === "dcsIgnore") continue;
@@ -121,7 +129,7 @@ const reference = (bytes: Buffer) => {
     } else if (/^[<-?]?[0-;]*[ -/]*$/.test(head + char)) head += char;
     else state = state === "csi" ? "csiIgnore" : "dcsIgnore";
   }
-  return { shown, why };
+  return { shown, why, done };
 };
 
 const bytes = (...parts: (string | number[])[]) =>
@@ -207,7 +215,7 @@ const toBel: Filter = (chunk) =>
   );
 
 describe("T1 what the terminal filter lets through", () => {
-  it("no input from the alphabet, whole or split anywhere, has what the header drops obeyed, or text hidden", () => {
+  it("no input from the alphabet, whole or split anywhere, has what the header drops obeyed, or loses text to the filter", () => {
     assert.equal(counterexample(terminalFilter, 20000, ["obeyed", "shown", "split"]), null);
   });
 
@@ -219,7 +227,7 @@ describe("T1 what the terminal filter lets through", () => {
     assert.match(counterexample(() => toBel, 20000, ["shown"]) ?? "", /shows/);
   });
 
-  it("text a terminal shows is not hidden: a string ends where a terminal ends it", () => {
+  it("the filter drops no text of its own: a string ends where a terminal ends it", () => {
     for (const input of [
       bytes("\x1b[32m+a\x1b]\x1b[m\n\x1b[32m+shown\x1b[m\n\x07c"),
       bytes("a\x1b]x\x18shown\x07b"),
@@ -297,40 +305,144 @@ describe("T1 what the terminal filter lets through", () => {
 const modes = (term: any) => {
   const core = term._core;
   const charsets = core._inputHandler._charsetService;
+  const options = core.optionsService.rawOptions;
   return JSON.stringify({
     ...term.modes,
     screen: term.buffer.active.type,
     hidden: core.coreService.isCursorHidden,
+    cursor: [options.cursorStyle, options.cursorBlink],
     mouse: core.coreMouseService.activeEncoding,
     region: [core.buffer.scrollTop, core.buffer.scrollBottom],
-    charset: [charsets.glevel, charsets._charsets[0] ?? null],
+    tabs: Object.keys(core.buffer.tabs).length,
+    charset: [charsets.glevel, charsets._charsets[0] ?? null, charsets._charsets[1] ?? null],
     attributes: [core._inputHandler._curAttrData.fg, core._inputHandler._curAttrData.bg],
   });
 };
+const UNDO = new Map(STATE);
+const prompt = "prompt$ ";
+/** xterm.js's state after the prompt and `writes`, in a terminal of its own. */
+const after = (...writes: string[]) => {
+  const term = xtermOf();
+  for (const text of [prompt, ...writes]) term._core._inputHandler.parse(text);
+  return { term, modes: modes(term) };
+};
+const FRESH = after().modes;
+
+// What changes nothing that outlives the screen, by this test's own reading: cursor movement,
+// erasing, inserting and deleting, scrolling, repeating, the cursor saved and restored,
+// queries. Anything else that passes must be in STATE, and reset() must send its undoing.
+const STATELESS_CSI = /^(?:[@A-HIJKLMPSTXZ`abdefnsuc]|\?[JKnu]|[>=]c|\??\$p|>q)$/;
+const STATELESS_ESC = /^[78DEMZc>]$/;
+/** The first thing that passed and changes the terminal's state that `reset` does not undo. */
+const unknown = (out: Buffer, reset: string) => {
+  const undone = (key: string) => UNDO.has(key) && reset.includes(UNDO.get(key)!);
+  for (const { esc, csi, so } of reference(out).done) {
+    if (so && !undone("\u000e")) return "SO";
+    if (esc !== undefined && !STATELESS_ESC.test(esc) && !undone(esc[0]!)) return `ESC ${esc}`;
+    if (csi === undefined) continue;
+    const [, prefix, params, inter, final] = /^([<-?]?)([0-;]*)([ -/]*)(.)$/.exec(csi)!;
+    if (!inter && /[hl]/.test(final!) && (prefix === "?" || !prefix)) {
+      for (const n of params!.split(";").map((p) => Number(p.split(":")[0])))
+        if (!/^\?(47|1047|1049)$/.test(`${prefix}${n}`) && !undone(`${prefix}${n}`))
+          return `CSI ${csi}`;
+    } else if (!STATELESS_CSI.test(prefix! + inter! + final!) && !undone(prefix! + inter! + final!))
+      return `CSI ${csi}`;
+  }
+  return null;
+};
 
 describe("T1 what a detach puts back", () => {
-  // What a full-screen program may switch on that a shell does not undo.
-  const SET = [
-    ...["\x1b[?1049h", "\x1b[?01049h", "\x1b[?47h", "\x1b[?1000;1049h", "\x1b[?1h", "\x1b="],
-    ...["\x1b[3;5r", "\x1b[?7l", "\x1b[4h", "\x1b[?9h", "\x1b[?1000h", "\x1b[?1002h"],
-    ...["\x1b[?1003h", "\x1b[?1006h", "\x1b[?1004h", "\x1b[?2004h", "\x1b[?25l", "\x1b(0"],
-    ...["\x1b(0\x0e", "\x1b*0\x1bn", "\x1b[1;7;31;44m", "\x1b[?5h", "\x1b[20h", "\x1b[2h"],
-    ...["\x1b[>4;2m", "\x1b[>1u", "\x1b[=3;1u", "\x1b[?2026h", "\x1b[?1047h"],
-    // A shifted charset with no escape at all: SO, and SI and SO mixed.
-    ...["\x0e", "\x0f\x0e", "\x0eqqq\x0fx\x0e"],
-  ];
-  // Of those, what xterm.js does not keep, so is checked by what reset() sends: reverse video,
-  // automatic newline, the keyboard lock, modifyOtherKeys, kitty's keyboard flags, synchronized
-  // output.
-  const BY_BYTES: Record<string, string> = {
-    "\x1b[?5h": "\x1b[?5l",
-    "\x1b[20h": "\x1b[20l",
-    "\x1b[2h": "\x1b[2l",
-    "\x1b[>4;2m": "\x1b[>4m",
-    "\x1b[>1u": "\x1b[<99u",
-    "\x1b[=3;1u": "\x1b[=0;1u",
-    "\x1b[?2026h": "\x1b[?2026l",
+  // What a full-screen program may set: STATE's keys, each away from its default, and the
+  // alternate screen, entered as programs enter it.
+  const SETTING: Record<string, string> = {
+    r: "\x1b[3;5r",
+    " q": "\x1b[5 q",
+    "4": "\x1b[4h",
+    ">m": "\x1b[>4;2m",
+    ">u": "\x1b[>1u",
+    "<u": "\x1b[>1u\x1b[>3u\x1b[<u",
+    "=u": "\x1b[=3;1u",
+    "(": "\x1b(0",
+    ")": "\x1b)0\x0e",
+    "\u000e": "\x0e",
+    "=": "\x1b=",
+    m: "\x1b[1;7;31;44m",
   };
+  const SET = [
+    ...STATE.map(([key, undo]) =>
+      key.startsWith("?") ? `\x1b[${key}${undo.endsWith("l") ? "h" : "l"}` : SETTING[key]!,
+    ),
+    ...["\x1b[?1049h", "\x1b[?01049h", "\x1b[?47h", "\x1b[?1047h", "\x1b[?1000;1049h"],
+    // A shifted charset with no escape at all: SO, and SI and SO mixed.
+    ...["\x0f\x0e", "\x0eqqq\x0fx\x0e"],
+  ];
+  // Of those, what xterm.js does not keep (reverse video, two mouse encodings, synchronized
+  // output, modifyOtherKeys, kitty's flags), so is checked only by what reset() sends.
+  const BY_BYTES = [
+    ...["\x1b[?5h", "\x1b[?1005h", "\x1b[?1015h", "\x1b[?2026h", "\x1b[>4;2m", "\x1b[>1u"],
+    ...["\x1b[>1u\x1b[>3u\x1b[<u", "\x1b[=3;1u"],
+  ];
+
+  it("each passes, reset() puts xterm.js back as it was, and the cursor is left where it was (or, after ?1049, where the program found it)", () => {
+    const unseen: string[] = [];
+    for (const set of SET) {
+      const filter = terminalFilter();
+      const drawn = filter(Buffer.from(`${set}\x1b[12;30Hdrawn`, "latin1"));
+      assert.ok(drawn.length > 11, JSON.stringify(set));
+      const before = after(drawn.toString("latin1"));
+      const reset = filter.reset();
+      const { term, modes: then } = after(drawn.toString("latin1"), reset);
+      assert.equal(then, FRESH, JSON.stringify(set));
+      assert.equal(unknown(drawn, reset), null, JSON.stringify(set));
+      const [x, y] = [before.term.buffer.active.cursorX, before.term.buffer.active.cursorY];
+      // (?47 and ?1047 share the cursor with the main screen, in xterm.js and xterm.)
+      const at = [term.buffer.active.cursorX, term.buffer.active.cursorY];
+      assert.deepEqual(at, /1049/.test(set) ? [prompt.length, 0] : [x, y], JSON.stringify(set));
+      // The control: without reset(), xterm.js is left changed, or it does not keep the mode.
+      if (before.modes === FRESH) unseen.push(set);
+    }
+    assert.deepEqual(unseen, BY_BYTES);
+  });
+
+  it("any sequence: either dropped, or undone by reset(), in xterm.js and by what reset() sends", () => {
+    let seed = 20261130;
+    const random = (n: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return Math.floor((seed / 4294967296) * n);
+    };
+    const pick = <T>(list: readonly T[]) => list[random(list.length)]!;
+    const numbers = ["", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "12", "25", "47"];
+    numbers.push("66", "67", "69", "1000", "1001", "1007", "1036", "1048", "1049", "2004", "2048");
+    let passed = 0;
+    for (let n = 0; n < 1500; n++) {
+      const params = Array.from({ length: random(4) }, () => pick(numbers)).join(";");
+      const input = random(4)
+        ? `\x1b[${pick(["", "", "?", ">", "<", "=", "!"])}${params}${pick(["", "", "", " ", "$", '"', "*", "'", "#"])}${String.fromCharCode(0x40 + random(63))}`
+        : `\x1b${pick(["", "", "(", ")", "*", "#", " ", "%"])}${String.fromCharCode(0x30 + random(79))}`;
+      const filter = terminalFilter();
+      const out = filter(Buffer.from(input, "latin1"));
+      if (!out.length) continue;
+      passed++;
+      const reset = filter.reset();
+      assert.equal(after(out.toString("latin1"), reset).modes, FRESH, JSON.stringify(input));
+      assert.equal(unknown(out, reset), null, JSON.stringify(input));
+    }
+    assert.ok(passed > 100, `only ${passed} passed`);
+  });
+
+  it("the control: unfiltered, sequences that change what reset() does not undo are found", () => {
+    for (const set of ["\x1b[?69h", "\x1b[?67h", "\x1b[?6h", "\x1b[?1;2048h", "\x1b[?1s", "\x1b#3"])
+      assert.notEqual(unknown(Buffer.from(set, "latin1"), ""), null, JSON.stringify(set));
+    for (const set of ["\x1b[?69h", "\x1b[?6h", "\x1b*0\x1bn", "\x1b[?1;1001h", "\x1b[3g"])
+      assert.equal(terminalFilter()(Buffer.from(set, "latin1")).length, 0, JSON.stringify(set));
+  });
+
+  it("a mode among more numbers than a terminal keeps is not sent: the filter's screen stays right", () => {
+    const many = Array(40).fill("1").join(";");
+    const filter = terminalFilter();
+    assert.equal(filter(Buffer.from(`\x1b[?${many};1049h`)).length, 0);
+    assert.equal(filter.reset(), "");
+  });
 
   it("reset() is sent after each (the callers write it as it is), and is empty after plain output", () => {
     for (const set of SET) {
@@ -341,37 +453,73 @@ describe("T1 what a detach puts back", () => {
     // The control: after text and the controls that only move the cursor, `ls` say, or after
     // a string that was dropped, nothing is printed.
     const plain = terminalFilter();
-    plain(Buffer.from("total 8\r\n\tREADME.md\b\u0007\u000b\f\u001b]0;title\u0007\r\n"));
+    plain(
+      Buffer.from(
+        "total 8\r\n\tREADME.md\b\u0007\u000b\f\u001b]0;title\u0007\r\n\u001b[H\u001b[2J",
+      ),
+    );
     assert.equal(plain.reset(), "");
   });
 
-  it("each is undone by reset(), the cursor left where it was, or (after ?1049) where the program found it", () => {
-    for (const set of SET) {
-      const [fresh, term, control] = [xtermOf(), xtermOf(), xtermOf()];
-      const filter = terminalFilter();
-      const prompt = "prompt$ ";
-      for (const t of [fresh, term, control]) t._core._inputHandler.parse(prompt);
-      const drawn = filter(Buffer.from(`${set}\x1b[12;30Hdrawn`, "latin1")).toString("latin1");
-      term._core._inputHandler.parse(drawn);
-      control._core._inputHandler.parse(drawn);
-      const [x, y] = [term.buffer.active.cursorX, term.buffer.active.cursorY];
-      const reset = filter.reset();
-      term._core._inputHandler.parse(reset);
-      assert.equal(modes(term), modes(fresh), JSON.stringify(set));
-      const at = [term.buffer.active.cursorX, term.buffer.active.cursorY];
-      // (?47 and ?1047 share the cursor with the main screen, in xterm.js and xterm.)
-      assert.deepEqual(at, /1049/.test(set) ? [prompt.length, 0] : [x, y], JSON.stringify(set));
-      if (set in BY_BYTES) {
-        assert.equal(
-          modes(control),
-          modes(fresh),
-          `${JSON.stringify(set)}: xterm.js keeps it after all`,
-        );
-        assert.ok(reset.includes(BY_BYTES[set]!), JSON.stringify(set));
-      } else {
-        // The control: without reset(), xterm.js is left changed.
-        assert.notEqual(modes(control), modes(fresh), JSON.stringify(set));
-      }
+  it("one terminal, two streams: what one enters and the other leaves, one reset knows", () => {
+    const screen = screenOf();
+    const [stdout, stderr] = [terminalFilter(screen), terminalFilter(screen)];
+    stdout(Buffer.from("\x1b[?1049h"));
+    stderr(Buffer.from("\x1b[?1049l"));
+    assert.equal(stdout.reset(), "");
+    stderr(Buffer.from("\x1b[?1049h\x1b[?1000h"));
+    assert.equal(stdout.reset(), "\x1b[?1049l\x1b[?1000l");
+    // The control: a screen each, and each has the wrong idea.
+    const [one, other] = [terminalFilter(), terminalFilter()];
+    one(Buffer.from("\x1b[?1049h"));
+    other(Buffer.from("\x1b[?1049l"));
+    assert.equal(one.reset(), "\x1b[?1049l");
+  });
+});
+
+describe("T1 the reset at the process's end", () => {
+  const FILTER = pathToFileURL(path.join(RELEASE, "host/terminal-filter.ts")).href;
+  /** A child that passes a mode through a filter and says "ready", with `resetOnExit` or not,
+   *  then does `then`; sent `signal` once ready. */
+  const run = (helper: boolean, then: string, signal?: NodeJS.Signals) =>
+    new Promise<{ out: string; code: number | null; signal: string | null }>((resolve) => {
+      const script = `import { terminalFilter, resetOnExit } from ${JSON.stringify(FILTER)};
+        const filter = terminalFilter();
+        process.stdout.write(filter(Buffer.from("\\x1b[?1000hdrawn")));
+        ${helper ? "resetOnExit(filter, 1);" : ""}
+        process.stdout.write("ready\\n");
+        ${then}`;
+      const child = spawn(
+        process.execPath,
+        ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script],
+        { stdio: ["ignore", "pipe", "inherit"] },
+      );
+      let out = "";
+      child.stdout.on("data", (data) => {
+        out += data;
+        if (signal && out.includes("ready\n")) child.kill(signal);
+      });
+      child.on("close", (code, signal) => resolve({ out, code, signal }));
+    });
+  const WAIT = "setInterval(() => {}, 1000);";
+
+  it("at SIGINT, SIGTERM and SIGHUP: written once, then the process ends by that signal", async () => {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      const ended = await run(true, WAIT, signal);
+      assert.equal(ended.signal, signal);
+      assert.ok(ended.out.endsWith("ready\n\x1b[?1000l"), JSON.stringify(ended.out));
     }
+  });
+
+  it("at an exit, with its code", async () => {
+    const ended = await run(true, "process.exitCode = 3;");
+    assert.equal(ended.code, 3);
+    assert.ok(ended.out.endsWith("ready\n\x1b[?1000l"), JSON.stringify(ended.out));
+  });
+
+  it("the control: without it, Ctrl-C leaves the mode on", async () => {
+    const ended = await run(false, WAIT, "SIGINT");
+    assert.equal(ended.signal, "SIGINT");
+    assert.ok(ended.out.endsWith("ready\n"), JSON.stringify(ended.out));
   });
 });

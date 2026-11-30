@@ -25,7 +25,7 @@ import type { Listed } from "../shared/listed.ts";
 import { parseRepo, SLUG } from "../shared/names.ts";
 import { define, mebibytes, valueOf } from "../shared/settings.ts";
 import { StringDecoder } from "node:string_decoder";
-import { terminalFilter } from "./terminal-filter.ts";
+import { resetOnExit, terminalFilter } from "./terminal-filter.ts";
 import { CUT, failure, printable, printableLines } from "../shared/text.ts";
 import { keep, LAST } from "./failures.ts";
 import { guest } from "./paths.ts";
@@ -886,6 +886,7 @@ export const log = async (
   // To a terminal, what a screen needs and no more; to a pipe or file, its text (--raw: the
   // terminal's bytes, as it printed them).
   const screen = process.stdout.isTTY ? terminalFilter() : null;
+  const settle = screen ? resetOnExit(screen, 1) : () => {};
   const filter = screen ?? (options.raw ? (bytes: Buffer) => bytes : plain());
   let head: Buffer | null = Buffer.alloc(0);
   const stderr = gather(reading.stderr!);
@@ -914,7 +915,7 @@ export const log = async (
     if (rest.length) process.stdout.write(filter(rest));
   });
   const code = await new Promise<number>((resolve) => reading.on("close", (c) => resolve(c ?? 1)));
-  if (screen) process.stdout.write(screen.reset());
+  settle();
   if (unlike)
     refuse(
       "the VM's agent holder did not answer as one: nothing of its log was shown",
@@ -1026,6 +1027,7 @@ export const attach = async (
   // What the agent prints, kept to what a screen needs (host/terminal-filter.ts): your
   // terminal emulator is outside every boundary. (It knows what the reset owes, too.)
   const filter = terminalFilter();
+  const settle = resetOnExit(filter, 1);
   const done = new Promise<number>((resolve) => {
     let over = false;
     const finish = (code: number) => {
@@ -1043,7 +1045,7 @@ export const attach = async (
       process.stdin.unref?.();
       // Whatever modes it left on (mouse reporting, the alternate screen, ...), off: the
       // terminal is your shell's again.
-      process.stdout.write(filter.reset());
+      settle();
       process.stderr.write(
         `\r\ndesolate: detached from ${name}; it is still running (desolate agent list).\r\n`,
       );
