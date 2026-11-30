@@ -3094,7 +3094,7 @@ echo "=====waits"; cat /tmp/waits.lines`,
   });
 
   // (After the transcript is checked: what is asked here changes no reviewed line.)
-  it("a push withdraws every domain's offer of the branch whose work it pushed (its commit, or one under it), whichever way it was asked for: an offer of other work, or on another branch, stays, and a push the forge refused withdraws nothing", async () => {
+  it("a push withdraws every domain's offer of the branch whose work it pushed (its commit, or one under it), whichever way it was asked for: an offer of other work, or on another branch, stays, and a push the pusher refused (its remote moved) withdraws nothing", async () => {
     stack.step("what a push withdraws");
     const offered = (domain: string, branch: string) =>
       (
@@ -3136,12 +3136,20 @@ echo "=====waits"; cat /tmp/waits.lines`,
       assert.equal(made.code, 0, made.stdout + made.stderr);
       const tip = made.stdout.trim().split("\n").pop()!;
       assert.equal(tip === commit, !own);
-      if (own === "beside")
-        assert.notEqual(
-          inRootClone(`git fetch -q other && git merge-base --is-ancestor ${tip} ${commit}`).code,
+      if (own === "beside") {
+        // (Both are in the root clone first: git's 128 for a missing one is not a "no".)
+        assert.equal(
+          inRootClone(
+            `git fetch -q other && git cat-file -e ${tip}^{commit} && git cat-file -e ${commit}^{commit}`,
+          ).code,
           0,
+        );
+        assert.equal(
+          inRootClone(`git merge-base --is-ancestor ${tip} ${commit}`).code,
+          1,
           "not under the commit it is beside",
         );
+      }
       assert.deepEqual(offered("other", branch), [tip], "other offered it");
       return tip;
     };
@@ -3216,15 +3224,18 @@ echo "=====waits"; cat /tmp/waits.lines`,
     assert.deepEqual(offered("dev", "moot-r2"), []);
     assert.deepEqual(offered("other", "moot-r2"), [r2other], "newer work on it: still offered");
 
-    // A push the forge refused withdraws nothing: the remote's branch moved after the mirror
-    // last saw it (the push names what it moves from: pusher.ts), so nothing was pushed.
+    // A push the pusher refuses withdraws nothing: the remote's branch moved after the mirror
+    // last saw it, and the pusher, reading the forge's branch before it sends anything, finds
+    // it is not what the approval moves it from (pusher.ts).
     stack.forge("commit", "acme/widgets", "moot-f", "f.txt", "on the forge\n");
     const f = devOffers("moot-f", "origin/moot-f");
     otherOffers("moot-f", f);
     const moved = stack.forge("commit", "acme/widgets", "moot-f", "g.txt", "moved since\n").trim();
     const refused = desolatePush("moot-f", f);
     assert.notEqual(refused.code, 0, refused.stdout);
-    assert.match(refused.stdout, /the remote's moot-f has moved/);
+    // (On the person's terminal the root's stderr is the terminal too: docker exec -t, and
+    // person.py's pseudo-terminal; both are read.)
+    assert.match(refused.stdout + refused.stderr, /the remote's moot-f has moved/);
     assert.equal(forgeRefs("acme/widgets")["moot-f"], moved, "nothing was pushed");
     assert.deepEqual(offered("dev", "moot-f"), [f], "dev's offer stays");
     assert.deepEqual(offered("other", "moot-f"), [f], "and other's");

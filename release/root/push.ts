@@ -545,7 +545,14 @@ const main = async () => {
       : `pushed ${r.repo} ${branch} at ${signed.commit} (${commits}${lfs}).\n`,
   );
   // What every push does once the forge took it, a raw push too (raw-push.ts).
-  await pushed(repo, r.commit, branch, signed.commit, (line) => process.stdout.write(`${line}\n`));
+  await pushed(
+    repo,
+    r.commit,
+    branch,
+    signed.commit,
+    (line) => process.stdout.write(`${line}\n`),
+    domain,
+  );
 };
 
 // Run by the host's `desolate push` (host/push.ts: node with this file's path); imported, it

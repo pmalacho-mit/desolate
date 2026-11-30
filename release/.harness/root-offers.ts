@@ -73,8 +73,12 @@ export const withdrawnAtOnce = async (takers: number, each: number, locked: bool
   return (JSON.parse(fs.readFileSync(file, "utf8")) as unknown[]).length;
 };
 
-/** A domain's offers, of acme/app: each a branch at a commit, from its workspace w1. */
-export const offered = (domain: string, offers: [branch: string, commit: string][]) => {
+/** A domain's offers, of acme/app: each a branch at a commit, from its workspace w1, and the
+ *  base it names, if it names one. */
+export const offered = (
+  domain: string,
+  offers: [branch: string, commit: string, base?: string][],
+) => {
   const file = path.join(process.env.DESOLATE_ROOT_DOMAINS!, domain, "offers.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const at = "2026-11-16T12:00:00.000Z";
@@ -82,7 +86,7 @@ export const offered = (domain: string, offers: [branch: string, commit: string]
   fs.writeFileSync(
     file,
     JSON.stringify(
-      offers.map(([branch, commit]) => ({
+      offers.map(([branch, commit, base]) => ({
         domain,
         repo,
         branch,
@@ -90,6 +94,7 @@ export const offered = (domain: string, offers: [branch: string, commit: string]
         workspace: "w1",
         lfs: 0,
         at,
+        ...(base ? { base } : {}),
       })),
     ),
   );
@@ -97,7 +102,7 @@ export const offered = (domain: string, offers: [branch: string, commit: string]
 
 /** The root clone of acme/app (where `Mock<"./layout.ts", typeof mirrorsAndClonesHere>` puts
  *  it), holding three commits made the same way each time, so their ids are always these:
- *  a (2c83d89d0b5e), b on a (e9a7226230fa), and s on a beside b (5e5c3a3bfbb8). */
+ *  a (2c83d89d0b5e), b on a (e9a7226230fa), s on a beside b (5e5c3a3bfbb8), c on b (c6a024330e80). */
 export const aCloneOfAcmeApp = () => {
   const dir = path.join(process.env.DESOLATE_HOME!, "root-vm", "clones", "acme", "app");
   fs.mkdirSync(dir, { recursive: true });
@@ -119,5 +124,6 @@ export const aCloneOfAcmeApp = () => {
   const a = sh(["commit-tree", tree, "-m", "a"]);
   const b = sh(["commit-tree", tree, "-p", a, "-m", "b"]);
   const s = sh(["commit-tree", tree, "-p", a, "-m", "s"]);
-  return { a, b, s };
+  const c = sh(["commit-tree", tree, "-p", b, "-m", "c"]);
+  return { a, b, s, c };
 };

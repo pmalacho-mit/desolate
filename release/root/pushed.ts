@@ -461,12 +461,14 @@ export const settle = async (repo: string, git: Git): Promise<number> => {
   let fetched = 0;
   for (const p of list) {
     if (p.repo !== repo) continue;
-    // Fetched once the mirror holds the commit (it never drops an object it fetched): not on
-    // any fetch that ended, which may have begun before the push landed.
+    // Fetched once the mirror's branch is the commit or holds it: not on any fetch that ended
+    // (one may have begun before the push landed), nor on the commit being somewhere in the
+    // mirror (it may have been on the remote already, under another branch).
     if (
       p.fetched === false &&
       isCommit(p.commit) &&
-      (await git(["cat-file", "-e", `${p.commit}^{commit}`])).code === 0
+      isBranch(p.branch) &&
+      (await git(["merge-base", "--is-ancestor", p.commit, `refs/heads/${p.branch}`])).code === 0
     ) {
       delete p.fetched;
       fetched++;
@@ -618,8 +620,8 @@ declare namespace waiting {
     ],
     Expect<Invoke<typeof waiting>, "=", ["acme/app"]>
   >;
-  /** a push of the default branch (no base) whose fetch after it failed is fetched again,
-   *  until a fetch brings the commit. The control, before: only a push for a base waited, and
+  /** a push of the default branch (no base: here `work`) whose fetch after it failed is
+   *  fetched again, until a fetch brings the branch to the commit. The control, before: only a push for a base waited, and
    *  the next push of main was refused as "moved". (A record from before, with no mark, is
    *  fetched: Repos.) */
   export type Unfetched = Given<
@@ -628,7 +630,7 @@ declare namespace waiting {
       Repo,
       Invoke<
         typeof recordPushed,
-        [entry: { repo: "acme/app"; branch: "main"; commit: Repo["commit"]; base: "main" }]
+        [entry: { repo: "acme/app"; branch: "work"; commit: Repo["commit"]; base: "work" }]
       >,
     ],
     [
@@ -637,8 +639,8 @@ declare namespace waiting {
       Expect<Invoke<typeof waiting>, "=", []>,
     ]
   >;
-  /** a fetch that did not bring the commit (one that began before the push landed) leaves it
-   *  waiting */
+  /** a fetch whose branch does not hold the commit leaves it waiting, though the commit is in
+   *  the mirror under another branch (here: pushed to main, the mirror's main not having it) */
   export type NotBrought = Given<
     [
       Fresh,
@@ -649,7 +651,7 @@ declare namespace waiting {
           entry: {
             repo: "acme/app";
             branch: "main";
-            commit: "0123456789abcdef0123456789abcdef01234567";
+            commit: Repo["commit"];
             base: "main";
           },
         ]
