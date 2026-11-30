@@ -1109,7 +1109,7 @@ describe("T2 section 4.8: the root UI", () => {
       "--",
       "sh",
       "-c",
-      "git checkout -q -b fix && echo fixed >> README.md && git -c user.name=t -c user.email=t@example.test commit -qam 'fix: the thing' && desolate offer && git rev-parse HEAD",
+      "git checkout -q -b fix && echo fixed >> README.md && git -c user.name=t -c user.email=t@example.test commit -qam 'fix: the thing' && desolate offer --base develop && git rev-parse HEAD",
     );
     assert.equal(work.code, 0, work.stderr);
     commit = work.stdout.trim().split("\n").pop()!;
@@ -1187,6 +1187,17 @@ describe("T2 section 4.8: the root UI", () => {
       JSON.stringify((await state()).actions.at(-1)),
     );
     assert.match(stack.forge("refs", "acme/app"), new RegExp(`^fix ${commit}$`, "m"));
+    // The pull request's base is the one the offer named (it was the default branch for every
+    // push from the dashboard).
+    const recorded = JSON.parse(stack.inRoot(["cat", "/var/lib/desolate/pushed.json"]).stdout) as {
+      branch: string;
+      commit: string;
+      base: string | null;
+    }[];
+    assert.deepEqual(
+      recorded.filter((p) => p.branch === "fix").map((p) => [p.commit, p.base]),
+      [[commit, "develop"]],
+    );
     const end = await state();
     assert.deepEqual(
       [end.offers.length, end.approvals.length],

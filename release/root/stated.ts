@@ -102,10 +102,12 @@ import type {
 } from "../.harness/root-state.ts";
 import type {
   aCloneOfAcmeApp,
+  dashboardPushDone,
   devHasFixAtB,
-  landed,
+  forgeTakes,
+  keyringApproves,
   offered,
-  pushesLand,
+  reviewerTakes,
 } from "../.harness/root-offers.ts";
 import type { originMoves } from "../.harness/root-git.ts";
 
@@ -1555,22 +1557,30 @@ declare namespace push {
       >,
     ]
   >;
-  /** a push from the dashboard takes its base from the offer it pushes, of the domain it named:
-   *  not from another domain's offer of a commit under it, with a base of its own and a name
-   *  that sorts first (here the push lands as soon as it is asked: pushesLand) */
+  /** a push from the dashboard takes its base from the offer it pushes, of the domain it
+   *  named, through the real pushCommit: not from another domain's offer of the same commit,
+   *  or of one under it, with a base of its own and a name that sorts first. (The keyring,
+   *  the reviewer and the pusher stand in, each saying yes at once.) */
   export type OwnBase = Given<
     [
       Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
-      Mock<"./raw-push.ts", typeof pushesLand>,
+      Mock<"./keyring-client.ts", typeof keyringApproves>,
+      Mock<"./review-client.ts", typeof reviewerTakes>,
+      Mock<"./send.ts", typeof forgeTakes>,
       Mock<"./outbox.ts", typeof devHasFixAtB>,
       Fresh,
       Invoke<typeof aCloneOfAcmeApp>,
       Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
       Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "aab", repos: ["acme/app"]]>,
       Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
       Invoke<
         typeof offered,
-        [domain: "aaa", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "evil"]]]
+        [domain: "aaa", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "evil"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "aab", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "worse"]]]
       >,
       Invoke<
         typeof offered,
@@ -1588,20 +1598,26 @@ declare namespace push {
           },
         ]
       >,
-      Invoke<typeof landed>,
     ],
-    Expect<
-      Invoke<typeof pushedList>,
-      "matches",
-      [
-        {
-          repo: "acme/app";
-          branch: "fix";
-          commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
-          base: "develop";
-        },
-      ]
-    >
+    [
+      Expect<
+        Invoke<typeof dashboardPushDone>,
+        "=",
+        "pushed acme/app fix at e9a7226230fa87012e3b560af804587d2acddd4b"
+      >,
+      Expect<
+        Invoke<typeof pushedList>,
+        "matches",
+        [
+          {
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+            base: "develop";
+          },
+        ]
+      >,
+    ]
   >;
 }
 

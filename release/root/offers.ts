@@ -68,6 +68,24 @@ const changing = async (domain: string, change: (offers: Offer[]) => Offer[]) =>
   });
 };
 export const offersOf = (domain: string): Offer[] => readJson<Offer[]>(file(domain), []);
+/** The same, or why the file is not a list of offers (none is a list: no file, no offers):
+ *  for what must say so rather than take a damaged file for no offers (raw-push.ts, pushed). */
+export const offersRead = (domain: string): Offer[] | string => {
+  let text: string;
+  try {
+    text = fs.readFileSync(file(domain), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return `${domain}'s offers could not be read (${(error as Error).message})`;
+  }
+  try {
+    const list = JSON.parse(text) as unknown;
+    if (Array.isArray(list)) return list.filter((o) => o && typeof o === "object") as Offer[];
+  } catch {
+    // (Said below.)
+  }
+  return `${domain}'s offers are not a list of offers`;
+};
 export const allOffers = (only?: string): Offer[] =>
   domains()
     .filter((d) => !only || d.slug === only)

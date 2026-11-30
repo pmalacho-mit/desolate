@@ -15,8 +15,9 @@ import { git } from "./git.ts";
 import { startOf } from "../shared/lock.ts";
 import { hold } from "./keyring-client.ts";
 import { APPROVALS, clonePath, KEYRING } from "./layout.ts";
-import { allOffers, offersOf, withdraw } from "./offers.ts";
-import type { Offer } from "./offers.ts";
+import { offersRead, withdraw } from "./offers.ts";
+import { domains } from "./domains.ts";
+import type { allOffers, Offer } from "./offers.ts";
 import { afterPush } from "./pushed.ts";
 import * as repos from "./repos.ts";
 import { submitForReview } from "./review-client.ts";
@@ -30,13 +31,15 @@ import type {
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { aCloneOfAcmeApp, offered } from "../.harness/root-offers.ts";
+import type { aCloneOfAcmeApp, bGraftedOnS, offered } from "../.harness/root-offers.ts";
 import type { pushedList, waiting } from "./pushed.ts";
 import type {
   aDomain,
   aRegistry,
   emptyRoot,
   mirrorsAndClonesHere,
+  readJsonIn,
+  writeJsonIn,
 } from "../.harness/root-state.ts";
 
 /** Returns null when pushed, or why not (one line). `say` is for the person waiting.
@@ -56,6 +59,7 @@ export const pushCommit = async (
   signal?: AbortSignal,
   domain: string | null = null,
 ): Promise<string | null> => {
+  const asked = new Date().toISOString();
   const name = repoId(repo);
   const clone = clonePath(repo);
   if (!isBranch(branch)) return "desolate pushes branches";
@@ -169,7 +173,7 @@ export const pushCommit = async (
       );
       say(`desolate:   ${catchUp(branch, commit)}`);
     }
-    await pushed(repo, commit, branch, approval.commit, say, domain);
+    await pushed(repo, commit, branch, approval.commit, say, { domain, at: asked });
     return null;
   } finally {
     await held.release();
@@ -186,62 +190,278 @@ type Answer = boolean | null;
 /** Whether a landed push makes an offer of its repository and branch moot, so it is withdrawn.
  *  `own`: the offer is the pushing domain's. `inPushed`: the offered commit is the pushed one
  *  (the one squashed, for a squash) or under it. `pushedIn`: the pushed one is under the
- *  offered one, newer work (asked of the pushing domain's offer only). Not known is never
- *  moot. Another domain's offer is moot only when its commit went to the remote, which a
- *  squash puts none of there. The pushing domain's own is moot unless it is newer work: one
- *  rewritten since it was offered could only be dismissed, as "moved since it was offered".
- *  {@link isMoot.Every} */
+ *  offered one, newer work. `before`: the offer was taken before the push was asked for, so
+ *  it is the one the push superseded. (`pushedIn` and `before` are asked of the pushing
+ *  domain's offer only.) Not known is never moot. Another domain's offer is moot only when
+ *  its commit went to the remote, which a squash puts none of there. The pushing domain's own
+ *  is moot when its commit went too, or when it was rewritten and offered before the push was
+ *  asked for (it could only be dismissed, as "moved since it was offered"); one offered while
+ *  the push ran is the branch as it is now. {@link isMoot.Every} */
 export const isMoot = (
   own: boolean,
   squashed: boolean,
   inPushed: Answer,
   pushedIn: Answer,
+  before: Answer,
 ): boolean =>
   own
-    ? inPushed === true || (inPushed === false && pushedIn === false)
+    ? inPushed === true || (inPushed === false && pushedIn === false && before === true)
     : !squashed && inPushed === true;
 
 declare namespace isMoot {
-  /** every combination: true withdraws the offer */
+  /** every case of the pushing domain's own offer, then another domain's: true withdraws it */
   export type Every = Table<
     typeof isMoot,
     [
-      [args: [own: true, squashed: false, inPushed: true, pushedIn: true], expected: true],
-      [args: [own: true, squashed: false, inPushed: true, pushedIn: false], expected: true],
-      [args: [own: true, squashed: false, inPushed: true, pushedIn: null], expected: true],
-      [args: [own: true, squashed: false, inPushed: false, pushedIn: true], expected: false],
-      [args: [own: true, squashed: false, inPushed: false, pushedIn: false], expected: true],
-      [args: [own: true, squashed: false, inPushed: false, pushedIn: null], expected: false],
-      [args: [own: true, squashed: false, inPushed: null, pushedIn: true], expected: false],
-      [args: [own: true, squashed: false, inPushed: null, pushedIn: false], expected: false],
-      [args: [own: true, squashed: false, inPushed: null, pushedIn: null], expected: false],
-      [args: [own: true, squashed: true, inPushed: true, pushedIn: true], expected: true],
-      [args: [own: true, squashed: true, inPushed: true, pushedIn: false], expected: true],
-      [args: [own: true, squashed: true, inPushed: true, pushedIn: null], expected: true],
-      [args: [own: true, squashed: true, inPushed: false, pushedIn: true], expected: false],
-      [args: [own: true, squashed: true, inPushed: false, pushedIn: false], expected: true],
-      [args: [own: true, squashed: true, inPushed: false, pushedIn: null], expected: false],
-      [args: [own: true, squashed: true, inPushed: null, pushedIn: true], expected: false],
-      [args: [own: true, squashed: true, inPushed: null, pushedIn: false], expected: false],
-      [args: [own: true, squashed: true, inPushed: null, pushedIn: null], expected: false],
-      [args: [own: false, squashed: false, inPushed: true, pushedIn: true], expected: true],
-      [args: [own: false, squashed: false, inPushed: true, pushedIn: false], expected: true],
-      [args: [own: false, squashed: false, inPushed: true, pushedIn: null], expected: true],
-      [args: [own: false, squashed: false, inPushed: false, pushedIn: true], expected: false],
-      [args: [own: false, squashed: false, inPushed: false, pushedIn: false], expected: false],
-      [args: [own: false, squashed: false, inPushed: false, pushedIn: null], expected: false],
-      [args: [own: false, squashed: false, inPushed: null, pushedIn: true], expected: false],
-      [args: [own: false, squashed: false, inPushed: null, pushedIn: false], expected: false],
-      [args: [own: false, squashed: false, inPushed: null, pushedIn: null], expected: false],
-      [args: [own: false, squashed: true, inPushed: true, pushedIn: true], expected: false],
-      [args: [own: false, squashed: true, inPushed: true, pushedIn: false], expected: false],
-      [args: [own: false, squashed: true, inPushed: true, pushedIn: null], expected: false],
-      [args: [own: false, squashed: true, inPushed: false, pushedIn: true], expected: false],
-      [args: [own: false, squashed: true, inPushed: false, pushedIn: false], expected: false],
-      [args: [own: false, squashed: true, inPushed: false, pushedIn: null], expected: false],
-      [args: [own: false, squashed: true, inPushed: null, pushedIn: true], expected: false],
-      [args: [own: false, squashed: true, inPushed: null, pushedIn: false], expected: false],
-      [args: [own: false, squashed: true, inPushed: null, pushedIn: null], expected: false],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: true, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: true, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: true, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: false, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: false, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: false, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: null, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: null, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: true, pushedIn: null, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: true, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: true, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: true, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: false, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: false, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: false, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: null, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: null, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: false, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: true, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: true, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: true, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: false, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: false, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: false, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: null, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: null, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: false, inPushed: null, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: true, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: true, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: true, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: false, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: false, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: false, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: null, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: null, before: false],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: true, pushedIn: null, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: true, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: true, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: true, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: false, before: true],
+        expected: true,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: false, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: false, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: null, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: null, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: false, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: true, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: true, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: true, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: false, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: false, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: false, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: null, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: null, before: false],
+        expected: false,
+      ],
+      [
+        args: [own: true, squashed: true, inPushed: null, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: false, inPushed: true, pushedIn: null, before: null],
+        expected: true,
+      ],
+      [
+        args: [own: false, squashed: false, inPushed: false, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: false, inPushed: null, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: true, inPushed: true, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: true, inPushed: false, pushedIn: null, before: null],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: true, inPushed: null, pushedIn: null, before: null],
+        expected: false,
+      ],
+      /** and another domain's offer is not read for newer work, or its age */
+      [
+        args: [own: false, squashed: false, inPushed: false, pushedIn: false, before: true],
+        expected: false,
+      ],
+      [
+        args: [own: false, squashed: false, inPushed: true, pushedIn: true, before: false],
+        expected: true,
+      ],
     ]
   >;
 }
@@ -259,76 +479,95 @@ const under = async (repo: Repo, older: string, newer: string): Promise<Answer> 
   }
 };
 
+/** Who asked for a push, and when: the domain whose branch it is, when it is one's (the
+ *  dashboard's Push, `desolate push`), and the time it was asked for, on the root's clock (as an
+ *  offer's `at` is: offers.ts, take).
+ *  `recorded` is what the asker says once the push is recorded, before anything else. */
+type Asked = { domain: string | null; at: string; recorded?: () => Promise<void> };
+
 /** After the forge took the push of `sent` (`commit`, or the squash of it the person chose),
- *  however it was asked for (a raw push, above; `desolate push`, push.ts), of `domain`'s
- *  branch when it is one: the root's records, the offers it made moot (isMoot), and the pull
- *  request's page. It decides nothing about what was pushed. The record comes first, and
- *  nothing after it can stop it or make the push look failed: each later step that fails is
- *  said, and leaves things as they were. Another domain decides nothing here: the base is
- *  the pushing domain's own offer's `--base`, else the default branch. */
+ *  however it was asked for (a raw push, above; `desolate push`, push.ts): the root's record,
+ *  the offers it made moot (isMoot), and the pull request's page. It decides nothing about
+ *  what was pushed. The record comes first; every step after it that fails is said, and
+ *  leaves things as they were, and none makes the push look failed. Another domain decides
+ *  nothing here: the base is the asking domain's own offer's `--base`, of the commit pushed,
+ *  else the default branch. */
 export const pushed = async (
   repo: Repo,
   commit: string,
   branch: string,
   sent: string,
   say: (line: string) => void,
-  domain: string | null = null,
+  asked: Asked,
 ): Promise<void> => {
   const name = repoId(repo);
   const squashed = sent !== commit;
+  const of = (o: Offer) => o.repo === name && o.branch === branch;
+  // Each domain's offers of this branch, as they stand before anything is withdrawn. A file
+  // that is not a list of offers is said, and left alone.
+  const offers: Offer[] = [];
+  try {
+    for (const d of domains()) {
+      const read = offersRead(d.slug);
+      if (typeof read === "string") say(`desolate: pushed; ${read}, so they are left as they are`);
+      else offers.push(...read.filter(of));
+    }
+  } catch (error) {
+    say(`desolate: pushed; the offers could not be read (${(error as Error).message})`);
+  }
   let base: string | null = null;
   try {
-    base =
-      (domain && offersOf(domain).find((o) => o.repo === name && o.branch === branch)?.base) ||
-      repos.registry().repos[name]?.defaultBranch ||
-      null;
+    base = repos.registry().repos[name]?.defaultBranch ?? null;
   } catch (error) {
-    say(`desolate: pushed; its pull request's base could not be read: ${(error as Error).message}`);
+    say(`desolate: pushed; the default branch could not be read (${(error as Error).message})`);
   }
+  const own = offers.find((o) => o.domain === asked.domain && o.commit === commit);
+  if (asked.domain && own?.base) base = own.base;
   // A push whose commit the mirror has not been seen to hold is fetched again at rootd's
   // landed check (pushed.ts, `waiting`), so a fetch below that fails is made again.
   const link = afterPush({ repo: name, branch, commit: sent, base }, say);
-  let offers: Offer[] = [];
   try {
-    offers = allOffers().filter((o) => o.repo === name && o.branch === branch);
+    await asked.recorded?.();
   } catch (error) {
-    say(
-      `desolate: pushed, but the offers it answers could not be read (${(error as Error).message}): dismiss them`,
-    );
+    say(`desolate: pushed (${(error as Error).message})`);
   }
   for (const o of offers) {
-    const own = o.domain === domain;
+    const mine = asked.domain !== null && o.domain === asked.domain;
     const inPushed = await under(repo, o.commit, commit);
-    const pushedIn = own ? await under(repo, commit, o.commit) : null;
-    if (isMoot(own, squashed, inPushed, pushedIn))
+    const pushedIn = mine ? await under(repo, commit, o.commit) : null;
+    const taken = Date.parse(o.at);
+    const since = Date.parse(asked.at);
+    const before = !mine || Number.isNaN(taken) || Number.isNaN(since) ? null : taken < since;
+    if (isMoot(mine, squashed, inPushed, pushedIn, before))
       await withdraw(o.domain, name, branch, o.commit).catch((error: Error) =>
         say(
           `desolate: pushed, but ${o.domain}'s offer of it was not withdrawn (${error.message}): dismiss it`,
         ),
       );
     else if (
-      (inPushed === null || (own && pushedIn === null)) &&
-      isMoot(own, squashed, true, false)
+      (inPushed === null || (mine && inPushed === false && pushedIn === null)) &&
+      isMoot(mine, squashed, true, false, true)
     )
       say(
         `desolate: pushed; whether ${o.domain}'s offer of ${branch} went with it could not be told, so it stays: dismiss it if it did`,
       );
   }
   // What the remote now has, the mirror has: origin/* in every clone follows.
-  await repos
-    .fetch(repo)
-    .catch((error: Error) =>
-      say(
-        `desolate: pushed, but the root's mirror did not follow (${error.message.split("\n")[0]}): the root fetches it again later; to now: desolate fetch ${name}`,
-      ),
+  try {
+    await repos.fetch(repo);
+  } catch (error) {
+    say(
+      `desolate: pushed, but the root's mirror did not follow (${(error as Error).message.split("\n")[0]}): the root fetches it again later; to now: desolate fetch ${name}`,
     );
+  }
   if (link)
     say(`desolate: open a pull request into ${base}, in your browser, as yourself: ${link}`);
 };
 
 declare namespace pushed {
   // The root clone's commits (aCloneOfAcmeApp): a, b on a, s on a beside b, c on b; and one it
-  // does not have. Each push is of b to fix.
+  // does not have. Each push is of b to fix, asked for after the offers were taken (12:00),
+  // unless it says otherwise.
   /** acme's push of b withdraws its own offer of a, under b (its agent offered a and committed
    *  b on top), and beta's of a. The controls stay: gamma's of s (beside b), acme's of b on
    *  another branch, delta's of a commit the root clone does not have. With no base (the
@@ -374,7 +613,7 @@ declare namespace pushed {
           branch: "fix",
           sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
-          domain: "acme",
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
@@ -404,8 +643,9 @@ declare namespace pushed {
       Expect<Invoke<typeof waiting>, "=", ["acme/app"]>,
     ]
   >;
-  /** the pushing domain's own offer, rewritten since (s, beside b), is withdrawn: it could
-   *  only be dismissed, "moved since it was offered". Another domain's offer of s stays */
+  /** the pushing domain's own offer, rewritten since (s, beside b) and offered before the
+   *  push was asked for, is the one it superseded: withdrawn (it could only be dismissed).
+   *  Another domain's offer of s stays */
   export type OwnRewritten = Given<
     [
       Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
@@ -430,17 +670,52 @@ declare namespace pushed {
           branch: "fix",
           sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
-          domain: "acme",
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
-    Expect<
-      Invoke<typeof allOffers>,
-      "matches",
-      [{ domain: "beta"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" }]
-    >
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "beta"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" }]
+      >,
+    ]
   >;
-  /** the control: its own offer of newer work (c, on b), made while the push ran, stays */
+  /** the control: the same, offered after the push was asked for (the workspace rebased while
+   *  it ran), is the branch as it is now: it stays */
+  export type OwnRewrittenSince = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "acme", offers: [["fix", "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "acme"; at: "2026-11-16T11:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "acme"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" }]
+      >,
+    ]
+  >;
+  /** its own offer of newer work (c, on b) stays */
   export type OwnNewer = Given<
     [
       Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
@@ -460,15 +735,49 @@ declare namespace pushed {
           branch: "fix",
           sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
-          domain: "acme",
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
-    Expect<
-      Invoke<typeof allOffers>,
-      "matches",
-      [{ domain: "acme"; branch: "fix"; commit: "c6a024330e803e1fb6b0f4c073cd717da6ecfe98" }]
-    >
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "acme"; branch: "fix"; commit: "c6a024330e803e1fb6b0f4c073cd717da6ecfe98" }]
+      >,
+    ]
+  >;
+  /** its own offer of a commit the root clone does not have stays: not known is not "beside" */
+  export type OwnMissing = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "acme", offers: [["fix", "89abcdef0123456789abcdef0123456789abcdef"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "acme"; branch: "fix"; commit: "89abcdef0123456789abcdef0123456789abcdef" }]
+      >,
+    ]
   >;
   /** a squash puts none of the offered commits on the remote: another domain's offer of a
    *  (under the commit squashed) stays; the pushing domain's own is withdrawn */
@@ -496,7 +805,7 @@ declare namespace pushed {
           branch: "fix",
           sent: "0123456789abcdef0123456789abcdef01234567",
           say: typeof console.error,
-          domain: "acme",
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
@@ -520,8 +829,8 @@ declare namespace pushed {
       >,
     ]
   >;
-  /** the base is the pushing domain's own offer's, never another domain's: one that sorts
-   *  first, with a base of its own, offering a commit under the pushed one */
+  /** the base is the pushing domain's own offer's, of the commit pushed: not another domain's,
+   *  of that very commit or of one under it, whose names sort first */
   export type OwnBase = Given<
     [
       Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
@@ -529,10 +838,15 @@ declare namespace pushed {
       Invoke<typeof aCloneOfAcmeApp>,
       Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
       Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "aab", repos: ["acme/app"]]>,
       Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
       Invoke<
         typeof offered,
-        [domain: "aaa", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "evil"]]]
+        [domain: "aaa", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "evil"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "aab", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "worse"]]]
       >,
       Invoke<
         typeof offered,
@@ -546,54 +860,50 @@ declare namespace pushed {
           branch: "fix",
           sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
-          domain: "dev",
+          asked: { domain: "dev"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
-    Expect<
-      Invoke<typeof pushedList>,
-      "matches",
-      [
-        {
-          repo: "acme/app";
-          branch: "fix";
-          commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
-          base: "develop";
-        },
-      ]
-    >
+    [
+      Expect<
+        Invoke<typeof pushedList>,
+        "matches",
+        [
+          {
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+            base: "develop";
+          },
+        ]
+      >,
+    ]
   >;
-  /** with no base on its own offer, the default branch; and so for a push of no domain's
-   *  branch (the root's terminal, the git VM) */
-  export type DefaultBase = [
-    Given<
-      [
-        Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
-        Invoke<typeof emptyRoot>,
-        Invoke<typeof aCloneOfAcmeApp>,
-        Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
-        Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
-        Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
-        Invoke<
-          typeof offered,
-          [domain: "aaa", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "evil"]]]
-        >,
-        Invoke<
-          typeof offered,
-          [domain: "dev", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b"]]]
-        >,
-        Invoke<
-          typeof pushed,
-          [
-            repo: { owner: "acme"; name: "app" },
-            commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
-            branch: "fix",
-            sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
-            say: typeof console.error,
-            domain: "dev",
-          ]
-        >,
-      ],
+  /** nor its own offer of another commit (offered again since, with another base): the default */
+  export type OwnBaseOfAnother = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "dev", offers: [["fix", "c6a024330e803e1fb6b0f4c073cd717da6ecfe98", "evil"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "dev"; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
       Expect<
         Invoke<typeof pushedList>,
         "matches",
@@ -605,31 +915,40 @@ declare namespace pushed {
             base: "main";
           },
         ]
-      >
-    >,
-    Given<
-      [
-        Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
-        Invoke<typeof emptyRoot>,
-        Invoke<typeof aCloneOfAcmeApp>,
-        Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
-        Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
-        Invoke<
-          typeof offered,
-          [domain: "aaa", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "evil"]]]
-        >,
-        Invoke<
-          typeof pushed,
-          [
-            repo: { owner: "acme"; name: "app" },
-            commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
-            branch: "fix",
-            sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
-            say: typeof console.error,
-            domain: null,
-          ]
-        >,
-      ],
+      >,
+    ]
+  >;
+  /** with no base on its own offer, the default branch, though another domain's offer of the
+   *  commit names one */
+  export type DefaultBase = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "aaa", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "evil"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "dev", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "dev"; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
       Expect<
         Invoke<typeof pushedList>,
         "matches",
@@ -641,9 +960,94 @@ declare namespace pushed {
             base: "main";
           },
         ]
-      >
-    >,
-  ];
+      >,
+    ]
+  >;
+  /** a push of no domain's branch (the root's terminal, the git VM): the default branch, and
+   *  no domain's offer is its own: one beside the pushed commit stays */
+  export type NoDomain = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "beta", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "aaa", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "evil"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "beta", offers: [["fix", "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: null; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "beta"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" }]
+      >,
+      Expect<
+        Invoke<typeof pushedList>,
+        "matches",
+        [
+          {
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+            base: "main";
+          },
+        ]
+      >,
+    ]
+  >;
+  /** a replacement in the root clone answers nothing: with b's parent replaced by s, s is
+   *  still beside b, and another domain's offer of it stays */
+  export type Replaced = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof bGraftedOnS>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "gamma", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "gamma", offers: [["fix", "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4"]]]
+      >,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof allOffers>,
+        "matches",
+        [{ domain: "gamma"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" }]
+      >,
+    ]
+  >;
   /** with no root clone to ask, nothing is known: the push is recorded, it does not fail,
    *  and the offer stays */
   export type Unplaceable = Given<
@@ -664,7 +1068,7 @@ declare namespace pushed {
           branch: "fix",
           sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
-          domain: "acme",
+          asked: { domain: "acme"; at: "2026-11-16T13:00:00.000Z" },
         ]
       >,
     ],
@@ -686,6 +1090,44 @@ declare namespace pushed {
           },
         ]
       >,
+    ]
+  >;
+  /** a domain's offers file that is not a list of them is said and left alone, and the push
+   *  still gets the default branch for its base */
+  export type DamagedOffers = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
+      Invoke<typeof writeJsonIn, [where: "domains", name: "dev/offers.json", value: {}]>,
+      Invoke<
+        typeof pushed,
+        [
+          repo: { owner: "acme"; name: "app" },
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          branch: "fix",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
+          say: typeof console.error,
+          asked: { domain: "dev"; at: "2026-11-16T13:00:00.000Z" },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof pushedList>,
+        "matches",
+        [
+          {
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+            base: "main";
+          },
+        ]
+      >,
+      Expect<Invoke<typeof readJsonIn, [where: "domains", name: "dev/offers.json"]>, "=", {}>,
     ]
   >;
 }

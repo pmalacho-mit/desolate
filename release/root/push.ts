@@ -428,6 +428,9 @@ declare namespace refuseOtherApproval {
 }
 
 const main = async () => {
+  // When this push was asked for: an offer of the branch taken after it is not one it
+  // superseded (raw-push.ts, isMoot).
+  const asked = new Date().toISOString();
   const { mode, domain, repoArg, branch, expect, message, signature } = argsOf(
     process.argv.slice(2),
   );
@@ -524,35 +527,40 @@ const main = async () => {
     if (error.holder) refuse(error.message, "try again when it is done", EXIT.busy);
     throw error;
   });
-  // How many went: those the remote's branch did not have (r.commits counts from the default
-  // branch, more when part of the branch was pushed before), and the LFS objects the signed
-  // text names: the counts the person was shown (the reviews of #169). Both ends are in the
-  // root clone before any fetch: the reviewed commit, and what the mirror had of the branch.
-  const sent = signed.onto
-    ? Number(
-        (
-          await git(clonePath(repo), ["rev-list", "--count", r.commit, `^${signed.onto}`]).catch(
-            () => ({ stdout: "" }),
-          )
-        ).stdout.trim(),
-      ) || null
-    : r.commits.total;
-  const commits = sent ? `${sent} commit(s)` : "its commits";
-  const lfs = signed.lfs.count ? `, ${signed.lfs.count} LFS object(s) first` : "";
-  process.stdout.write(
-    signed.squashes
-      ? `pushed ${r.repo} ${branch} at ${signed.commit}: ${commits} squashed into one${lfs}.\n`
-      : `pushed ${r.repo} ${branch} at ${signed.commit} (${commits}${lfs}).\n`,
-  );
-  // What every push does once the forge took it, a raw push too (raw-push.ts).
-  await pushed(
-    repo,
-    r.commit,
-    branch,
-    signed.commit,
-    (line) => process.stdout.write(`${line}\n`),
+  // What every push does once the forge took it, a raw push too (raw-push.ts): the record
+  // first, then what the person is told of it, then the rest.
+  const say = (line: string) => process.stdout.write(`${line}\n`);
+  await pushed(repo, r.commit, branch, signed.commit, say, {
     domain,
-  );
+    at: asked,
+    // How many went: those the remote's branch did not have (r.commits counts from the
+    // default branch, more when part of the branch was pushed before), and the LFS objects
+    // the signed text names: the counts the person was shown (the reviews of #169). Both
+    // ends are in the root clone before any fetch: the reviewed commit, and what the mirror
+    // had of the branch. (Not known, it is "its commits": git() refuses a clone that is not
+    // the root's before it runs, by throwing.)
+    recorded: async () => {
+      let sent = signed.onto ? null : r.commits.total;
+      try {
+        if (signed.onto)
+          sent =
+            Number(
+              (
+                await git(clonePath(repo), ["rev-list", "--count", r.commit, `^${signed.onto}`])
+              ).stdout.trim(),
+            ) || null;
+      } catch {
+        sent = null;
+      }
+      const commits = sent ? `${sent} commit(s)` : "its commits";
+      const lfs = signed.lfs.count ? `, ${signed.lfs.count} LFS object(s) first` : "";
+      say(
+        signed.squashes
+          ? `pushed ${r.repo} ${branch} at ${signed.commit}: ${commits} squashed into one${lfs}.`
+          : `pushed ${r.repo} ${branch} at ${signed.commit} (${commits}${lfs}).`,
+      );
+    },
+  });
 };
 
 // Run by the host's `desolate push` (host/push.ts: node with this file's path); imported, it

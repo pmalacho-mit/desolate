@@ -3224,6 +3224,36 @@ echo "=====waits"; cat /tmp/waits.lines`,
     assert.deepEqual(offered("dev", "moot-r2"), []);
     assert.deepEqual(offered("other", "moot-r2"), [r2other], "newer work on it: still offered");
 
+    // A squash puts none of the offered commits on the remote: other's offer of the commit
+    // squashed stays; dev's own goes.
+    devOffers("moot-q");
+    const q = inWs(
+      "dev/w1",
+      `cd ${WT} && echo two >> README.md && git commit -qam second && { git push origin moot-q >/dev/null 2>&1; true; } && git rev-parse HEAD`,
+    )
+      .stdout.trim()
+      .split("\n")
+      .pop()!;
+    assert.deepEqual(offered("dev", "moot-q"), [q], "dev offered both commits");
+    otherOffers("moot-q", q);
+    const squashed = stack.person(
+      "Type the branch name",
+      "moot-q",
+      "push",
+      "dev",
+      "acme/widgets",
+      "moot-q",
+      "--expect",
+      q,
+      "--squash",
+    );
+    assert.equal(squashed.code, 0, squashed.stdout);
+    assert.ok(
+      forgeRefs("acme/widgets")["moot-q"] && forgeRefs("acme/widgets")["moot-q"] !== q,
+      "the remote has the squash",
+    );
+    assert.deepEqual(offered("dev", "moot-q"), [], "dev's own offer of it is withdrawn");
+    assert.deepEqual(offered("other", "moot-q"), [q], "other's stays: none of its commits went");
     // A push the pusher refuses withdraws nothing: the remote's branch moved after the mirror
     // last saw it, and the pusher, reading the forge's branch before it sends anything, finds
     // it is not what the approval moves it from (pusher.ts).

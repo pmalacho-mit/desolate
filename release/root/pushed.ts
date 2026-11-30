@@ -18,7 +18,7 @@ import { forge } from "./git.ts";
 import { ROOT } from "./layout.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { aRepoWhere } from "../.harness/root-git.ts";
+import type { aRepoWhere, recordingAgainOnce } from "../.harness/root-git.ts";
 import type { emptyRoot, writeJsonIn } from "../.harness/root-state.ts";
 
 export type Pushed = {
@@ -458,7 +458,9 @@ declare namespace landedIn {
 export const settle = async (repo: string, git: Git): Promise<number> => {
   const list = pushedList();
   let found = 0;
-  let fetched = 0;
+  // The records this run checked and found fetched: only theirs is cleared below, never that
+  // of a push of the same commit recorded meanwhile, which no one has checked.
+  const fetched = new Set<Pushed>();
   for (const p of list) {
     if (p.repo !== repo) continue;
     // Fetched once the mirror's branch is the commit or holds it: not on any fetch that ended
@@ -470,8 +472,7 @@ export const settle = async (repo: string, git: Git): Promise<number> => {
       isBranch(p.branch) &&
       (await git(["merge-base", "--is-ancestor", p.commit, `refs/heads/${p.branch}`])).code === 0
     ) {
-      delete p.fetched;
-      fetched++;
+      fetched.add(p);
     }
     if (p.landed || !p.base) continue;
     if (await landedIn(git, p.commit, p.base)) {
@@ -479,7 +480,7 @@ export const settle = async (repo: string, git: Git): Promise<number> => {
       found++;
     }
   }
-  if (found > 0 || fetched > 0)
+  if (found > 0 || fetched.size > 0)
     changing(() => {
       // Written over what is there now, so a push recorded meanwhile is kept.
       const now = pushedList();
@@ -488,7 +489,7 @@ export const settle = async (repo: string, git: Git): Promise<number> => {
           (e) => e.repo === p.repo && e.branch === p.branch && e.commit === p.commit,
         );
         if (same && p.landed && !same.landed) same.landed = p.landed;
-        if (same && p.fetched === undefined) delete same.fetched;
+        if (same && fetched.has(p) && same.at === p.at) delete same.fetched;
       }
       writeJson(FILE(), now);
     });
@@ -660,6 +661,38 @@ declare namespace waiting {
     [
       Expect<Invoke<typeof settle, [repo: "acme/app", git: Repo["git"]]>, "=", 0>,
       Expect<Invoke<typeof waiting>, "=", ["acme/app"]>,
+    ]
+  >;
+  /** a push of the same commit to the same branch, recorded while a fetch's settle ran, keeps
+   *  its mark: the settle checked the record before it, not this one */
+  export type RecordedMeanwhile = Given<
+    [
+      Fresh,
+      Repo,
+      Invoke<
+        typeof recordPushed,
+        [entry: { repo: "acme/app"; branch: "work"; commit: Repo["commit"]; base: "work" }]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof settle,
+          [
+            repo: "acme/app",
+            git: Invoke<
+              typeof recordingAgainOnce,
+              [
+                git: Repo["git"],
+                entry: { repo: "acme/app"; branch: "work"; commit: Repo["commit"]; base: "work" },
+              ]
+            >,
+          ]
+        >,
+        "=",
+        0
+      >,
+      Expect<Invoke<typeof pushedList>, "matches", [{ branch: "work"; fetched: false }]>,
     ]
   >;
 }
