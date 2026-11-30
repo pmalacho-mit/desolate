@@ -14,7 +14,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { bootstrap, git, newStack, REPO_ROOT } from "../lib/harness.ts";
+import { bootstrap, forgeReachable, git, newStack, REPO_ROOT } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 import { signedFor } from "../../../release/shared/approval.ts";
 
@@ -403,7 +403,7 @@ describe(
         /resolves to an internal address/,
         "control: the same request is refused before the address is allowed",
       );
-      assert.equal(stack.desolate("domain", "a", "net", "allow-internal", forge).code, 0);
+      forgeReachable(stack, "a");
       const reached = asUser(
         "a/w1",
         "curl -sS -m 60 http://api.example.test/t3 2>&1; curl -sS -m 60 http://loop.example.test/ 2>&1",

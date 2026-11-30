@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { bootstrap, git, newStack, REPO_ROOT } from "../lib/harness.ts";
+import { bootstrap, forgeReachable, git, newStack, REPO_ROOT } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 let stack: Stack;
@@ -83,7 +83,7 @@ describe("T2 phase 4: a domain's secrets", () => {
       assert.equal(stack.quiet("domain", "create", domain).code, 0);
       assert.equal(stack.quiet("domain", domain, "add", "--repo", "acme/app").code, 0);
       assert.equal(stack.quiet("up", domain).code, 0);
-      assert.equal(stack.quiet("domain", domain, "net", "allow-internal", forge).code, 0);
+      forgeReachable(stack, domain);
       fs.writeFileSync(path.join(stack.home, "domains", domain, "repos", "upstream.crt"), crt);
     }
     // The stand-in internet host, as the ROOT resolves it and as the ROOT trusts it: the

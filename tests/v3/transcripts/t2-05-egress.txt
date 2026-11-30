@@ -44,11 +44,6 @@ doctor: all checks passed.
 
 ## reaching a host through the proxy
 
-$ desolate domain dev net allow-internal <forge>
-dev: any public host is reachable (open). Its workspaces still reach nothing internal
-  internal addresses it may reach: <forge>
-[exit 0]
-
 ## the link's bound
 
 ## addresses of the VM's own
@@ -58,12 +53,10 @@ dev: any public host is reachable (open). Its workspaces still reach nothing int
 $ desolate domain dev net allow api.example.test
 dev: any public host is reachable (open). Its workspaces still reach nothing internal
   listed, for when it is enforced: api.example.test
-  internal addresses it may reach: <forge>
 [exit 0]
 
 $ desolate domain dev net enforce
 dev: only these hosts are reachable: api.example.test
-  internal addresses it may reach: <forge>
 [exit 0]
 
 $ desolate domain dev net allow not a host

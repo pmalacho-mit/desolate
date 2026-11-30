@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { bootstrap, git, newStack, REPO_ROOT } from "../lib/harness.ts";
+import { bootstrap, forgeReachable, git, newStack, REPO_ROOT } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 let stack: Stack;
@@ -135,7 +135,7 @@ describe("T2 section 4.2: the project's devcontainer, inside the workspace's VM"
       }).code,
       0,
     );
-    assert.equal(stack.quiet("domain", "app", "net", "allow-internal", forge).code, 0);
+    forgeReachable(stack, "app");
   });
   after(() => stack.destroy());
 

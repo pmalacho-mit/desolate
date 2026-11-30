@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { bootstrap, git, newStack } from "../lib/harness.ts";
+import { bootstrap, forgeReachable, git, newStack } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 let stack: Stack;
@@ -100,9 +100,8 @@ describe("T2 section 4.3: egress through the workspace's own proxy", () => {
 
   it("with that one address allowed for the domain, plain programs reach the host: HTTP, and TLS end to end", () => {
     stack.step("reaching a host through the proxy");
-    const allowed = stack.desolate("domain", "dev", "net", "allow-internal", forge);
-    assert.equal(allowed.code, 0, allowed.stderr);
-    assert.equal(stack.quiet("domain", "two", "net", "allow-internal", forge).code, 0);
+    forgeReachable(stack, "dev");
+    forgeReachable(stack, "two");
     const plain = curl("dev/w1", "http://api.example.test/hello");
     assert.equal(plain.stdout.trim(), "upstream http host=api.example.test path=/hello");
     const tls = curl("dev/w1", "https://api.example.test/secure");

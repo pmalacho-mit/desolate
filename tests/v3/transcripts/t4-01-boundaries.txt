@@ -96,11 +96,6 @@ next: desolate editor a/w1 --open      its editor, in your browser
 
 ## out through the proxy
 
-$ desolate domain a net allow-internal <forge>
-a: any public host is reachable (open). Its workspaces still reach nothing internal
-  internal addresses it may reach: <forge>
-[exit 0]
-
 ## an offer, and hostile content, over a real share
 
 $ desolate review a acme/widgets offered --diff

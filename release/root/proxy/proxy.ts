@@ -9,8 +9,8 @@
 //   - refuses a destination that is not a hostname, or a port other than 80 and 443;
 //   - applies the DOMAIN's network rules (open, or enforce an allowlist of hosts);
 //   - resolves the name itself, outside the workspace, and refuses an internal address
-//     (loopback, private, link-local, CGNAT, metadata) unless the domain was given that
-//     address explicitly; then connects to the address it checked, not to the name again;
+//     (loopback, private, link-local, CGNAT, metadata) unless its rules name that very
+//     address; then connects to the address it checked, not to the name again;
 //   - audits the verdict.
 //
 // SECRETS (Phase 4): this process never sees one. A connection to port 443 of a host that
@@ -66,17 +66,18 @@ if (
 // (as-proxy.ts; it runs as that domain's proxies' user).
 const DOMAIN_DIR = `${ROOT.proxies}/domains/${domain}`;
 /** A domain's network rules. `heldMiB`: its own bound on a body its secrets proxy holds
- *  whole (secrets.ts's HELD_MIB when not set). */
+ *  whole (secrets.ts's HELD_MIB when not set). `internal`: internal addresses it may reach.
+ *  No command writes them; the tests' harness does, as root, for the stand-in forge's private
+ *  address. Outside a test run the root's wall rejects private ranges anyway (root/wall.sh). */
 export type Policy = {
   mode: "open" | "enforce";
   hosts: string[];
-  internal: string[];
+  internal?: string[];
   heldMiB?: number;
 };
 const policy = (): Policy => ({
   mode: "open",
   hosts: [],
-  internal: [],
   ...readPlainJson<Partial<Policy>>(`${DOMAIN_DIR}/policy.json`, {}),
 });
 
@@ -225,9 +226,9 @@ export const allowlistRefusal = (
     : null;
 
 /** Where the name resolved, outside the workspace: never an internal address, unless the
- *  domain was given that one. */
+ *  rules name that one. */
 export const addressRefusal = (rules: Policy, host: string, address: string): string | null =>
-  isInternal(address) && !rules.internal.includes(address)
+  isInternal(address) && !rules.internal?.includes(address)
     ? `${host} resolves to an internal address (${address}), which a workspace is not carried to`
     : null;
 
@@ -314,16 +315,12 @@ declare namespace allowlistRefusal {
     typeof allowlistRefusal,
     [
       [
-        args: [
-          rules: { mode: "open"; hosts: []; internal: [] },
-          host: "anything.example",
-          domain: "acme",
-        ],
+        args: [rules: { mode: "open"; hosts: [] }, host: "anything.example", domain: "acme"],
         expected: null,
       ],
       [
         args: [
-          rules: { mode: "enforce"; hosts: ["*.npmjs.org"]; internal: [] },
+          rules: { mode: "enforce"; hosts: ["*.npmjs.org"] },
           host: "registry.npmjs.org",
           domain: "acme",
         ],
@@ -331,7 +328,7 @@ declare namespace allowlistRefusal {
       ],
       [
         args: [
-          rules: { mode: "enforce"; hosts: ["*.npmjs.org"]; internal: [] },
+          rules: { mode: "enforce"; hosts: ["*.npmjs.org"] },
           host: "evil.example",
           domain: "acme",
         ],
@@ -342,16 +339,13 @@ declare namespace allowlistRefusal {
 }
 
 declare namespace addressRefusal {
-  /** a public address; an internal one only when the person gave the domain that very one */
+  /** a public address; an internal one only when the rules name that very one, and none
+   *  when they name none */
   export type Addresses = Table<
     typeof addressRefusal,
     [
       [
-        args: [
-          rules: { mode: "open"; hosts: []; internal: [] },
-          host: "example.com",
-          address: "93.184.216.34",
-        ],
+        args: [rules: { mode: "open"; hosts: [] }, host: "example.com", address: "93.184.216.34"],
         expected: null,
       ],
       [
@@ -372,7 +366,7 @@ declare namespace addressRefusal {
       ],
       [
         args: [
-          rules: { mode: "open"; hosts: []; internal: [] },
+          rules: { mode: "open"; hosts: [] },
           host: "meta.example",
           address: "169.254.169.254",
         ],

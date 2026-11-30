@@ -20,7 +20,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { mastersOf, vmStatus } from "../../../release/host/vm/lima.ts";
-import { bootstrap, git, newStack, REPO_ROOT } from "../lib/harness.ts";
+import { bootstrap, forgeReachable, git, newStack, REPO_ROOT } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 let stack: Stack;
@@ -158,7 +158,7 @@ docker inspect -f '{{range .Mounts}}{{.Type}} {{.Source}}{{end}}' db`);
         { root: true, input: crt },
       );
       assert.equal(root.code, 0, root.stderr);
-      assert.equal(stack.quiet("domain", "dev", "net", "allow-internal", forge).code, 0);
+      forgeReachable(stack, "dev");
       const set = spawnSync(
         path.join(REPO_ROOT, "release", "cli.sh"),
         [
