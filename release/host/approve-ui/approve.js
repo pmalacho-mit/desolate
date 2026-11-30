@@ -473,6 +473,19 @@ const issueElement = (issue) => {
   return element;
 };
 
+/** Who the root says offered this very commit (approve-web.ts, offeredBy: slugs alone), on
+ *  its card as the root's word, set as text; nothing here reads it. Drawn again when another
+ *  answer names others: a change of the card like any other (`render`). */
+const offered = (card, from) => {
+  const line = card.element.querySelector(".from");
+  const names = Array.isArray(from) ? from : [];
+  const text = names.length ? `The root says this commit was offered by ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]}. Its word, not part of what you approve.` : "";
+  if (line.textContent === text) return false;
+  line.textContent = text;
+  line.hidden = !text;
+  return true;
+};
+
 const add = (push, issue) => {
   const element = issue ? issueElement(issue) : template.content.firstElementChild.cloneNode(true);
   if (!issue) {
@@ -561,6 +574,7 @@ const add = (push, issue) => {
   // The replace's own step: the branch's name, typed.
   const typed = element.querySelector(".replace-name");
   if (typed) typed.addEventListener("input", () => { card.typed = typed.value === push.branch; disarm(card); });
+  if (!issue) offered(card, push.from);
   disarm(card);
   return card;
 };
@@ -801,6 +815,7 @@ const render = (pending, issues) => {
     }
     // Decided here: what the root lists of it changes nothing on its card.
     if (card.done) continue;
+    if (offered(card, push.from)) { stirred(card); changed = true; }
     // (How long the reviewer has been at it is not a change: the page counts that itself.)
     const shown = JSON.stringify(push.review && push.review.working ? { working: { ...push.review.working, seconds: 0 } } : push.review);
     if (shown !== card.shown) {

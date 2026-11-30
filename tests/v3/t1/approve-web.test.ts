@@ -62,6 +62,8 @@ const approved: string[] = [];
 let issuesListed: unknown[] = [];
 let issuesNow: unknown[] = [];
 let issuesAsked = 0;
+/** The offers as the state the host follows lists them: who offered a push, on its card. */
+let offersListed: unknown[] = [];
 const published: string[] = [];
 const notNow: string[] = [];
 const refused: string[] = [];
@@ -223,6 +225,7 @@ before(async () => {
         refuse: async (m) => void refused.push(m),
         issues: async () => ((issuesAsked += 1), issuesNow),
         issuesListed: () => issuesListed,
+        offersListed: () => offersListed,
         publishIssue: async (issue) => {
           published.push(issue.title);
           return `https://github.com/${issue.repo}/issues/7`;
@@ -1478,6 +1481,78 @@ describe("T1 the approval page", () => {
       JSON.stringify(good()),
     );
     assert.equal(fromFrame.status, 200, "control: the framed page's own click signs");
+  });
+
+  it("who offered a push is the root's word on its card: the offers of that very commit with names it can show, said again with the page's next answer; what is signed is the same whatever they say", async () => {
+    const mine = { ...push, branch: "issue/31", nonce: "c".repeat(32) };
+    const mineMessage = formatApproval(mine);
+    const offer = (domain: unknown, workspace: unknown, more: Record<string, unknown> = {}) => ({
+      domain,
+      workspace,
+      repo: mine.repo,
+      branch: mine.branch,
+      commit: mine.commit,
+      ...more,
+    });
+    const fromIn = (body: Record<string, unknown>) =>
+      (body.pending as { nonce: string; from: string[] }[]).find((p) => p.nonce === mine.nonce)!
+        .from;
+    const fromNow = async () =>
+      fromIn(JSON.parse((await call("GET", "/pending", asPage())).body) as Record<string, unknown>);
+    listed = [{ message: mineMessage, at: "2026-11-12T00:00:00Z" }];
+    approved.length = 0;
+    try {
+      // Listed before the host has followed any offer (a daemon just started): nothing said.
+      offersListed = [];
+      assert.deepEqual(await fromNow(), []);
+      // Two that offered this very commit, each once and in order; names that are not slugs
+      // (markup, a new line that would start a "branch:" line, a bidi override, 500
+      // characters) left out; and another commit's or another branch's offer is no one's word
+      // about this push (the controls).
+      offersListed = [
+        offer("beta", "w2"),
+        offer("acme", "w1"),
+        offer("acme", "w1"),
+        offer("<b>x</b>", "w1"),
+        offer("acme", "w1\nbranch: main"),
+        offer("acme", "w\u202e1"),
+        offer("a".repeat(500), "w1"),
+        offer("gamma", "w3", { commit: "b".repeat(40) }),
+        offer("delta", "w4", { branch: "issue/12" }),
+      ];
+      assert.deepEqual(await fromNow(), ["acme/w1", "beta/w2"]);
+      // Offers that change under a page that waits: no answer for that alone (nothing is
+      // polled for it); the next answer, when the root's list moves, says the new ones.
+      await listedNow();
+      const waiting = held(`/pending?since=${await tagNow()}`);
+      await moment();
+      offersListed = [offer("acme", "w1")];
+      await moment();
+      assert.equal(waiting.answer.done, false, "offers alone wake no page");
+      listed = [...listed, { message, at: "2026-11-12T00:00:00Z" }];
+      rootMoved();
+      await waiting.asked;
+      assert.deepEqual(fromIn(waiting.answer.body!), ["acme/w1"]);
+      // The click, as the page listed it under those offers, with others listed now and the
+      // body naming another: signs exactly the text it would with no offer at all.
+      await listedNow();
+      offersListed = [offer("evil", "w9")];
+      const signs = await approve({
+        nonce: mine.nonce,
+        token: pushToken(approveToken(), mineMessage),
+        commit: mine.commit,
+        from: ["evil/w9"],
+      });
+      assert.equal(signs.status, 200, signs.body);
+      assert.deepEqual(approved, [
+        signedFor(mineMessage, { commit: mine.commit, squashes: null, ...SENDS }),
+      ]);
+      assert.doesNotMatch(approved[0]!, /evil|w9|w1|from/);
+    } finally {
+      offersListed = [];
+      approved.length = 0;
+      listed = [{ message, at: "2026-11-12T00:00:00Z" }];
+    }
   });
 
   it("an issue is listed from the state the host follows, asking the root nothing, and published only as the page showed it: another word in it at the root by the time of the click, and nothing is", async () => {

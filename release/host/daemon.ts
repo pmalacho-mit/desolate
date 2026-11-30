@@ -876,8 +876,12 @@ declare namespace carrying {
 }
 
 /** What the daemon keeps of the root's state it follows (followState): the issues waiting, for
- *  the approval page's list. */
-const followed: { issues: NonNullable<Answer<"stated.state">["state"]["issues"]> } = { issues: [] };
+ *  the approval page's list, and the offers, for who offered a push its card shows. */
+type Followed = Answer<"stated.state">["state"];
+const followed: {
+  issues: NonNullable<Followed["issues"]>;
+  offers: NonNullable<Followed["offers"]>;
+} = { issues: [], offers: [] };
 /** `desolate events` (events.ts): every event the daemon learns of, for whoever listens. */
 const events = hub();
 /** A listener on the hub; the pusher's log is followed while any listens (pusherFollower). */
@@ -941,6 +945,7 @@ const approvalBackend = (): ApprovalBackend => {
         (i) => i.state === "approving",
       ),
     issuesListed: () => followed.issues.filter((i) => i.state === "approving"),
+    offersListed: () => followed.offers,
     publishIssue: async (issue) => {
       const url = await (await import("./issues.ts")).publish(issue);
       events.publish(events.host("issue-published", { repo: issue.repo, id: issue.id, url }));
@@ -2864,6 +2869,7 @@ const serving = async () => {
           for (const entry of entries.values()) entry.watch?.write(watchLine(entry));
         before = state;
         followed.issues = state.issues ?? [];
+        followed.offers = state.offers ?? [];
         tag = next;
         // At most four looks a second, whatever the root's user's service answers.
         await sleep(250);

@@ -55,7 +55,13 @@ import { printable } from "../shared/text.ts";
 import type { Account, AccountLine, AccountRequest, DiffPage } from "../shared/review-account.ts";
 import type { Listed } from "../shared/listed.ts";
 import type { PlanRow } from "./envfile.ts";
-import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Repeat,
+  Table,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { writeState } from "../.harness/home.ts";
 import type { mint } from "./signin.ts";
 import type {
@@ -142,6 +148,82 @@ const checkedIssue = (value: unknown): Issue | null => {
     edited: v.edited === true,
   };
 };
+
+/** Who the root says offered this very commit of this branch, each as `<domain>/<workspace>`,
+ *  once, in order: two domains can hold the same repository, so the person can tell which
+ *  workspace a push is from without the dashboard. An offer whose names are not slugs names no
+ *  one this page can show, and is left out: never a guess. The root's word, not the signed
+ *  text's, so the page shows it as that. */
+const offeredBy = (
+  offers: unknown[],
+  push: { repo: string; branch: string; commit: string },
+): string[] => {
+  const from = new Set<string>();
+  for (const o of offers as ({ [key: string]: unknown } | null)[])
+    if (
+      o?.repo === push.repo &&
+      o.branch === push.branch &&
+      o.commit === push.commit &&
+      isSlug(o.domain) &&
+      isSlug(o.workspace)
+    )
+      from.add(`${o.domain}/${o.workspace}`);
+  return [...from].sort();
+};
+
+declare namespace offeredBy {
+  type C = "0123456789abcdef0123456789abcdef01234567";
+  type Push = { repo: "acme/web"; branch: "fix"; commit: C };
+  type O<D, W> = { domain: D; workspace: W; repo: "acme/web"; branch: "fix"; commit: C };
+  export type Cases = Table<
+    typeof offeredBy,
+    [
+      /** the offer of this commit of this branch: its domain and workspace */
+      [args: [offers: [O<"acme", "w1">], push: Push], expected: ["acme/w1"]],
+      /** two that offered the same commit (two domains of one repository): both, each once */
+      [
+        args: [offers: [O<"beta", "w2">, O<"acme", "w1">, O<"beta", "w2">], push: Push],
+        expected: ["acme/w1", "beta/w2"],
+      ],
+      /** another commit, another branch, another repository: no one (control: the first case) */
+      [
+        args: [
+          offers: [
+            {
+              domain: "acme";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: "1111111111111111111111111111111111111111";
+            },
+            { domain: "acme"; workspace: "w1"; repo: "acme/web"; branch: "main"; commit: C },
+            { domain: "acme"; workspace: "w1"; repo: "acme/api"; branch: "fix"; commit: C },
+          ],
+          push: Push,
+        ],
+        expected: [],
+      ],
+      /** names that are not slugs (markup, a new line that would start another line of the
+       *  card, a bidi override, 500 characters, none): left out, beside one that is kept;
+       *  and a record that is not one is passed over */
+      [
+        args: [
+          offers: [
+            O<"<b>acme</b>", "w1">,
+            O<"acme", "w1\nbranch: main">,
+            O<"acme", "w‮1">,
+            O<Repeat<"a", 500>, "w1">,
+            O<"acme", null>,
+            null,
+            O<"beta", "w2">,
+          ],
+          push: Push,
+        ],
+        expected: ["beta/w2"],
+      ],
+    ]
+  >;
+}
 
 // img-src data: is for the kinds' icons, which the page's own stylesheet draws as data: masks.
 // A data: image makes no request, so it carries nothing out; only desolate's own style and
@@ -259,6 +341,9 @@ export type Backend = {
   /** The same, as the root's state the host follows last listed them: what the page lists,
    *  asked of nothing (it asks every second). */
   issuesListed: () => unknown[];
+  /** Every domain's offers, as that same state last listed them (the root's word): only shown,
+   *  as who offered a waiting push's very commit (offeredBy), and read for nothing else. */
+  offersListed: () => unknown[];
   /** Create it on GitHub, as the person, with the host's own gh: returns its page. */
   publishIssue: (issue: Issue) => Promise<string>;
   /** Not now: back to a draft on the dashboard. */
@@ -1072,9 +1157,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
         reviews.delete(digest);
       }
     const out = [];
+    const offers = backend.offersListed();
     for (const waiting of listed) {
       const push = parseApproval(waiting.message);
       if (!push) continue;
+      // Who the root says offered this commit: shown on its card as that, and in no token, no
+      // signed text and no check (the approval is of the text above, whoever offered it).
+      const from = offeredBy(offers, push);
       // Past the most this page keeps an account of, a push is listed, and not asked about.
       if (!reviews.has(digestOf(waiting.message)) && reviews.size >= LISTED_MOST) {
         out.push({
@@ -1083,6 +1172,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
           branch: push.branch,
           commit: push.commit,
           onto: push.onto,
+          from,
           token: pushToken(token, waiting.message),
           review: {
             error: `over ${LISTED_MOST} pushes are waiting, more than this page asks the reviewer about at once: refuse the ones that are not yours, and this one is asked about then`,
@@ -1105,6 +1195,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
         branch: push.branch,
         commit: push.commit,
         onto: push.onto,
+        from,
         token: pushToken(token, waiting.message),
         review,
         ...("account" in review

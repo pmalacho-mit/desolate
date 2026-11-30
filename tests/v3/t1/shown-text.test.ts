@@ -89,6 +89,7 @@ type Page = {
   nameShown?: (text: string) => string;
   diffView: (text: string, tokens?: unknown[]) => Node;
   sideBySide?: (text: string, tokens?: unknown[]) => Node;
+  offered?: (card: unknown, from: unknown) => boolean;
 };
 
 /** A page's script as it runs: shown-text.js first, as each page loads it, then the page's
@@ -121,7 +122,7 @@ const page = (script: string, expose: string): Page => {
 };
 const approve = page(
   "host/approve-ui/approve.js",
-  "this.unhidden = unhidden; this.diffView = diffView;",
+  "this.unhidden = unhidden; this.diffView = diffView; this.offered = offered;",
 );
 const dashboard = page(
   "root/ui/dashboard.js",
@@ -294,6 +295,37 @@ describe("T1 text another wrote, shown as itself on every surface", () => {
     assert.equal(dashboard.nameShown!("trailing  "), "trailing⟨space⟩⟨space⟩");
     assert.equal(printableLines("a\tb\nc"), "a\tb\nc");
     assert.equal(printable("a\tb"), "a?b");
+  });
+});
+
+describe("T1 the approval page's line of who offered a push", () => {
+  // A card's line as the page has it: set as text, or the test fails (markup is refused).
+  const card = () => {
+    const line = { textContent: "", hidden: true };
+    Object.defineProperty(line, "innerHTML", {
+      set: () => assert.fail("set as markup"),
+    });
+    return { line, element: { querySelector: (s: string) => (s === ".from" ? line : null) } };
+  };
+  it("the root's word, labelled as that: one, two, three; none, or no list, is no line", () => {
+    const one = card();
+    assert.equal(approve.offered!(one, ["acme/w1"]), true);
+    assert.equal(
+      one.line.textContent,
+      "The root says this commit was offered by acme/w1. Its word, not part of what you approve.",
+    );
+    assert.equal(one.line.hidden, false);
+    assert.equal(approve.offered!(one, ["acme/w1"]), false, "the same names: no change");
+    assert.equal(approve.offered!(one, ["acme/w1", "beta/w2"]), true, "another: a change");
+    assert.match(one.line.textContent, /offered by acme\/w1 and beta\/w2\. /);
+    approve.offered!(one, ["a/x", "b/y", "c/z"]);
+    assert.match(one.line.textContent, /offered by a\/x, b\/y and c\/z\. /);
+    assert.equal(approve.offered!(one, []), true, "gone: a change");
+    assert.deepEqual([one.line.textContent, one.line.hidden], ["", true]);
+    const none = card();
+    for (const from of [undefined, null, [], "acme/w1"])
+      assert.equal(approve.offered!(none, from), false, String(from));
+    assert.deepEqual([none.line.textContent, none.line.hidden], ["", true]);
   });
 });
 
