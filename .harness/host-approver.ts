@@ -20,9 +20,3 @@ export const keyringTakes = (message: string, signature: string): boolean =>
 
 /** A file's permission bits, under the home (0o600 is 384). */
 export const modeOf = (name: string): number => fs.statSync(inHome(name)).mode & 0o777;
-
-/** A file under the home, as something before the test left it. */
-export const writeInHome = (name: string, text: string) => {
-  fs.mkdirSync(path.dirname(inHome(name)), { recursive: true });
-  fs.writeFileSync(inHome(name), text);
-};

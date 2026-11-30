@@ -7,17 +7,10 @@
 // approval is not a wall against an attacker on the host. It is what tells "a person decided
 // to push this commit" from "a script ran a command": well-meaning automation stops here.
 //
-// Two kinds, chosen once at bootstrap and recorded:
-//   terminal  (the default) a software key in ~/.desolate/approver, mode 0600. It signs
-//             after the branch name is typed on this process's controlling terminal. It
-//             does not stop a program running as you on the host, which can read the key
-//             file or fabricate a terminal: that program is outside desolate's rule.
-//   touchid   (macOS, opt-in: the setting approver.kind at the first bootstrap) the key is
-//             in the Secure Enclave and signs only with the person present. For a stricter
-//             stance than the rule above. It is a whole defence only together with a write
-//             key that is also out of reach (docs/v3/decisions.md, section 5.3), and it has
-//             never been compiled or run.
-import { spawnSync } from "node:child_process";
+// The key is a software key in ~/.desolate/approver, mode 0600. It signs after the branch
+// name is typed on this process's controlling terminal, or a click on the approval page. It
+// does not stop a program running as you on the host, which can read the key file or
+// fabricate a terminal: that program is outside desolate's rule.
 import {
   createHash,
   createPrivateKey,
@@ -29,71 +22,24 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatSigned, parseSigned } from "../shared/approval.ts";
-import { EXIT, Refusal, refuse } from "../shared/exit.ts";
+import { EXIT, Refusal } from "../shared/exit.ts";
 import { formatBytes } from "../shared/limits.ts";
-import { define, valueOf } from "../shared/settings.ts";
 import { printable } from "../shared/text.ts";
-import { paths, RELEASE_DIR } from "./paths.ts";
+import { paths } from "./paths.ts";
 import type { Expect, Given, Invoke, Throws } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { emptyHome } from "../.harness/home.ts";
-import type { keyringTakes, modeOf, writeInHome } from "../.harness/host-approver.ts";
-import type { setEnv } from "../.harness/env.ts";
+import type { keyringTakes, modeOf } from "../.harness/host-approver.ts";
 import type { collect } from "../.harness/host-stack.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
-export type Kind = "touchid" | "terminal";
 const DIR = path.join(paths.home, "approver");
 const FILES = {
-  kind: path.join(DIR, "kind"),
   pub: path.join(DIR, "approver.pub"),
   key: path.join(DIR, "key"),
-  helper: path.join(DIR, "desolate-touchid"),
 } as const;
 
-/** Which kind the first bootstrap makes. */
-export const APPROVER_KIND = define<Kind>({
-  name: "approver.kind",
-  env: "DESOLATE_APPROVER",
-  side: "host",
-  default: "terminal",
-  parse: Object.assign(
-    (text: string) =>
-      ["touchid", "terminal"].includes(text.trim()) ? (text.trim() as Kind) : null,
-    { takes: "touchid or terminal" },
-  ),
-  why: "Which key approves pushes: terminal (a software key; you type the branch) or touchid (the Secure Enclave, behind Touch ID).",
-});
-
-export const kind = (): Kind | null => {
-  try {
-    const value = fs.readFileSync(FILES.kind, "utf8").trim();
-    return value === "touchid" || value === "terminal" ? value : null;
-  } catch {
-    return null;
-  }
-};
-declare namespace kind {
-  /** the kind bootstrap wrote is the kind: the control for the two below */
-  export type Named = Given<
-    [
-      Invoke<typeof emptyHome>,
-      Invoke<typeof writeInHome, [name: "approver/kind", text: "terminal\n"]>,
-    ],
-    Expect<Invoke<typeof kind>, "=", "terminal">
-  >;
-  /** none until bootstrap makes one; a kind file that names neither kind is none */
-  export type NoneYet = Given<
-    Invoke<typeof emptyHome>,
-    [Expect<Invoke<typeof kind>, "=", null>, Expect<Invoke<typeof publicKey>, "=", null>]
-  >;
-  export type NotAKind = Given<
-    [
-      Invoke<typeof emptyHome>,
-      Invoke<typeof writeInHome, [name: "approver/kind", text: "yubikey\n"]>,
-    ],
-    Expect<Invoke<typeof kind>, "=", null>
-  >;
-}
+/** The approver's public key, or null until bootstrap made the approver. Written after the
+ *  private key, so its being here means both are. */
 export const publicKey = (): string | null => {
   try {
     return createPublicKey(fs.readFileSync(FILES.pub, "utf8"))
@@ -103,80 +49,41 @@ export const publicKey = (): string | null => {
     return null;
   }
 };
+declare namespace publicKey {
+  /** none until bootstrap makes one (the control: init's test below) */
+  export type NoneYet = Given<
+    Invoke<typeof emptyHome>,
+    Expect<Invoke<typeof publicKey>, "=", null>
+  >;
+}
 export const fingerprint = (pem: string) => createHash("sha256").update(pem).digest("hex");
 
-/** Make the approver if there is none. Returns whether it made one. Which kind: `terminal`,
- *  unless approver.kind asks for the Secure Enclave (touchid). If that was asked for and
- *  cannot be set up, this refuses: the stronger kind is never quietly swapped for the
- *  other (P6). */
+/** Make the approver if there is none. Returns whether it made one. */
 export const init = (log: (line: string) => void): boolean => {
-  if (kind() && publicKey()) return false;
-  const chosen = valueOf(APPROVER_KIND);
+  if (publicKey()) return false;
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   fs.chmodSync(DIR, 0o700);
-  if (chosen === "touchid") {
-    const weaker =
-      "or use the default approver: desolate settings set approver.kind terminal, and bootstrap again";
-    if (process.platform !== "darwin")
-      refuse("the touchid approver needs a Mac", "desolate settings set approver.kind terminal");
-    const built = spawnSync(
-      "swiftc",
-      ["-O", "-o", FILES.helper, path.join(RELEASE_DIR, "host", "approver", "touchid.swift")],
-      { encoding: "utf8" },
-    );
-    if (built.status !== 0)
-      refuse(
-        `the Touch ID approver did not compile: ${(built.stderr || String(built.error ?? "")).trim().split("\n").slice(-3).join(" | ")}`,
-        `install the Xcode command line tools (xcode-select --install) and bootstrap again; ${weaker}`,
-      );
-    const made = spawnSync(FILES.helper, ["init", FILES.key], { encoding: "utf8" });
-    if (made.status !== 0 || !made.stdout.includes("BEGIN PUBLIC KEY"))
-      refuse(`the Secure Enclave did not make a key: ${made.stderr.trim()}`, weaker);
-    fs.writeFileSync(FILES.pub, made.stdout, { mode: 0o644 });
-    log(
-      "approver: a Secure Enclave key; every push will ask for Touch ID (or your login password)",
-    );
-  } else {
-    const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-    fs.writeFileSync(FILES.key, pair.privateKey.export({ type: "pkcs8", format: "pem" }), {
-      mode: 0o600,
-    });
-    fs.writeFileSync(FILES.pub, pair.publicKey.export({ type: "spki", format: "pem" }), {
-      mode: 0o644,
-    });
-    log(`approver: a software key in ${DIR}; every push will ask on your terminal`);
-  }
-  fs.writeFileSync(FILES.kind, `${chosen}\n`, { mode: 0o644 });
+  const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  fs.writeFileSync(FILES.key, pair.privateKey.export({ type: "pkcs8", format: "pem" }), {
+    mode: 0o600,
+  });
+  fs.writeFileSync(FILES.pub, pair.publicKey.export({ type: "spki", format: "pem" }), {
+    mode: 0o644,
+  });
+  log(`approver: a software key in ${DIR}; every push will ask on your terminal`);
   return true;
 };
 
 declare namespace init {
-  /** the default: a software key, readable by this user only, made once */
-  export type TerminalKey = Given<
-    [Invoke<typeof emptyHome>, Invoke<typeof setEnv, [name: "DESOLATE_APPROVER", value: null]>],
+  /** a software key, readable by this user only, made once */
+  export type SoftwareKey = Given<
+    Invoke<typeof emptyHome>,
     [
       Expect<Invoke<typeof init, [log: typeof collect]>, "=", true>,
-      Expect<Invoke<typeof kind>, "=", "terminal">,
+      Expect<Invoke<typeof publicKey>, "startsWith", "-----BEGIN PUBLIC KEY-----">,
       Expect<Invoke<typeof modeOf, [name: "approver/key"]>, "=", 384>,
       Expect<Invoke<typeof init, [log: typeof collect]>, "=", false>,
     ]
-  >;
-  /** a kind asked for by a name it does not know is refused, never read as the default
-   *  @principle P6 */
-  export type UnknownKind = Given<
-    [
-      Invoke<typeof emptyHome>,
-      Invoke<typeof setEnv, [name: "DESOLATE_APPROVER", value: "yubikey"]>,
-    ],
-    Expect<
-      Invoke<typeof refusalOf, [run: typeof init, args: [log: typeof collect]]>,
-      "=",
-      {
-        message: "DESOLATE_APPROVER must be touchid or terminal, not 'yubikey'";
-        fix: "unset DESOLATE_APPROVER (or set it to what it takes)";
-        code: 1;
-      }
-    >
   >;
 }
 
@@ -192,14 +99,13 @@ export const sign = async (
   size?: number,
 ): Promise<string> => {
   const push = parseSigned(message);
-  const which = kind();
   if (!push)
     throw new Refusal(
       "the root sent something that is not a push approval; nothing was signed",
       "desolate doctor",
       EXIT.unconfirmed,
     );
-  if (!which)
+  if (!publicKey())
     throw new Refusal(
       "this stack has no approver, so no push can be approved",
       "desolate bootstrap",
@@ -243,27 +149,6 @@ export const sign = async (
       EXIT.unconfirmed,
     );
 
-  const touch = () => {
-    process.stderr.write(
-      shown.join("\n") +
-        "\nConfirm with Touch ID (or your login password) in the dialog macOS is showing.\n",
-    );
-    const reason = `${replaces ? "REPLACE the remote's" : "approve pushing"} ${push.branch} of ${push.repo} with ${push.commit.slice(0, 12)}${push.squashes ? " (squashed)" : ""}, from ${push.onto ? push.onto.slice(0, 12) : "nothing (a new branch)"}`;
-    const signed = spawnSync(FILES.helper, ["sign", FILES.key, reason], {
-      input: message,
-      encoding: "utf8",
-      timeout: 120_000,
-    });
-    if (signed.status !== 0 || !signed.stdout.trim())
-      throw unconfirmed(
-        `the Touch ID prompt was not confirmed${signed.stderr ? ` (${signed.stderr.trim()})` : ""}`,
-        "run the push again and confirm it",
-      );
-    return signed.stdout.trim();
-  };
-  // With Touch ID, the touch is the confirmation; a replace is typed first all the same.
-  if (which === "touchid" && !replaces) return touch();
-
   // The terminal is this process's CONTROLLING terminal, opened by name: not stdin, which
   // a caller could point anywhere.
   let tty: number;
@@ -306,7 +191,6 @@ export const sign = async (
         ? `run the push again, and type '${wanted}' when it asks`
         : "run the push again, and type the branch name when it asks",
     );
-  if (which === "touchid") return touch();
   return signWith(
     "sha256",
     Buffer.from(message),
@@ -351,29 +235,11 @@ declare namespace sign {
 }
 
 /** The approval page's signature (host/approve-web.ts): the person's click on that page, on
- *  this Mac, is the confirmation; the page is what checks it was theirs. With the Touch ID
- *  approver the Secure Enclave asks as well. */
+ *  this Mac, is the confirmation; the page is what checks it was theirs. */
 export const signClicked = (message: string): string => {
   const push = parseSigned(message);
-  const which = kind();
   if (!push) throw new Error("not a push approval; nothing was signed");
-  if (which === "touchid") {
-    const signed = spawnSync(
-      FILES.helper,
-      [
-        "sign",
-        FILES.key,
-        `approve pushing ${push.branch} of ${push.repo} to ${push.commit.slice(0, 12)}, from ${push.onto ? push.onto.slice(0, 12) : "nothing (a new branch)"}`,
-      ],
-      { input: message, encoding: "utf8", timeout: 120_000 },
-    );
-    if (signed.status !== 0 || !signed.stdout.trim())
-      throw new Error(
-        `the Touch ID prompt was not confirmed${signed.stderr ? ` (${signed.stderr.trim()})` : ""}`,
-      );
-    return signed.stdout.trim();
-  }
-  if (which !== "terminal") throw new Error("this stack has no approver");
+  if (!publicKey()) throw new Error("this stack has no approver");
   return signWith(
     "sha256",
     Buffer.from(message),
@@ -387,11 +253,7 @@ declare namespace signClicked {
   /** the approver's signature over exactly the text the page showed, and no other
    *  @principle P2 */
   export type Signs = Given<
-    [
-      Invoke<typeof emptyHome>,
-      Invoke<typeof setEnv, [name: "DESOLATE_APPROVER", value: null]>,
-      Invoke<typeof init, [log: typeof collect]>,
-    ],
+    [Invoke<typeof emptyHome>, Invoke<typeof init, [log: typeof collect]>],
     [
       Expect<
         Invoke<
@@ -453,7 +315,7 @@ export const selftest = async (out: (line: string) => void): Promise<number> => 
     verify("sha256", Buffer.from(message), createPublicKey(pem), Buffer.from(signature, "base64"));
   out(
     ok
-      ? `approver (${kind()}): the signature verifies against ${FILES.pub}`
+      ? `approver: the signature verifies against ${FILES.pub}`
       : "approver: THE SIGNATURE DID NOT VERIFY against the recorded public key",
   );
   return ok ? 0 : 1;

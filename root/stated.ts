@@ -242,7 +242,6 @@ type HostFacts = {
     backend: string;
     isolated: boolean;
     editorPort: number;
-    approver: string | null;
     rootHostname?: string;
     gitHostname?: string;
     approveHostname?: string;
