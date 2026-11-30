@@ -2027,9 +2027,9 @@ echo "=====waits"; cat /tmp/waits.lines`,
         "its card gone",
       );
       await page.reload();
-      await sleep(3000);
+      // (The host's records are drawn in one pass, its line under Pushed with any card.)
+      await page.until(`!!${pushedLine("web-held")}`, "its line under Pushed, after a reload");
       assert.equal(await page.evaluate(`!!${cardOf("web-held")}`), false);
-      assert.equal(await page.evaluate(`!!${pushedLine("web-held")}`), true);
 
       // The forge refuses it, its branch moved after the card was drawn: the card says so in
       // the pusher's words, and stays.
@@ -2038,6 +2038,12 @@ echo "=====waits"; cat /tmp/waits.lines`,
       );
       await opened(page, "web-moved");
       const moved = stack.forge("commit", "acme/widgets", "web-moved", "moved.txt", "moved").trim();
+      // The host's answer to Approve reaches the page only after the page saw the push leave
+      // the list, as a slow answer does (T2, three suites at a time, 2026-11-29): its Dismiss
+      // still comes, and takes Tab and Enter (below). (On the page before, it stayed disabled.)
+      await page.evaluate(
+        `(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); for (let i = 0; u === "/approve" && i < 200 && !/^no longer waiting/.test(${hintOf("web-moved")}); i++) await new Promise((t) => setTimeout(t, 50)); return r; }; return true; })()`,
+      );
       await armedPress(page, ".card.asked button.approve", "Approve push");
       await page.until(
         `${hintOf("web-moved")} === ${JSON.stringify(failed)}`,

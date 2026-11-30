@@ -825,7 +825,10 @@ const render = (pending, issues) => {
   for (const card of cards.values())
     if (!seen.has((card.issue || card.push).token) && !card.gone) {
       card.gone = true;
-      if (!card.done) { card.done = true; for (const arm of card.arms) arm.button.disabled = true; said(card, "no longer waiting (approved elsewhere, refused, or given up)"); }
+      // (Not Dismiss, which only its own arming makes pressable: an answer to Approve still on
+      // its way shows it next, for a push that failed. Disabled, neither Tab nor the pointer
+      // reached it.)
+      if (!card.done) { card.done = true; for (const arm of card.arms) if (arm.kind !== "dismiss") arm.button.disabled = true; said(card, "no longer waiting (approved elsewhere, refused, or given up)"); }
       // (One approved says what became of it, at full strength.)
       if (!card.approved) card.element.classList.add("gone");
       changed = true;
