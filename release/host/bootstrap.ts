@@ -9,6 +9,7 @@ import { formatBytes } from "../shared/limits.ts";
 import { waitFor } from "../shared/run.ts";
 import { printable } from "../shared/text.ts";
 import * as approver from "./approver.ts";
+import { editorPortError, ensureDaemon, stateRoom, stopForwarder, ui } from "./daemon-client.ts";
 import { because, lastFailure } from "./failures.ts";
 import { INSTANCE, paths, RELEASE_DIR, guest } from "./paths.ts";
 import {
@@ -382,12 +383,10 @@ export const bootstrap = async (
   step(await installApprover(), "root: the approver's public key and the dashboard's credential");
   // The host daemon carries the dashboard, and tells the root's state service what only
   // the host knows.
-  const { ensureDaemon } = await import("./daemon.ts");
   await ensureDaemon();
   const { reconnectRunning } = await import("./workspaces.ts");
   const reconnected = await reconnectRunning();
   if (reconnected > 0) out(`  = running workspaces: ${reconnected}, each with its proxy and link`);
-  const { ui } = await import("./daemon.ts");
   out(`  dashboard    ${(await ui()).dashboard}   (and: desolate ui)`);
   {
     // What a new workspace gets, from this Mac (shared/size.ts): said, so it is never hidden.
@@ -597,7 +596,6 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
   // The editors' and dashboard's port is the daemon's, not another program's (another stack's
   // daemon, say): if it is not, every address printed opens someone else's server.
   {
-    const { editorPortError } = await import("./daemon.ts");
     const { editorHostPort } = await import("../shared/names.ts");
     const port = editorHostPort();
     const error = await editorPortError().catch(() => null);
@@ -668,7 +666,7 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
   const last = lastFailure();
   // Nor this: how near the root's state is to what this host reads of it (daemon.ts), said
   // when past half of it.
-  const room = await (await import("./daemon.ts")).stateRoom();
+  const room = await stateRoom();
   if (json)
     out(
       JSON.stringify(
@@ -715,7 +713,6 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
  *  way back is `desolate bootstrap`, then `desolate start` for each workspace wanted. */
 export const down = async (out: Out) => {
   const b = backend();
-  const { stopForwarder } = await import("./daemon.ts");
   const vms = await b.list();
   for (const vm of vms.filter((v) => v.name !== ROOT_VM && v.status === "running")) {
     out(`  - stopping ${vm.labels.title ?? vm.name}`);
@@ -754,7 +751,6 @@ export const destroy = async (options: { all: boolean }, out: Out): Promise<stri
       );
     }
   }
-  const { stopForwarder } = await import("./daemon.ts");
   await stopForwarder();
   for (const vm of await b.list()) {
     out(`  - VM ${vm.name}${vm.labels.title ? ` (${vm.labels.title})` : ""}`);

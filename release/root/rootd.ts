@@ -33,12 +33,13 @@ import { printable } from "../shared/text.ts";
 import { domain as domainOf, domains, workspaces } from "./domains.ts";
 import { HOST_QUEUE } from "./layout.ts";
 import { fetchDomain, take } from "./offers.ts";
-import { drain, inbox, outbox, REQUEST_NAMES_READ } from "./outbox.ts";
+import { drain, inbox, outbox, refusalsOf, REQUEST_NAMES_READ } from "./outbox.ts";
 import { waiting } from "./pushed.ts";
 import * as issues from "./issues.ts";
 import * as repos from "./repos.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Given, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { importsFor, nextTryAfterTheList } from "../.harness/root-imports.ts";
 import type {
   aDomain,
   aWorkspace,
@@ -928,28 +929,95 @@ const log = (line: string) => process.stderr.write(`${new Date().toISOString()} 
  *  beside each bundle changes), not only when one is reviewed or offered: so `git fetch
  *  root` in the git VM, and the dashboard's review, have every branch. The import is the
  *  one a review does (offers.ts fetchDomain: git-remote-desolate, every object checked). At
- *  most one every few seconds per repository, whatever the domain writes. */
+ *  most one every few seconds per repository, whatever the domain writes. An import counts
+ *  as done once it has ended well, or the helper has said why not (a refusal: its fix
+ *  writes the list again); and while a bundle still waits beside the list (one written as
+ *  the import ran, or one the share showed later than the list), it is not done. Until
+ *  2026-11-29 an import that failed was not tried again until the domain's branches moved,
+ *  and the dashboard's count of them stayed "not reached the root yet" (stated.ts). */
 const IMPORT_GAP_MS = 3000;
-const imported = new Map<string, { mtime: number; at: number }>();
-const importChanged = async (slug: string, repoList: string[]) => {
+/** The longest gap between tries of an import that fails the same way while nothing about
+ *  its repository changes (the gap doubles from IMPORT_GAP_MS at each try): two minutes,
+ *  what the state service's recount gave before 2026-11-29, and a broken clone is nothing
+ *  that waiting two minutes makes worse; a change in the list or its folder tries at once. */
+const IMPORT_RETRY_MOST_MS = 120_000;
+type Import = { mtime: number; folder: number; at: number; wait: number; done: boolean };
+const imported = new Map<string, Import>();
+const importChanged = async (slug: string, repoList: string[], fetch = fetchDomain) => {
   for (const id of repoList) {
     const repo = parseRepo(id);
     if (!repo) continue;
+    const folder = path.join(outbox(slug), "sync", id);
     let mtime = 0;
+    let folderAt = 0;
     try {
-      // (A stat of the domain's file, read for its time only: what it says is not used.)
-      mtime = fs.lstatSync(path.join(outbox(slug), "sync", id, "refs.json")).mtimeMs;
+      // (A stat of the domain's file and its folder, read for their times only: what they
+      // say is not used.)
+      mtime = fs.lstatSync(path.join(folder, "refs.json")).mtimeMs;
+      folderAt = fs.lstatSync(folder).mtimeMs;
     } catch {
       continue;
     }
     const key = `${slug}\0${id}`;
     const last = imported.get(key);
-    if (last && (last.mtime === mtime || Date.now() - last.at < IMPORT_GAP_MS)) continue;
-    imported.set(key, { mtime, at: Date.now() });
+    const moved = !last || last.mtime !== mtime || last.folder !== folderAt;
+    if (last && Date.now() - last.at < (moved ? IMPORT_GAP_MS : last.wait)) continue;
+    // The folder's names are read only when it has changed since an import began: a bundle
+    // the import took is one gone from it. (Names only: the helper opens it, checked.)
+    if (last?.done && last.mtime === mtime && (last.folder === folderAt || !bundleWaits(folder))) {
+      last.folder = folderAt;
+      continue;
+    }
+    const at = Date.now();
     // (Why it was not, fetchDomain says in this log.)
-    await fetchDomain(slug, repo).catch(() => {});
+    const done = await fetch(slug, repo).then(
+      () => true,
+      () => refusalsOf(slug).some((r) => r.repo === id && Date.parse(r.at) >= at),
+    );
+    const wait = done || moved ? IMPORT_GAP_MS : Math.min(last.wait * 2, IMPORT_RETRY_MOST_MS);
+    imported.set(key, { mtime, folder: folderAt, at, wait, done });
   }
 };
+const bundleWaits = (folder: string) => {
+  try {
+    return fs.readdirSync(folder).some((name) => /^[0-9a-z-]{1,60}\.bundle$/.test(name));
+  } catch {
+    return false;
+  }
+};
+
+declare namespace importChanged {
+  /** an import that failed is tried again, the gap doubling while it fails the same way
+   *  (3, 6, 12 s ... up to two minutes: 3 tries in 10 s, 15 in 20 minutes, where a try every
+   *  3 s was 400); a bundle written after the list it is beside is imported once it is
+   *  there; one that ended well is not repeated, nor one the helper refused, until the
+   *  domain writes its list again
+   *  @control "succeeds" and "refused" import once */
+  export type TriedAgain = Table<
+    typeof importsFor,
+    [
+      [args: [run: typeof importChanged, story: "succeeds", seconds: 10], expected: 1],
+      [args: [run: typeof importChanged, story: "fails once", seconds: 10], expected: 2],
+      [args: [run: typeof importChanged, story: "fails always", seconds: 10], expected: 3],
+      [args: [run: typeof importChanged, story: "fails always", seconds: 1200], expected: 15],
+      [args: [run: typeof importChanged, story: "bundle after the list", seconds: 10], expected: 2],
+      [args: [run: typeof importChanged, story: "refused", seconds: 10], expected: 1],
+      [
+        args: [run: typeof importChanged, story: "refused, then written again", seconds: 10],
+        expected: 2,
+      ],
+    ]
+  >;
+  /** after six failures, a 189 s run of them, the list written again a second after the
+   *  last is tried again 2 s later, the gap's 3 s after that try, not the two minutes the
+   *  failures had come to
+   *  @control "fails always" over 1200 s: two minutes between tries by then */
+  export type ChangeTriesSoon = Expect<
+    Invoke<typeof nextTryAfterTheList, [run: typeof importChanged]>,
+    "=",
+    2000
+  >;
+}
 
 /** One run of `work` for a key at a time; and every call made while one runs is answered by
  *  the one run that begins after it, together. So ten fetches of a repository asked during a

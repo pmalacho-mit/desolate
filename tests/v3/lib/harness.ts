@@ -6,6 +6,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { after, afterEach, beforeEach } from "node:test";
+import type { TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -14,6 +16,77 @@ const CLI = path.join(REPO_ROOT, "release", "cli.sh");
 const FAKE_BACKEND = path.join(HERE, "fake-backend.ts");
 const FORGE_SRC = path.join(REPO_ROOT, "tests", "v3", "forge");
 const TRANSCRIPTS = path.join(REPO_ROOT, "tests", "v3", "transcripts");
+/** Where a failed stack's logs outlive it, each file its last KEPT_BYTES: the newest KEPT_STACKS,
+ *  more than a tier has suites, so a run in which every suite failed keeps them all. */
+export const KEPT_LOGS = path.join(os.tmpdir(), "desolate-kept-logs");
+export const [KEPT_STACKS, KEPT_BYTES] = [30, 1 << 20];
+/** Those of `kept` to remove: all but the newest KEPT_STACKS (their names begin with the time). */
+export const olderKept = (kept: string[]) => kept.sort().slice(0, -KEPT_STACKS);
+
+// What this file's tests have done (a suite is a file, in a process of its own). Node 22.23
+// tells an afterEach whether its test passed; a skipped test runs none. `moved`: a failed
+// stack's paths and where teardown keeps them, so that an error naming one names the copy.
+const failed: string[] = [];
+export const moved = new Map<string, string>();
+const toSay: string[] = [];
+let [running, started] = [undefined as TestContext | undefined, 0];
+beforeEach((t) => void ((running = t as TestContext), started++));
+/** Whether a stack made now keeps its logs at teardown: a test of this file failed, or none
+ *  started while it lived (its suite's `before` threw: its tests are cancelled, which runs no
+ *  afterEach, and its `after` still runs). A suite all of whose tests are skipped would keep
+ *  them too; none is written so. (The transcript's rule is `failed` alone.) */
+export const keepsLogs =
+  (at = started) =>
+  () =>
+    failed.length > 0 || started === at;
+afterEach((context) => {
+  const t = context as TestContext;
+  if (t.passed) return;
+  failed.push(t.name);
+  const error = (t.error?.cause ?? t.error) as Error | null;
+  for (const [from, to] of error ? moved : []) {
+    error!.message = error!.message.replaceAll(from, to);
+    error!.stack = error!.stack?.replaceAll(from, to);
+  }
+});
+// (After the file's last test, where it is read: a line written at teardown comes first.)
+after((t) => toSay.forEach((line) => t.diagnostic(line)));
+
+/** What a failed stack's teardown keeps of its logs: each one's last KEPT_BYTES, read on the
+ *  Mac (`macLogs`, under its home: the daemon's, and what refusals kept) or as root in one of
+ *  the stack's VMs, and where in the kept folder (`as`). In a VM, named logs only:
+ *  beside them are the keyring's keys and the proxies' CA. (A VM without one of them, as a
+ *  workspace has no rootd.log and the git VM writes none, gives nothing for it.) */
+export const logsToKeep = (home: string, instance: string, macLogs: string[], vms: string[]) =>
+  [
+    ...macLogs.map((as) => ({ vm: "", file: path.join(home, as), as })),
+    ...vms
+      .filter((vm) => vm.startsWith(`dsl-${instance}-`))
+      .flatMap((vm) => VM_LOGS.map((file) => ({ vm, file, as: path.join(vm, file) }))),
+  ].map((log) => ({ ...log, argv: ["tail", "-c", `${KEPT_BYTES}`, log.file] }));
+const VM_LOGS = ["rootd", "stated", "rootctl", "proxy/proxy", "wsd", "dockerd"]
+  .map((name) => `/var/lib/desolate/${name}.log`)
+  .concat(["keyring", "pusher", "reviewer"].map((name) => `/var/lib/desolate-root/${name}.log`));
+
+// What a command typed by hand needs to reach a kept stack: its DESOLATE_* variables; on T2
+// NODE_OPTIONS, which loads the fake backend (a fake stack refuses a CLI without it,
+// host/stack.ts), and in a workspace DOCKER_HOST (run.sh's, where the fake VMs are);
+// GIT_CONFIG_GLOBAL, the identity its commits were made as; LIMA_HOME, for limactl.
+const KEPT_VARIABLES = /^(DESOLATE_\w+|NODE_OPTIONS|DOCKER_HOST|GIT_CONFIG_GLOBAL|LIMA_HOME)$/;
+/** Compare `text` with the reviewed transcript `file` (UPDATE_TRANSCRIPTS=1 rewrites it). Not
+ *  after a failed test of this file: its steps stopped short, and the difference would be a
+ *  second failure naming the first. The file is red either way. */
+export const compareTranscript = (file: string, text: string) => {
+  if (failed.length > 0) return running!.skip("not compared: a test above failed");
+  if (process.env.UPDATE_TRANSCRIPTS === "1" || !fs.existsSync(file))
+    return fs.writeFileSync(file, text);
+  if (fs.readFileSync(file, "utf8") !== text) {
+    fs.writeFileSync(`${file}.actual`, text);
+    throw new Error(
+      `the transcript of '${path.basename(file, ".txt")}' changed. A changed message is a reviewed change: diff ${file} ${file}.actual, and if it is right, run with UPDATE_TRANSCRIPTS=1.`,
+    );
+  }
+};
 
 export type Result = { code: number; stdout: string; stderr: string; ms: number };
 export type Stack = {
@@ -135,6 +208,11 @@ export const newStack = (label: string): Stack => {
   const seeds = path.join(work, "seeds");
   for (const dir of [forgeState, seeds]) fs.mkdirSync(dir, { recursive: true });
   const forgeName = `dsl-forge-${instance}`;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const kept = path.join(KEPT_LOGS, `${stamp}-${label}-${instance}`);
+  const keeping = keepsLogs();
+  if (process.env.DESOLATE_KEEP !== "1")
+    moved.set(path.join(home, "logs"), path.join(kept, "logs"));
 
   // The forge: a container of the base image, on the default bridge, where the root reaches it.
   // On a Mac (T4) the container's bridge is inside Docker's own VM, which a vz VM cannot
@@ -433,34 +511,41 @@ export const newStack = (label: string): Stack => {
       stepStarted = Date.now();
       transcript.push(`## ${name}`, "");
     },
-    checkTranscript: (name) => {
-      const file = path.join(TRANSCRIPTS, `${name}.txt`);
-      const text = transcript.join("\n").trimEnd() + "\n";
-      if (process.env.UPDATE_TRANSCRIPTS === "1" || !fs.existsSync(file)) {
-        fs.mkdirSync(TRANSCRIPTS, { recursive: true });
-        fs.writeFileSync(file, text);
-        return;
-      }
-      const want = fs.readFileSync(file, "utf8");
-      if (want !== text) {
-        fs.writeFileSync(`${file}.actual`, text);
-        throw new Error(
-          `the transcript of '${name}' changed. A changed message is a reviewed change: diff ${file} ${file}.actual, and if it is right, run with UPDATE_TRANSCRIPTS=1.`,
-        );
-      }
-    },
+    checkTranscript: (name) =>
+      compareTranscript(
+        path.join(TRANSCRIPTS, `${name}.txt`),
+        `${transcript.join("\n").trimEnd()}\n`,
+      ),
     destroy: () => {
       if (stepName) timings.push({ step: stepName, ms: Date.now() - stepStarted });
       if (process.env.DESOLATE_KEEP === "1") {
         // For debugging a failure by hand: leave the stack up and say how to reach it.
-        fs.writeFileSync(
-          "/tmp/desolate-kept.env",
-          Object.entries(env)
-            .filter(([key]) => key.startsWith("DESOLATE_"))
-            .map(([key, value]) => `export ${key}='${value}'`)
-            .join("\n") + "\n",
+        const vars = Object.entries(env).filter(([key]) => KEPT_VARIABLES.test(key));
+        const end = `# afterwards: release/cli.sh destroy --all; docker rm -f -v ${forgeName}\n`;
+        const lines = vars.map(([key, value]) => `export ${key}=${quote(value ?? "")}\n`);
+        return fs.writeFileSync("/tmp/desolate-kept.env", lines.join("") + end);
+      }
+      if (keeping()) {
+        const vms =
+          backend === "fake"
+            ? sh("docker", ["ps", "--format", "{{.Names}}"])
+            : sh(process.env.DESOLATE_LIMACTL ?? "limactl", ["list", "-q"], { env });
+        const logs = path.join(home, "logs");
+        const mac = (fs.existsSync(logs) ? fs.readdirSync(logs, { recursive: true }) : []).map(
+          (name) => path.join("logs", `${name}`),
         );
-        return;
+        fs.mkdirSync(kept, { recursive: true });
+        for (const { vm, argv, as } of logsToKeep(home, instance, mac, vms.stdout.split("\n"))) {
+          const read = vm ? vmExec(vm, argv, { root: true }) : sh(argv[0]!, argv.slice(1));
+          if (read.code !== 0) continue;
+          fs.mkdirSync(path.dirname(path.join(kept, as)), { recursive: true });
+          fs.writeFileSync(path.join(kept, as), read.stdout);
+        }
+        for (const old of olderKept(fs.readdirSync(KEPT_LOGS)))
+          fs.rmSync(path.join(KEPT_LOGS, old), { recursive: true, force: true });
+        toSay.push(
+          `logs of the failed stack: ${kept} (each log's last ${KEPT_BYTES >> 20} MiB; the newest ${KEPT_STACKS} stacks' are kept in ${KEPT_LOGS})`,
+        );
       }
       sh(CLI, ["destroy", "--all"], { env });
       spawnSync("docker", ["rm", "-f", "-v", forgeName], { stdio: "ignore" });
