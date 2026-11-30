@@ -1,10 +1,12 @@
 # desolate v3: tests
 
 ```bash
-tests/v3/run.sh t1     # static and unit: seconds, anywhere                    (make test)
+tests/v3/run.sh t1     # static and unit: about 2 minutes, anywhere           (make test)
 tests/v3/run.sh t2     # end to end on the fake backend: minutes; needs Docker (make e2e-fast)
 tests/v3/run.sh affected   # T1, then the T2 suites a change since origin/main touches
 tests/v3/run.sh t4     # t3/'s tests on a Mac's own VMs (vz): about 5 minutes on an M1 (make e2e-slow)
+tests/v3/run.sh t1 tests/v3/t1/names.test.ts release/shared/names.ts   # only these (t2, t4: suites)
+node --test --watch tests/v3/t1/names.test.ts      # again on each save (not vitest watch: stale)
 ```
 
 A tier whose needs are not met fails and says what to install. It never skips.
