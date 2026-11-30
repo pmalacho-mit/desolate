@@ -114,7 +114,7 @@ describe("T1 settings: where a value comes from", () => {
   });
 });
 
-describe("T1 settings: the four that were variables only", () => {
+describe("T1 settings: the three that were variables only", () => {
   it("each takes what its variable took, and refuses a typo (the control: what it takes)", () => {
     const at = (rows: ReturnType<typeof listed>, name: string) => {
       const row = rows.find((r) => r.name === name)!;
@@ -122,27 +122,19 @@ describe("T1 settings: the four that were variables only", () => {
     };
     const taken = listed({
       DESOLATE_EDITOR_PORT: "41581",
-      DESOLATE_APPROVER: "touchid",
       DESOLATE_TEMPLATES: "0",
       DESOLATE_BROWSER: "Firefox Developer Edition",
     });
     assert.deepEqual(
-      ["editor.port", "approver.kind", "workspace.templates", "browser.app"].map((n) =>
-        at(taken, n),
-      ),
-      [41581, "touchid", "off", "Firefox Developer Edition"],
+      ["editor.port", "workspace.templates", "browser.app"].map((n) => at(taken, n)),
+      [41581, "off", "Firefox Developer Edition"],
     );
     const refused = listed({
       DESOLATE_EDITOR_PORT: "80",
-      DESOLATE_APPROVER: "yubikey",
       DESOLATE_TEMPLATES: "toString",
       DESOLATE_BROWSER: "-a",
     });
     assert.match(String(at(refused, "editor.port")), /must be a whole number from 1024 to 65535/);
-    assert.match(
-      String(at(refused, "approver.kind")),
-      /must be touchid or terminal, not 'yubikey'/,
-    );
     assert.match(String(at(refused, "workspace.templates")), /must be on or off \(or 1 or 0\)/);
     assert.match(String(at(refused, "browser.app")), /must be an application's name/);
   });

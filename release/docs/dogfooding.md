@@ -101,7 +101,6 @@ workspace, the network rules, upgrading with `git pull` and `desolate bootstrap`
   only), and any agent other than Claude;
 - `recipes/issues.sh` and `recipes/suede.sh` on real work (each has run once, with the
   stand-in agent);
-- the Touch ID approver (`DESOLATE_APPROVER=touchid`): leave it alone for now;
 - more than a handful of workspaces on one Mac, and weeks of uptime.
 
 ## When something goes wrong

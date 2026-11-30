@@ -5,7 +5,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
   = base image
   + config: backend fake, forge stand-in (<forge>:22)
     approver: a software key in <home>/approver; every push will ask on your terminal
-  + approver (terminal): the key that approves pushes, held on this host
+  + approver: the key that approves pushes, held on this host
   + root VM dsl-<instance>-root created
   + root VM running
   + root services: keyring
@@ -20,7 +20,7 @@ desolate <id> (<time>)<changes> from <release>
   ok   docker daemon: docker <version>
   ok   base image: desolate/base:latest <id>
   ok   root VM running: dsl-<instance>-root
-  ok   approver: terminal; pushes are approved on this host
+  ok   approver: pushes are approved on this host
   ok   root: keyring answers: 0 key(s) held
   ok   root: the write agent's askpass socket is closed to the root's own user: only the keyring's user can answer for a signature
   ok   root: private keys are unreadable to the root's own user: /var/lib/desolate-root/keyring is the keyring user's alone
@@ -84,7 +84,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
     base image desolate/base:latest present (<id>)
   = base image
   = config: backend fake, forge stand-in (<forge>:22)
-  = approver (terminal): the key that approves pushes, held on this host
+  = approver: the key that approves pushes, held on this host
   = root VM dsl-<instance>-root created
   = root VM running
   = root services: keyring
@@ -101,7 +101,7 @@ desolate <id> (<time>)<changes> from <release>
   ok   docker daemon: docker <version>
   ok   base image: desolate/base:latest <id>
   ok   root VM running: dsl-<instance>-root
-  ok   approver: terminal; pushes are approved on this host
+  ok   approver: pushes are approved on this host
   ok   root: keyring answers: 2 key(s) held
   ok   root: the write agent's askpass socket is closed to the root's own user: only the keyring's user can answer for a signature
   ok   root: private keys are unreadable to the root's own user: /var/lib/desolate-root/keyring is the keyring user's alone

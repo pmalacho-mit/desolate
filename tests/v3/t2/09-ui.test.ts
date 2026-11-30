@@ -272,7 +272,6 @@ describe("T2 section 4.8: the root UI", () => {
       backend: "fake",
       isolated: false,
       editorPort: port,
-      approver: "terminal",
       rootHostname: "desolate.localhost",
       gitHostname: "desolate-git.localhost",
       approveHostname: "desolate-approve.localhost",
