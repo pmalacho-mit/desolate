@@ -72,6 +72,11 @@ export const openBrowser = async (
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
+      // Its shared memory in the temporary folder, not /dev/shm: in the test workspace that
+      // is docker's 64 MiB, shared by every Chrome the T2 lanes run at once. With 1 MiB of
+      // it left, a page's request failed after the server had answered it ("Failed to
+      // fetch", ERR_INSUFFICIENT_RESOURCES); with none, the browser stopped answering DevTools.
+      "--disable-dev-shm-usage",
       `--user-data-dir=${profile}`,
       "--host-resolver-rules=MAP *.localhost 127.0.0.1",
       "--remote-debugging-port=0",

@@ -847,17 +847,14 @@ setTimeout(() => {
       "the tab reads it again: no shell of its was left behind for another",
     );
     // CONTROL: another tab, which has no shell of its own: offered the one left, by a number
-    // and what it shows last (its prompt: where it is now).
+    // and what it shows last (its prompt: where it is now). Both are waited for: the button is
+    // in the page at once, but xterm.js draws the line on a later frame, and a look between
+    // the two read no line.
     await tab.close();
     const other = await browser.tab(address.replace(/tkn=[0-9a-f]+&/, ""));
-    const offered = await other.until<string>(
-      `/Back to shell \\d+ \\(left just now\\)/.test(document.body.innerText) && document.body.innerText`,
-      "the shell left, offered back",
-    );
-    assert.match(
-      offered,
-      /\d+\. opened in \/git\/acme\/widgets, left just now; it shows: \S*\/git\/acme\/widgets\$/,
-      offered,
+    await other.until(
+      `/Back to shell \\d+ \\(left just now\\)/.test(document.body.innerText) && /\\d+\\. opened in \\/git\\/acme\\/widgets, left just now; it shows: \\S*\\/git\\/acme\\/widgets\\$/.test(document.body.innerText)`,
+      "the shell left, offered back: its button, and its line in the terminal",
     );
     const ours = (await other.evaluate<{ id: string; last: string }[]>(left)).find(
       (s) => s.id === mine,
