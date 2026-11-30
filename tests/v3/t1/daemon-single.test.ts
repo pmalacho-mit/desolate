@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 
 const DAEMON = path.resolve(import.meta.dirname, "../../../release/host/daemon.ts");
+const CLIENT = path.resolve(import.meta.dirname, "../../../release/host/daemon-client.ts");
 const homes: string[] = [];
 const started: ChildProcess[] = [];
 
@@ -121,7 +122,7 @@ const ensure = (at: string, port: number) =>
         "--disable-warning=ExperimentalWarning",
         "--input-type=module",
         "-e",
-        `const { ensureDaemon } = await import(${JSON.stringify(DAEMON)}); await ensureDaemon(); console.log("ensured");`,
+        `const { ensureDaemon } = await import(${JSON.stringify(CLIENT)}); await ensureDaemon(); console.log("ensured");`,
       ],
       {
         env: { ...process.env, DESOLATE_HOME: at, DESOLATE_EDITOR_PORT: String(port) },

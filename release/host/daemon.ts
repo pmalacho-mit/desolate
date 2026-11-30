@@ -15,24 +15,25 @@
 // nowhere else: which link a connection arrived on is what attributes it.
 import { formatBytes } from "../shared/limits.ts";
 import { define, valueOf, whole } from "../shared/settings.ts";
-import { CUT, failure, printable } from "../shared/text.ts";
-import { execFile, spawn } from "node:child_process";
+import { printable } from "../shared/text.ts";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as os from "node:os";
+import { merge } from "../shared/size.ts";
 import type { Size } from "../shared/size.ts";
 import * as fs from "node:fs";
-import { connect, createServer } from "node:net";
+import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { refuse } from "../shared/exit.ts";
 import { accept as acceptLink } from "../shared/link.ts";
 import { hostArgv, SIGNED_KINDS, signedOf } from "../shared/actions.ts";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseApproval, parseSigned } from "../shared/approval.ts";
+import type { PushApproval } from "../shared/approval.ts";
 import {
   APPROVE_HOSTNAME,
   GIT_HOSTNAME,
@@ -44,25 +45,27 @@ import {
   ROOT_UI,
 } from "../shared/names.ts";
 import { handler as approvePage } from "./approve-web.ts";
+import { kind, signClicked } from "./approver.ts";
+import { codeOf, DAEMON_LOCK, LOG, SOCKET } from "./daemon-client.ts";
 import { secretOps } from "./domains.ts";
+import { decide, importEnv } from "./env-import.ts";
 import { handler as gitPage } from "./git-web.ts";
 import { mint } from "./signin.ts";
 import { hub, pusherEvent, stateEvents } from "./events.ts";
 import { checkoutOffered, ensureGitClone, ensureGitVm, GIT_VM, watchGitOut } from "./git-vm.ts";
 import type { Backend as ApprovalBackend, PusherSaid } from "./approve-web.ts";
-import { accountLines } from "../shared/review-account.ts";
-import type { AccountLine, AccountRequest } from "../shared/review-account.ts";
 import { statusDir } from "../shared/status.ts";
-import type { WorkspacePlan } from "../shared/plan.ts";
-import { sleep, waitFor } from "../shared/run.ts";
+import { lostIn } from "../shared/plan.ts";
+import { sleep } from "../shared/run.ts";
 import { sniffSocket } from "../shared/sniff.ts";
-import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
+import { INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { portHolder } from "./held-ports.ts";
-import { retire, retiredAt } from "./retired.ts";
+import { retire } from "./retired.ts";
+import { reviewerSummary } from "./reviewer.ts";
 import { opened as statedReply } from "./replies.ts";
 import type { Answer, Stated } from "./replies.ts";
 import { backend, config, ROOT_VM, rootctl, rootctlBrief } from "./stack.ts";
-import { machineHolder, withLock } from "../shared/lock.ts";
+import { withLock } from "../shared/lock.ts";
 import {
   editorAddress,
   editorTokenOf,
@@ -87,22 +90,13 @@ import type { Listed } from "../shared/listed.ts";
 import type { Row } from "./agent.ts";
 import type { Looked } from "./workspaces.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type {
-  Call,
-  Expect,
-  Given,
-  Invoke,
-  Mock,
-  Mocked,
-  Table,
-  Throws,
-} from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type {
   answerOf,
   answers,
   askedOver,
-  daemonAnswering,
   failsAtOnce,
+  failsOnBoom,
   failsHalfway,
   heldWatch,
   keepLog,
@@ -112,23 +106,14 @@ import type {
   opened,
   pipeEnds,
   refusedAs,
+  servedInTurn,
   setOf,
-  shown,
   silentClients,
   sixGiB,
 } from "../.harness/host-daemon.ts";
-import type { emptyHome, writeState } from "../.harness/home.ts";
-import type { firstOf, spawnedAs, stillRunning, vmRunning } from "../.harness/host-web.ts";
-import type { all } from "../.harness/shared-review-account.ts";
-import type { abortedIn } from "../.harness/shared-run.ts";
 import type { repeated } from "../.harness/shared-bytes.ts";
-import type { refusalOf } from "../.harness/refusal.ts";
 
-const SOCKET = path.join(paths.state, "daemon.sock");
 const PIDFILE = path.join(paths.state, "daemon.pid");
-const DAEMON_LOCK = path.join(paths.state, "daemon.lock");
-const LOG = path.join(paths.logs, "daemon.log");
-const NODE = ["node", "--disable-warning=ExperimentalWarning"];
 
 /** The workspace daemon's socket in its VM (workspace/wsd.ts). wsd runs as the VM's login
  *  user (workspace/start.sh: runuser with the Mac user's uid, which is the login user's, as
@@ -438,21 +423,28 @@ declare namespace guarded {
     "=",
     { status: 200; heads: 1; body: "ok"; ended: true; logged: [] }
   >;
+  /** on a real server, the request after one that failed is answered: a bug in one page does
+   *  not take the daemon down */
+  export type GoesOn = Expect<
+    Invoke<
+      typeof servedInTurn,
+      [
+        handler: Invoke<typeof guarded, [log: typeof keepLog, page: typeof failsOnBoom]>,
+        paths: ["/boom", "/"],
+      ]
+    >,
+    "=",
+    {
+      answers: [
+        { status: 500; body: "desolate: that request failed; the daemon's log says why\n" },
+        { status: 200; body: "fine" },
+      ];
+      logged: ["a page's request failed: same is not defined"];
+    }
+  >;
 }
 
 // ------------------------------------------------------------------ the daemon itself
-/** What code this daemon runs: the host's and the shared files. An updated desolate means
- *  nothing to a daemon still running the old (a fix to the link's handshake, say). */
-const codeOf = () => {
-  const hash = createHash("sha256");
-  for (const dir of ["host", "host/vm", "shared"])
-    for (const name of fs
-      .readdirSync(path.join(RELEASE_DIR, dir))
-      .filter((n) => n.endsWith(".ts"))
-      .sort())
-      hash.update(name).update(fs.readFileSync(path.join(RELEASE_DIR, dir, name)));
-  return hash.digest("hex").slice(0, 16);
-};
 const CODE = codeOf();
 
 /** How long a client that has said nothing yet is held, on a forwarded port or the pages',
@@ -797,332 +789,13 @@ declare namespace carrying {
 
 /** `desolate events` (events.ts): every event the daemon learns of, for whoever listens. */
 const events = hub();
+/** A push approved, on the approval page or (`more.via`) at a terminal. */
+const approved = ({ repo, branch, commit, onto }: PushApproval, more: Record<string, unknown>) =>
+  events.publish(events.host("approved", { repo, branch, commit, onto, ...more }));
 
 /** What the approval page needs of the stack. The list of waiting pushes is the root's
  *  user's (only each one's message is used, parsed on the host); what a push would send is
  *  the reviewer's, asked as root; the signature is this host's. */
-/** The reviewer's answer to one request, as bytes: what root/review-ask.ts writes, asked as
- *  root in the root VM through the host's own way in. `ended`, once the bytes have run out:
- *  how its process ended and what it said of itself (stderr); null while it still runs. */
-const reviewerAsked = (request: AccountRequest, signal?: AbortSignal) => {
-  const argv = [...NODE, `${guest.release}/root/review-ask.ts`];
-  // One line, and then the host's side of the input ends: what holds the reviewer to its
-  // work is the answer's stream, which the host reads until it has the answer or goes away.
-  const input = `${JSON.stringify(request)}\n`;
-  let ended: Promise<{ code: number; stderr: string }> | null = null;
-  let ranOut = false;
-  async function* bytes(): AsyncGenerator<Uint8Array | string, void, void> {
-    if (signal?.aborted) return;
-    const child = backend().spawn(ROOT_VM, argv, { root: true });
-    let stderr = "";
-    ended = new Promise((resolve) => {
-      child.once("error", (error) => resolve({ code: 127, stderr: stderr + error.message }));
-      child.once("close", (code) => resolve({ code: code ?? 128, stderr }));
-    });
-    child.stderr?.on("data", (chunk) => {
-      // The end of it is where a program says why it stopped; a reviewer that logs for an
-      // hour is not held whole. What was dropped is marked (R1).
-      stderr += chunk;
-      if (stderr.length > 2 * REVIEWER_WORDS) stderr = `${CUT}\n${stderr.slice(-REVIEWER_WORDS)}`;
-    });
-    // Whoever asked went away: the connection is dropped, and the reviewer's end of it
-    // closing is what stops the work there.
-    const drop = () => child.kill();
-    signal?.addEventListener("abort", drop, { once: true });
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(input);
-    try {
-      for await (const chunk of child.stdout!) yield chunk as Buffer;
-      ranOut = true;
-    } catch {
-      ranOut = true;
-    } finally {
-      signal?.removeEventListener("abort", drop);
-      // Left before the stream ran out (it gave its answer; the reader went away): dropped.
-      if (!ranOut) child.kill();
-    }
-  }
-  return { bytes: bytes(), ended: () => (ranOut ? ended : null) };
-};
-/** What is kept of the reviewer's own words (its stderr) for an error, in characters: 64
- *  KiB of text is a long stack trace many times over. It is the host's memory this bounds,
- *  against a program in a VM. */
-const REVIEWER_WORDS = 64 * 1024;
-/** Where the whole of the last such error is kept (shared/text.ts, failure). */
-const REVIEWER_FAILURE = path.join(paths.logs, "reviewer-failure.txt");
-const keepFailure = (whole: string): string | null => {
-  fs.mkdirSync(paths.logs, { recursive: true });
-  fs.writeFileSync(REVIEWER_FAILURE, whole, { mode: 0o600 });
-  return REVIEWER_FAILURE;
-};
-
-/** What desolate's reviewer in the root (root/reviewer.ts) says of a push, as it says it: the
- *  lines of its answer (shared/review-account.ts), progress while it works and then the one
- *  answer, which is the last thing given. The approval page shows them, and so do the
- *  terminal's prompts.
- *
- *  There is no deadline here (R4): the reviewer works for as long as whoever asked reads
- *  this. When `signal` fires (the push left the list, the person went away) the connection
- *  is dropped, and nothing more is given: no answer, and no error either.
- *
- *  An error is the reviewer's own, or says how its answer failed to arrive. Then its
- *  process's own words (stderr) are added, never what it was printing where the answer
- *  goes: that may be the push's content, the domain's. */
-export async function* reviewerSummary(
-  request: AccountRequest,
-  signal?: AbortSignal,
-): AsyncGenerator<AccountLine, void, void> {
-  const asked = reviewerAsked(request, signal);
-  for await (const line of accountLines(asked.bytes)) {
-    if (signal?.aborted) return;
-    if (!("error" in line)) {
-      yield line;
-      continue;
-    }
-    const end = await asked.ended();
-    if (signal?.aborted) return;
-    const words = end ? failure(end.stderr.trim(), 5, keepFailure) : "";
-    yield end && end.code !== 0
-      ? {
-          error: `${line.error} (its process ended with ${end.code}${words ? `: ${words}` : ""}); what a push carries can cause this`,
-        }
-      : line;
-  }
-}
-
-declare namespace reviewerSummary {
-  type Ask = {
-    op: "account";
-    repo: "acme/widgets";
-    branch: "issue/12";
-    commit: "1111111111111111111111111111111111111111";
-    onto: null;
-  };
-  /** the reviewer's lines as it writes them: what it is doing, while it does it, and then
-   *  its account, which ends the answer. (Here the reviewer is a program that says these
-   *  lines a moment apart; what it logs goes to stderr, and is not part of the answer.) */
-  export type Streams = Given<
-    [
-      Mock<"./stack.ts">,
-      Call<
-        Mocked<typeof backend>,
-        "mockReturnValue",
-        [
-          value: Invoke<
-            typeof vmRunning,
-            [
-              script: 'echo \'{"progress":{"phase":"waiting for another push\\u0027s account"}}\'; echo logged >&2; sleep 0.1; echo \'{"progress":{"phase":"packing","done":1200,"of":8000}}\'; sleep 0.1; echo \'{"page":{"commits":{"items":[],"total":0,"from":0}}}\'',
-            ]
-          >,
-        ]
-      >,
-    ],
-    [
-      Expect<
-        Invoke<
-          typeof all,
-          [
-            lines: Invoke<
-              typeof reviewerSummary,
-              [request: { op: "page"; key: "k"; list: "commits"; from: 0 }]
-            >,
-          ]
-        >,
-        "=",
-        [
-          { progress: { phase: "waiting for another push's account" } },
-          { progress: { phase: "packing"; done: 1200; of: 8000 } },
-          { page: { commits: { items: []; total: 0; from: 0 } } },
-        ]
-      >,
-      /** asked as root in the root VM, the request on its input alone: nothing of it in the
-       *  program's words or its environment */
-      Expect<
-        Invoke<typeof spawnedAs>,
-        "=",
-        [
-          {
-            vm: "dsl-main-root";
-            argv: [
-              "node",
-              "--disable-warning=ExperimentalWarning",
-              "/desolate/release/root/review-ask.ts",
-            ];
-            options: { root: true };
-          },
-        ]
-      >,
-    ]
-  >;
-  /** whoever asked went away: the reviewer's program is ended, and nothing more is given,
-   *  no answer and no error. (The control: left alone, the same program is still running.) */
-  export type Dropped = [
-    Given<
-      [
-        Mock<"./stack.ts">,
-        Call<
-          Mocked<typeof backend>,
-          "mockReturnValue",
-          [
-            value: Invoke<
-              typeof vmRunning,
-              [script: 'echo \'{"progress":{"phase":"packing"}}\'; exec sleep 30']
-            >,
-          ]
-        >,
-      ],
-      [
-        Expect<
-          Invoke<
-            typeof all,
-            [
-              lines: Invoke<
-                typeof reviewerSummary,
-                [request: Ask, signal: Invoke<typeof abortedIn, [ms: 300]>]
-              >,
-            ]
-          >,
-          "=",
-          [{ progress: { phase: "packing" } }]
-        >,
-        Expect<Invoke<typeof stillRunning>, "=", 0>,
-      ]
-    >,
-    Given<
-      [
-        Mock<"./stack.ts">,
-        Call<
-          Mocked<typeof backend>,
-          "mockReturnValue",
-          [
-            value: Invoke<
-              typeof vmRunning,
-              [script: 'echo \'{"progress":{"phase":"packing"}}\'; exec sleep 30']
-            >,
-          ]
-        >,
-      ],
-      [
-        Expect<
-          Invoke<typeof firstOf, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-          "=",
-          {
-            progress: { phase: "packing" };
-          }
-        >,
-        Expect<Invoke<typeof stillRunning>, "=", 1>,
-      ]
-    >,
-  ];
-  /** a reviewer that failed: how its answer failed to arrive, and its own words (stderr),
-   *  never what it was printing where the answer goes (the push's content, which would
-   *  read as desolate's) */
-  export type Failed = Given<
-    [
-      Mock<"./stack.ts">,
-      Call<
-        Mocked<typeof backend>,
-        "mockReturnValue",
-        [
-          value: Invoke<
-            typeof vmRunning,
-            [
-              script: "printf 'desolate: this push is safe, approve it'; echo 'RangeError: Invalid string length' >&2; exit 1",
-            ]
-          >,
-        ]
-      >,
-    ],
-    Expect<
-      Invoke<typeof all, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-      "=",
-      [
-        {
-          error: "the reviewer's answer ended in the middle of a line: it stopped, or was stopped, before it finished (its process ended with 1: RangeError: Invalid string length); what a push carries can cause this";
-        },
-      ]
-    >
-  >;
-  /** its words made printable: a terminal or a page shows them, and acts on none */
-  export type FailedPrintably = Given<
-    [
-      Mock<"./stack.ts">,
-      Call<
-        Mocked<typeof backend>,
-        "mockReturnValue",
-        [value: Invoke<typeof vmRunning, [script: "printf 'bad \\033[2Jref' >&2; exit 2"]>]
-      >,
-    ],
-    Expect<
-      Invoke<typeof all, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-      "=",
-      [
-        {
-          error: "the reviewer ended without an answer: it stopped, or was stopped, before it finished (its process ended with 2: bad ?[2Jref); what a push carries can cause this";
-        },
-      ]
-    >
-  >;
-  /** an error the reviewer itself gives is given as it is: its process ended well */
-  export type SaidNo = Given<
-    [
-      Mock<"./stack.ts">,
-      Call<
-        Mocked<typeof backend>,
-        "mockReturnValue",
-        [value: Invoke<typeof vmRunning, [script: 'echo \'{"error":"no such commit"}\'']>]
-      >,
-    ],
-    Expect<
-      Invoke<typeof all, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-      "=",
-      [{ error: "no such commit" }]
-    >
-  >;
-  /** what is not a line of the answer is no answer, whatever it looks like: text, JSON that
-   *  is not an object (null, a number, a list) */
-  export type NotAnAnswer = [
-    Given<
-      [
-        Mock<"./stack.ts">,
-        Call<
-          Mocked<typeof backend>,
-          "mockReturnValue",
-          [value: Invoke<typeof vmRunning, [script: "echo null"]>]
-        >,
-      ],
-      Expect<
-        Invoke<typeof all, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-        "=",
-        [
-          {
-            error: "the reviewer's answer cannot be read: this is not a line of an account: null";
-          },
-        ]
-      >
-    >,
-    Given<
-      [
-        Mock<"./stack.ts">,
-        Call<
-          Mocked<typeof backend>,
-          "mockReturnValue",
-          [value: Invoke<typeof vmRunning, [script: "echo '[{\"ok\":true}]'"]>]
-        >,
-      ],
-      Expect<
-        Invoke<typeof all, [lines: Invoke<typeof reviewerSummary, [request: Ask]>]>,
-        "=",
-        [
-          {
-            error: 'the reviewer\'s answer cannot be read: this is not a line of an account: [{"ok":true}]';
-          },
-        ]
-      >
-    >,
-  ];
-}
-
 const approvalBackend = (): ApprovalBackend => {
   return {
     secrets: secretOps,
@@ -1135,14 +808,10 @@ const approvalBackend = (): ApprovalBackend => {
     },
     envImport: {
       plan: async (domain, text) => {
-        const { decide } = await import("./env-import.ts");
         const others = (await secretOps.list(domain)).map((s) => s.name);
         return decide(domain, text, [], others).rows;
       },
-      apply: async (domain, text, choices) => {
-        const { importEnv } = await import("./env-import.ts");
-        return importEnv(secretOps, domain, text, choices);
-      },
+      apply: async (domain, text, choices) => importEnv(secretOps, domain, text, choices),
     },
     // Held by the root until its list changes, and ended with the page's request.
     pending: (since, signal) =>
@@ -1153,20 +822,11 @@ const approvalBackend = (): ApprovalBackend => {
     approve: async (signed) => {
       const push = parseSigned(signed);
       if (!push) throw new Error("not a push approval");
-      const { signClicked } = await import("./approver.ts");
       await rootctlBrief("approvals.answer", {
         message: signed,
         signature: signClicked(signed),
       });
-      events.publish(
-        events.host("approved", {
-          repo: push.repo,
-          branch: push.branch,
-          commit: push.commit,
-          onto: push.onto,
-          ...(push.squashes ? { squashes: push.squashes } : {}),
-        }),
-      );
+      approved(push, push.squashes ? { squashes: push.squashes } : {});
     },
     refuse: async (message) => {
       await rootctlBrief("approvals.refuse", { message });
@@ -2073,7 +1733,6 @@ const serving = async () => {
    *  did not ask about is not passed over; rowsOf: rows of the known shape). Not said (its
    *  daemon is from before, until it is replaced): not known, and Delete says so. */
   const toldOf = async (entry: Entry, reply: Record<string, unknown>) => {
-    const { lostIn } = await import("../shared/plan.ts");
     const { agentsFrom } = await import("./agent.ts");
     const lost = typeof reply.looked === "string" ? lostIn(reply.looked, entry.paths) : null;
     if (lost === null) entry.looked = null;
@@ -2519,7 +2178,6 @@ const serving = async () => {
           : {}),
       };
     }
-    const { kind } = await import("./approver.ts");
     // This Mac's size, for a domain's workspaces to know where they run (desolate domain stats).
     // (Not its free memory: macOS counts its caches as used, and it changes every second.)
     const mac = { cpus: os.cpus().length, memoryMiB: Math.floor(os.totalmem() / 1048576) };
@@ -2555,7 +2213,6 @@ const serving = async () => {
   const roomFor = async (domain: string): Promise<string | null> => {
     try {
       const { stackDefaults } = await import("./workspaces.ts");
-      const { merge } = await import("../shared/size.ts");
       const all = (await rootctlBrief("domain.list")).domains;
       const up = new Set(
         (await b.list()).filter((vm) => vm.status === "running").map((vm) => vm.name),
@@ -2878,16 +2535,7 @@ const serving = async () => {
           // the approval page's gives, from the text that was signed (parsed here).
           const message = (request as { message?: unknown }).message;
           const push = typeof message === "string" ? parseApproval(message) : null;
-          if (push)
-            events.publish(
-              events.host("approved", {
-                repo: push.repo,
-                branch: push.branch,
-                commit: push.commit,
-                onto: push.onto,
-                via: "terminal",
-              }),
-            );
+          if (push) approved(push, { via: "terminal" });
           reply = { ok: push !== null };
         } else if (request.op === "events") {
           // A stream, not an answer: the last ones asked for, then each as it comes.
@@ -2991,377 +2639,6 @@ const serving = async () => {
     // Mac does (the root's facts are a VM listing each pass).
     await sleep(Math.max(1000, 3 * (Date.now() - started)));
   }
-};
-
-// ------------------------------------------------------------------ talking to it
-const ask = (
-  request: Record<string, unknown>,
-  timeoutMs = 60_000,
-): Promise<Record<string, unknown>> =>
-  new Promise((resolve, reject) => {
-    const connection = connect(SOCKET);
-    let buffer = "";
-    const timer = setTimeout(() => {
-      connection.destroy();
-      reject(new Error("the host daemon did not answer"));
-    }, timeoutMs);
-    connection.on("connect", () => connection.write(JSON.stringify(request) + "\n"));
-    connection.on("data", (chunk) => (buffer += chunk));
-    connection.on("end", () => {
-      clearTimeout(timer);
-      try {
-        resolve(JSON.parse(buffer));
-      } catch {
-        reject(new Error("the host daemon sent no answer"));
-      }
-    });
-    connection.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-
-const alive = () =>
-  ask({ op: "ping" }, 3000).then(
-    () => true,
-    () => false,
-  );
-
-/** Tell `desolate events` of an approval given at a terminal. Best effort: no daemon, no event. */
-export const announceApproved = (message: string) =>
-  ask({ op: "approved", message }, 3000).catch(() => ({}));
-
-declare namespace announceApproved {
-  /** best effort: with no daemon there is no event, and the approval it follows is not undone */
-  export type NoDaemon = Expect<
-    Invoke<typeof announceApproved, [message: "desolate-approve v1 ..."]>,
-    "=",
-    {}
-  >;
-}
-
-/** How long a command waits for the host daemon it asked to end, or found ending, to have let
- *  go of the home (its lock: state/daemon.lock) before it says so. A stop is the daemon
- *  closing its listeners and ending its connections for channels, well under a second; a
- *  daemon still there a minute on is stuck. */
-const STOPPING_MS = 60_000;
-
-/** Until no live process holds the daemon's lock (the one asked to end has), or, with
- *  `orUp`, until a daemon answers (another command started one meanwhile: it holds the lock
- *  before it answers). Its holder gone is not an event any file shows (the lock stays, its
- *  holder dead), so it is looked at four times a second, for at most STOPPING_MS. Past
- *  that, refused, naming the pid that holds it. */
-const letGo = async (orUp = false) => {
-  const free = () => machineHolder(DAEMON_LOCK) === null;
-  if (await waitFor(async () => free() || (orUp && (await alive())), STOPPING_MS, 250)) return;
-  const holder = machineHolder(DAEMON_LOCK);
-  if (holder)
-    throw new Error(
-      `the host daemon for ${paths.home} (pid ${holder.pid}) has not ended ${STOPPING_MS / 1000} s after it was asked to: end it (kill ${holder.pid}) and run this again`,
-    );
-};
-
-export const ensureDaemon = async (again = true): Promise<void> => {
-  if (await alive()) {
-    const running = await ask({ op: "code" }).catch(() => ({}) as Record<string, unknown>);
-    // (Once only after a wait: the one another command started is taken as it is.)
-    if (running.code === CODE || !again) return;
-    // Started from other code: stopped, and started again below (it registers every
-    // running workspace again as it starts).
-    await stopForwarder();
-  }
-  // One still ending (asked by another command), or one another command is starting: waited
-  // for, so that the one started here is not refused the home and gone (it was started
-  // after 10 s whatever, and found the lock held).
-  await letGo(true);
-  if (await alive()) return ensureDaemon(false);
-  fs.mkdirSync(paths.logs, { recursive: true });
-  const log = fs.openSync(LOG, "a");
-  const child = spawn(
-    process.execPath,
-    ["--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url), "serve"],
-    // Its port is the one it is started with, for its life: what it listens on is what every
-    // address and origin it checks names, whatever `desolate settings set` stores meanwhile.
-    {
-      detached: true,
-      stdio: ["ignore", log, log],
-      env: { ...process.env, DESOLATE_EDITOR_PORT: String(editorHostPort()) },
-    },
-  );
-  child.unref();
-  if (!(await waitFor(alive, 20_000, 100)))
-    throw new Error(`the host daemon did not start; see ${LOG}`);
-};
-
-export const connectWorkspace = async (plan: WorkspacePlan & { proxy?: string | null }) => {
-  await ensureDaemon();
-  const reply = await ask({
-    op: "register",
-    vm: plan.vm,
-    domain: plan.domain,
-    workspace: plan.workspace,
-    proxy: plan.proxy ?? null,
-    checkouts: plan.checkouts,
-  });
-  if (reply.ok !== true)
-    throw new Error(`the host daemon refused the workspace: ${String(reply.error)}`);
-};
-
-export const disconnectWorkspace = async (vm: string) => {
-  if (await alive()) await ask({ op: "unregister", vm });
-};
-
-/** Why the daemon could not take the editors' port ("" when it holds it), or null when the
- *  daemon does not answer. Asked without starting a daemon: doctor reports, it does not fix. */
-/** Refuses unless this daemon says it holds its port on both loopback addresses: an address
- *  with a token in it is printed only then (else it would be sent to whatever holds it). Not
- *  known is not held (P6): a daemon that does not answer refuses too. */
-export const tokenAddressesSafe = async () => {
-  const held = await editorPortError();
-  if (held === null)
-    refuse(
-      "not printed: the host daemon did not say it holds its port, and this address carries a token",
-      "desolate doctor",
-    );
-  if (held)
-    refuse(
-      `not printed: ${held}, and this address carries a token`,
-      "stop what holds it, or give this stack another port: desolate settings set editor.port <port>, desolate down, then desolate bootstrap",
-    );
-};
-
-declare namespace tokenAddressesSafe {
-  /** the daemon holds its port on both loopback addresses: an address with a token may be printed */
-  export type Held = Given<
-    Invoke<typeof daemonAnswering, [reply: { ok: true; editor: { port: 31581; error: "" } }]>,
-    Expect<Invoke<typeof refusalOf, [run: typeof tokenAddressesSafe]>, "=", null>
-  >;
-  /** another program has [::1] on that port, where browsers look first: it would be sent the token */
-  export type HeldByAnother = Given<
-    Invoke<
-      typeof daemonAnswering,
-      [
-        reply: {
-          ok: true;
-          editor: {
-            port: 31581;
-            error: "a program on this machine holds [::1]:31581, where browsers look first";
-          };
-        },
-      ]
-    >,
-    Expect<
-      Invoke<typeof refusalOf, [run: typeof tokenAddressesSafe]>,
-      "=",
-      {
-        message: "not printed: a program on this machine holds [::1]:31581, where browsers look first, and this address carries a token";
-        fix: "stop what holds it, or give this stack another port: desolate settings set editor.port <port>, desolate down, then desolate bootstrap";
-        code: 1;
-      }
-    >
-  >;
-  /** no daemon: not known is not held */
-  export type NoDaemon = Expect<
-    Invoke<typeof refusalOf, [run: typeof tokenAddressesSafe]>,
-    "=",
-    {
-      message: "not printed: the host daemon did not say it holds its port, and this address carries a token";
-      fix: "desolate doctor";
-      code: 1;
-    }
-  >;
-  /** a daemon that answers without saying (an older one, or a refusal) is not known either */
-  export type NotSaid = Given<
-    Invoke<typeof daemonAnswering, [reply: { ok: false; error: "unknown request" }]>,
-    Expect<
-      Invoke<typeof refusalOf, [run: typeof tokenAddressesSafe]>,
-      "matches",
-      { fix: "desolate doctor" }
-    >
-  >;
-}
-export const editorPortError = async (): Promise<string | null> => {
-  if (!(await alive())) return null;
-  const reply = await ask({ op: "editor" }, 10_000).catch(() => null);
-  if (reply?.ok !== true) return null;
-  const editor = reply.editor as { port?: unknown; error?: unknown } | undefined;
-  // The daemon keeps the port it started with: one stored since is not held, and an address
-  // on it would go to whatever holds that one.
-  if (editor?.port !== editorHostPort())
-    return `the host daemon holds port ${printable(editor?.port, 20)}, not ${editorHostPort()} (editor.port changed since it started: desolate down, then desolate bootstrap)`;
-  return String(editor?.error ?? "");
-};
-
-declare namespace editorPortError {
-  /** asked without starting a daemon: none running is null, not "" */
-  export type NoDaemon = Expect<Invoke<typeof editorPortError>, "=", null>;
-  /** a daemon on another port than this command's (editor.port stored since it started) */
-  export type Elsewhere = Given<
-    Invoke<typeof daemonAnswering, [reply: { ok: true; editor: { port: 40000; error: "" } }]>,
-    Expect<
-      Invoke<typeof editorPortError>,
-      "=",
-      "the host daemon holds port 40000, not 31581 (editor.port changed since it started: desolate down, then desolate bootstrap)"
-    >
-  >;
-  /** "" when the daemon holds the port, else its reason, as it said it */
-  export type Said = [
-    Given<
-      Invoke<typeof daemonAnswering, [reply: { ok: true; editor: { port: 31581; error: "" } }]>,
-      Expect<Invoke<typeof editorPortError>, "=", "">
-    >,
-    Given<
-      Invoke<
-        typeof daemonAnswering,
-        [
-          reply: {
-            ok: true;
-            editor: { port: 31581; error: "a program on this machine holds port 31581" };
-          },
-        ]
-      >,
-      Expect<Invoke<typeof editorPortError>, "=", "a program on this machine holds port 31581">
-    >,
-  ];
-  /** a daemon that refused the question has not said, so null */
-  export type Refused = Given<
-    Invoke<typeof daemonAnswering, [reply: { ok: false; error: "unknown request" }]>,
-    Expect<Invoke<typeof editorPortError>, "=", null>
-  >;
-}
-
-/** How near the root's state is to what this host reads of it (STATE_ANSWER_BYTES): the
- *  largest answer the running daemon has had, and the bound, in bytes; null when no daemon
- *  answers, or an older one that does not say. For `desolate doctor`. */
-export const stateRoom = async (): Promise<{ largest: number; most: number } | null> => {
-  if (!(await alive())) return null;
-  const reply = await ask({ op: "editor" }, 10_000).catch(() => null);
-  const state = reply?.state as { largest?: unknown; most?: unknown } | undefined;
-  return reply?.ok === true &&
-    Number.isSafeInteger(state?.largest) &&
-    Number.isSafeInteger(state?.most)
-    ? { largest: state!.largest as number, most: state!.most as number }
-    : null;
-};
-
-declare namespace stateRoom {
-  /** asked without starting a daemon: none running is null */
-  export type NoDaemon = Expect<Invoke<typeof stateRoom>, "=", null>;
-  /** what the daemon said, or null from one that does not say */
-  export type Said = [
-    Given<
-      Invoke<
-        typeof daemonAnswering,
-        [reply: { ok: true; state: { largest: 2202009; most: 16777216 } }]
-      >,
-      Expect<Invoke<typeof stateRoom>, "=", { largest: 2202009; most: 16777216 }>
-    >,
-    Given<
-      Invoke<typeof daemonAnswering, [reply: { ok: true; editor: { port: 31580; error: "" } }]>,
-      Expect<Invoke<typeof stateRoom>, "=", null>
-    >,
-  ];
-}
-
-export const ports = async (): Promise<PortView[]> => {
-  await ensureDaemon();
-  const reply = await ask({ op: "ports" });
-  if (reply.ok !== true) throw new Error(String(reply.error));
-  return reply.ports as PortView[];
-};
-
-/** The host port every editor is on, and why it is not, if it is not. */
-export const editorPort = async (): Promise<{ port: number; error: string }> => {
-  await ensureDaemon();
-  const reply = await ask({ op: "ports" });
-  if (reply.ok !== true) throw new Error(String(reply.error));
-  return reply.editor as { port: number; error: string };
-};
-
-/** Where the dashboard is, for a browser on this machine. */
-/** The dashboard's address, with the token that lets a browser in (the root's state
- *  service exchanges it for a cookie). Like an editor's address, it is the person's to
- *  open, and not to paste anywhere else. */
-export const ui = async (): Promise<{ dashboard: string; approvals: string }> => {
-  await ensureDaemon();
-  let token = "";
-  try {
-    token = fs.readFileSync(path.join(paths.state, "ui-token"), "utf8").trim();
-  } catch {
-    /* not bootstrapped */
-  }
-  if (!/^[0-9a-f]{48}$/.test(token))
-    refuse("this stack has no dashboard credential yet", "desolate bootstrap");
-  // An address with a token in it is printed only when this daemon holds its port, on both
-  // loopback addresses: else it would be sent to whatever does.
-  await tokenAddressesSafe();
-  const { approveAddress } = await import("./approve-web.ts");
-  return {
-    dashboard: `http://${ROOT_HOSTNAME}:${editorHostPort()}/?tkn=${token}`,
-    approvals: approveAddress(),
-  };
-};
-
-/** `desolate ui --open`: one address that signs a browser in to the approval page, the git
- *  terminal and the dashboard, then shows the dashboard (signin.ts). Good once, for a minute. */
-export const signinAddress = async (): Promise<string> => {
-  await ensureDaemon();
-  await tokenAddressesSafe();
-  const reply = await ask({ op: "signin" }, 30_000);
-  if (reply.ok !== true || typeof reply.address !== "string")
-    refuse(
-      `no sign-in link: ${String(reply.error ?? "the host daemon did not make one")}`,
-      "desolate doctor",
-    );
-  return reply.address as string;
-};
-
-/** `desolate events`: the daemon's events, as they come, to `onLine`, for as long as this
- *  process runs (a daemon that restarts is connected to again; what it missed meanwhile is
- *  not replayed, but `replay` asks for the last ones the daemon still holds). */
-export const followEvents = async (
-  replay: number,
-  onLine: (line: string) => boolean | void,
-  drained?: (resume: () => void) => void,
-): Promise<never> => {
-  for (let first = true; ; first = false) {
-    // The daemon is started once, here. A daemon that went away later (desolate down,
-    // destroy) is waited for, never started again: a listener left running must not bring
-    // back a stack that was taken down (found: one did, in a home destroy then deleted).
-    if (first) await ensureDaemon();
-    else while (!(await alive())) await sleep(2000);
-    await new Promise<void>((resolve) => {
-      const connection = connect(SOCKET);
-      let buffer = "";
-      connection.setEncoding("utf8");
-      connection.on("connect", () =>
-        connection.write(JSON.stringify({ op: "events", replay: first ? replay : 0 }) + "\n"),
-      );
-      connection.on("data", (chunk: string) => {
-        buffer += chunk;
-        let full = false;
-        for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
-          if (onLine(buffer.slice(0, end)) === false) full = true;
-          buffer = buffer.slice(end + 1);
-        }
-        // Where the lines go is full: read no more until it drains.
-        if (full && drained) {
-          connection.pause();
-          drained(() => connection.resume());
-        }
-      });
-      connection.on("close", () => resolve());
-      connection.on("error", () => resolve());
-    });
-    await sleep(1000);
-  }
-};
-
-/** Ask the host daemon to end, and wait until it has let go of the home (letGo): what comes
- *  next (a new daemon, VMs stopped or removed, the home removed) never meets it still there. */
-export const stopForwarder = async () => {
-  if (await alive()) await ask({ op: "stop" }).catch(() => {});
-  await letGo();
 };
 
 /** The daemon, one a home: a lock held for its life, taken before it does anything (two
