@@ -7,7 +7,6 @@ import type { Listed } from "../shared/listed.ts";
 import { ANYWHERE_COST } from "./envfile.ts";
 import { over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
-import { openUnder } from "../shared/status.ts";
 import { guest, paths } from "./paths.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
 import type {
@@ -23,6 +22,7 @@ import type { emptyHome } from "../.harness/home.ts";
 import type {
   dirScratch,
   emptyScratch,
+  fifoScratch,
   linkScratch,
   readScratch,
   scratch,
@@ -383,65 +383,140 @@ declare namespace netLog {
   >;
 }
 
-/** The .env `secret import` was named, open; refused when it is not a plain file. Inside the
- *  domains' files (`shares`, by whatever path reaches them) each folder is a workspace's to
- *  change, so no link is followed there: one could lead to another project's .env, whose
- *  values would become this domain's secrets and which --in-place would then overwrite.
- *  Outside them a link on the way is the person's own (macOS has /tmp and /var as links),
- *  followed one at a time so that where it leads is held to the same rule. A link at the
- *  file's own name is never followed. The file is opened as openUnder opens one, which looks
- *  again after the open that the path names the file that is open, and it is read and
- *  written back through that one descriptor: no name is looked up between the two. */
-export const envFile = (file: string, write: boolean, shares: string = paths.domains) => {
+/** A path, as a shell would take it back: quoted unless it is plain. */
+const shellPath = (file: string) =>
+  /^[\w@%+=:,./-]+$/.test(file) ? file : `'${file.replace(/'/g, "'\\''")}'`;
+
+/** The .env `secret import` was named, open, at most `most` bytes; `domain`: the domain in
+ *  whose files it is, or null. Inside the domains' files (`shares`, known by its device and
+ *  inode, whatever path reaches it) every folder is a workspace's to change, so no link is
+ *  followed there: one could lead to another project's .env, whose values would become this
+ *  domain's secrets and which --in-place would then overwrite. Outside them a link on the
+ *  way is the person's own (macOS has /tmp and /var as links), and where it leads is walked
+ *  by the same rule. A link at the file's own name is never followed.
+ *
+ *  Looking a folder up by its name twice would let a workspace swap a link in between the
+ *  look and the use. So the walk moves this process's working directory one folder at a
+ *  time, and each name is looked up once, in the folder the step before checked: lstat says
+ *  what is there, chdir enters it, and the folder now entered must be the one lstat saw
+ *  (device and inode), else it changed on the way. The file is then opened by its name in
+ *  the last folder, without following a link, and must be the file lstat saw. That pins:
+ *  a folder or file with the inode seen IS the one seen, and a workspace can only move
+ *  things within its own share and cannot bring a file from outside it into its share
+ *  (no hard link reaches across). The working directory is the CLI's own (nothing in the
+ *  daemon calls this), and is put back afterwards. The file is read and written through the
+ *  one descriptor: no name is looked up between the read and the write. */
+export const envFile = (
+  file: string,
+  write: boolean,
+  most: number,
+  shares: string = paths.domains,
+) => {
   const top = fs.statSync(shares, { throwIfNoEntry: false });
-  const inShares = (dir: string): boolean => {
-    const seen = fs.statSync(dir);
-    if (seen.dev === top?.dev && seen.ino === top.ino) return true;
-    return dir !== path.dirname(dir) && inShares(path.dirname(dir));
-  };
-  const left = path.dirname(path.resolve(file)).split(path.sep).filter(Boolean);
-  const notAFile = () =>
-    refuse(
-      `${file} is not a file (a link in its place is not followed)`,
-      "desolate domain <domain> secret import <path/to/.env>",
-      EXIT.usage,
-    );
+  const left = path.resolve(file).split(path.sep).filter(Boolean);
+  const name = left.pop() ?? "";
+  const back = process.cwd();
   let at: string = path.sep;
-  for (let links = 0; left.length;) {
-    const next = path.join(at, left.shift()!);
-    if (!fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) at = next;
-    else if (inShares(at))
-      refuse(
-        `${file} is reached through a link in a domain's files (${next}), which that domain's workspaces can change`,
-        `ls -l ${next}   (then import the .env by its own path, with no link in it)`,
-      );
-    else if (++links > 40) notAFile();
-    else {
-      const target = fs.readlinkSync(next);
-      if (path.isAbsolute(target)) at = path.sep;
-      left.unshift(...target.split(path.sep).filter(Boolean));
+  let domain: string | null = null;
+  let inside = false;
+  let opening = false;
+  const changed = () =>
+    inside
+      ? refuse(
+          `${file} changed while it was being opened: something in the domain ${domain ?? "?"}'s workspaces is moving the folders on its way`,
+          `desolate agent list ${domain ?? ""}   (stop what is changing it there, then import the .env again)`,
+        )
+      : refuse(
+          `${file} changed while it was being opened: something on this Mac is moving the folders on its way`,
+          `ls -la ${shellPath(at)}`,
+        );
+  const usage = (why: string, look: string) =>
+    refuse(`${file} ${why}`, `ls -la ${shellPath(look)}`, EXIT.usage);
+  try {
+    process.chdir(path.sep);
+    for (let links = 0; left.length;) {
+      const part = left.shift()!;
+      const here = path.join(at, part);
+      const seen = fs.lstatSync(part, { throwIfNoEntry: false });
+      if (seen?.isSymbolicLink()) {
+        if (inside)
+          refuse(
+            `${file} is reached through a link in a domain's files (${here}), which that domain's workspaces can change`,
+            `ls -l ${shellPath(here)}   (then import the .env by its own path, with no link in it)`,
+          );
+        if (++links > 40) usage("is reached through more than 40 links", here);
+        // Normalised, a target's ".." are at its start, which is outside the domains'
+        // files (a folder's parent is in them only if the folder is): none is met inside.
+        const target = path.normalize(fs.readlinkSync(part));
+        if (path.isAbsolute(target)) process.chdir((at = path.sep));
+        left.unshift(...target.split(path.sep).filter(Boolean));
+        continue;
+      }
+      if (!seen?.isDirectory())
+        usage(`is not in a folder: ${here} ${seen ? "is not one" : "does not exist"}`, at);
+      process.chdir(part);
+      const entered = fs.statSync(".");
+      if (entered.dev !== seen!.dev || entered.ino !== seen!.ino) changed();
+      at = path.normalize(here);
+      if (inside) domain ??= part;
+      inside ||= entered.dev === top?.dev && entered.ino === top.ino;
     }
+    const seen = fs.lstatSync(name, { throwIfNoEntry: false });
+    at = path.join(at, name);
+    if (!seen) usage("does not exist", path.dirname(at));
+    if (seen!.isSymbolicLink())
+      refuse(`${file} is a symlink`, "import the file it points to, by its own path");
+    if (!seen!.isFile()) usage("is not a plain file (a folder, a FIFO, a device...)", at);
+    opening = true;
+    const fd = fs.openSync(
+      name,
+      (write ? fs.constants.O_RDWR : fs.constants.O_RDONLY) |
+        fs.constants.O_NOFOLLOW |
+        fs.constants.O_NONBLOCK,
+    );
+    const stat = fs.fstatSync(fd);
+    if (stat.dev !== seen!.dev || stat.ino !== seen!.ino || stat.size > most) fs.closeSync(fd);
+    if (stat.dev !== seen!.dev || stat.ino !== seen!.ino) changed();
+    if (stat.size > most)
+      refuse(
+        `${over(file, most, stat.size, "bytes", "a .env may be")}: not a .env`,
+        `ls -l ${shellPath(at)}`,
+        EXIT.usage,
+      );
+    return {
+      domain: inside ? domain : null,
+      /** Its text, as far as the size it had when it was looked at; read at an offset, so
+       *  the descriptor's own position stays at the start, where `rewrite` writes. */
+      read: () => {
+        const buffer = Buffer.alloc(stat.size);
+        const text = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString();
+        if (!write) fs.closeSync(fd);
+        return text;
+      },
+      /** The same file, holding `text` now (its mode and owner its own still): written over
+       *  the old text from the start, and only then cut to its length, so a failure part way
+       *  leaves the old text's end after the new text's start, never fewer bytes than the
+       *  old .env had. */
+      rewrite: (text: string) => {
+        fs.writeFileSync(fd, text);
+        fs.ftruncateSync(fd, Buffer.byteLength(text));
+        fs.closeSync(fd);
+      },
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // What an lstat just saw, gone or no longer a folder by the next call: it changed.
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return changed();
+    if (code === "EACCES" && opening)
+      refuse(
+        `${file} is not ${write ? "writable" : "readable"} by you`,
+        `chmod u+${write ? "rw" : "r"} ${shellPath(at)}`,
+      );
+    if (code === "EACCES") usage("cannot be reached: a folder on its way is not open to you", at);
+    throw error;
+  } finally {
+    process.chdir(back);
   }
-  const opened = openUnder(at, path.join(at, path.basename(file)), write);
-  if (!opened) return notAFile();
-  const { fd, stat } = opened;
-  return {
-    size: stat.size,
-    /** Its text, as far as the size seen when it was opened. Read at an offset, so the
-     *  descriptor's own position stays at the start, where `rewrite` writes. */
-    read: () => {
-      const buffer = Buffer.alloc(stat.size);
-      const text = buffer.subarray(0, fs.readSync(fd, buffer, 0, stat.size, 0)).toString("utf8");
-      if (!write) fs.closeSync(fd);
-      return text;
-    },
-    /** The same file, holding `text` now: its mode and owner are its own still. */
-    rewrite: (text: string) => {
-      fs.ftruncateSync(fd);
-      fs.writeFileSync(fd, text);
-      fs.closeSync(fd);
-    },
-  };
 };
 
 declare namespace envFile {
@@ -459,7 +534,7 @@ declare namespace envFile {
     ],
     [
       Expect<
-        Call<Invoke<typeof envFile, [file: Env, write: false, shares: Shares]>, "read">,
+        Call<Invoke<typeof envFile, [file: Env, write: false, most: 100, shares: Shares]>, "read">,
         "=",
         "A=1\n"
       >,
@@ -467,7 +542,12 @@ declare namespace envFile {
         Call<
           Invoke<
             typeof envFile,
-            [file: Invoke<typeof scratch, [name: "mine/.env"]>, write: false, shares: Shares]
+            [
+              file: Invoke<typeof scratch, [name: "mine/.env"]>,
+              write: false,
+              most: 100,
+              shares: Shares,
+            ]
           >,
           "read"
         >,
@@ -493,7 +573,7 @@ declare namespace envFile {
         "OTHER=secret\n"
       >,
       Throws<
-        Invoke<typeof envFile, [file: Env, write: true, shares: Shares]>,
+        Invoke<typeof envFile, [file: Env, write: true, most: 100, shares: Shares]>,
         "is reached through a link in a domain's files"
       >,
     ]
@@ -517,6 +597,7 @@ declare namespace envFile {
             [
               file: Invoke<typeof scratch, [name: "domains/acme/repos/acme/real/.env"]>,
               write: false,
+              most: 100,
               shares: Shares,
             ]
           >,
@@ -526,7 +607,7 @@ declare namespace envFile {
         "A=1\n"
       >,
       Throws<
-        Invoke<typeof envFile, [file: Env, write: false, shares: Shares]>,
+        Invoke<typeof envFile, [file: Env, write: false, most: 100, shares: Shares]>,
         "is reached through a link in a domain's files"
       >,
     ]
@@ -549,7 +630,12 @@ declare namespace envFile {
         Call<
           Invoke<
             typeof envFile,
-            [file: Invoke<typeof scratch, [name: "mine/real/.env"]>, write: false, shares: Shares]
+            [
+              file: Invoke<typeof scratch, [name: "mine/real/.env"]>,
+              write: false,
+              most: 100,
+              shares: Shares,
+            ]
           >,
           "read"
         >,
@@ -559,22 +645,57 @@ declare namespace envFile {
       Throws<
         Invoke<
           typeof envFile,
-          [file: Invoke<typeof scratch, [name: "mine/web/.env"]>, write: false, shares: Shares]
+          [
+            file: Invoke<typeof scratch, [name: "mine/web/.env"]>,
+            write: false,
+            most: 100,
+            shares: Shares,
+          ]
         >,
         "is reached through a link in a domain's files"
       >,
       Throws<
         Invoke<
           typeof envFile,
-          [file: Invoke<typeof scratch, [name: "web/.env"]>, write: false, shares: Shares]
+          [
+            file: Invoke<typeof scratch, [name: "web/.env"]>,
+            write: false,
+            most: 100,
+            shares: Shares,
+          ]
         >,
         "is reached through a link in a domain's files"
       >,
     ]
   >;
-  /** the .env itself a link (to a file, so only the link is refused), or a directory: not a
-   *  file */
-  export type LinkAtTheName = Given<
+  /** a folder of the checkout made a link to another domain's: refused like any other
+   *  @principle P4 */
+  export type AnotherDomain = Given<
+    [
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "domains/beta/repos/beta/app/.env", text: "B=sk-beta\n"]>,
+      Invoke<typeof dirScratch, [name: "domains/acme/repos/acme"]>,
+      Invoke<
+        typeof linkScratch,
+        [name: "domains/acme/repos/acme/web", target: "domains/beta/repos/beta/app"]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof readScratch, [name: "domains/acme/repos/acme/web/.env"]>,
+        "=",
+        "B=sk-beta\n"
+      >,
+      Throws<
+        Invoke<typeof envFile, [file: Env, write: false, most: 100, shares: Shares]>,
+        "is reached through a link in a domain's files"
+      >,
+    ]
+  >;
+  /** what is at the .env's name and is not a plain file: a link (to a file that is fine to
+   *  read, so only the link is refused), a loop of links, a FIFO (refused without waiting for
+   *  a writer), a folder */
+  export type NotAPlainFile = Given<
     [
       Invoke<typeof emptyScratch>,
       Invoke<typeof writeScratch, [name: "projects/other/.env", text: "OTHER=secret\n"]>,
@@ -582,12 +703,45 @@ declare namespace envFile {
         typeof linkScratch,
         [name: "domains/acme/repos/acme/web/.env", target: "projects/other/.env"]
       >,
+      Invoke<
+        typeof linkScratch,
+        [name: "domains/acme/repos/acme/loop/.env", target: "domains/acme/repos/acme/loop/.env2"]
+      >,
+      Invoke<
+        typeof linkScratch,
+        [name: "domains/acme/repos/acme/loop/.env2", target: "domains/acme/repos/acme/loop/.env"]
+      >,
+      Invoke<typeof fifoScratch, [name: "domains/acme/repos/acme/fifo/.env"]>,
       Invoke<typeof dirScratch, [name: "domains/acme/repos/acme/api/.env"]>,
     ],
     [
       Throws<
-        Invoke<typeof envFile, [file: Env, write: true, shares: Shares]>,
-        "is not a file (a link in its place"
+        Invoke<typeof envFile, [file: Env, write: true, most: 100, shares: Shares]>,
+        "is a symlink"
+      >,
+      Throws<
+        Invoke<
+          typeof envFile,
+          [
+            file: Invoke<typeof scratch, [name: "domains/acme/repos/acme/loop/.env"]>,
+            write: false,
+            most: 100,
+            shares: Shares,
+          ]
+        >,
+        "is a symlink"
+      >,
+      Throws<
+        Invoke<
+          typeof envFile,
+          [
+            file: Invoke<typeof scratch, [name: "domains/acme/repos/acme/fifo/.env"]>,
+            write: true,
+            most: 100,
+            shares: Shares,
+          ]
+        >,
+        "is not a plain file"
       >,
       Throws<
         Invoke<
@@ -595,15 +749,79 @@ declare namespace envFile {
           [
             file: Invoke<typeof scratch, [name: "domains/acme/repos/acme/api/.env"]>,
             write: false,
+            most: 100,
             shares: Shares,
           ]
         >,
-        "is not a file"
+        "is not a plain file"
       >,
     ]
   >;
-  type Opened = Invoke<typeof envFile, [file: Env, write: true, shares: Shares]>;
-  /** --in-place: what was read is replaced in the file itself */
+  /** a .env of exactly the most it may be is read; one byte more is refused, unread */
+  export type AtTheBound = Given<
+    [
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "domains/acme/repos/acme/web/.env", text: "A=1\n"]>,
+    ],
+    [
+      Expect<
+        Call<Invoke<typeof envFile, [file: Env, write: false, most: 4, shares: Shares]>, "read">,
+        "=",
+        "A=1\n"
+      >,
+      Throws<
+        Invoke<typeof envFile, [file: Env, write: false, most: 3, shares: Shares]>,
+        "is 4 bytes, over the 3 a .env may be"
+      >,
+    ]
+  >;
+  /** the domain whose files hold it, decided as the walk decides (by the folder itself, not
+   *  by how the path is spelled): through the person's own link into a checkout too, and
+   *  none outside the domains' files */
+  export type InWhichDomain = Given<
+    [
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "domains/acme/repos/acme/web/.env", text: "A=1\n"]>,
+      Invoke<typeof writeScratch, [name: "projects/app/.env", text: "B=2\n"]>,
+      Invoke<typeof linkScratch, [name: "mine", target: "domains/acme/repos/acme"]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof envFile, [file: Env, write: false, most: 100, shares: Shares]>,
+        "matches",
+        { domain: "acme" }
+      >,
+      Expect<
+        Invoke<
+          typeof envFile,
+          [
+            file: Invoke<typeof scratch, [name: "mine/web/.env"]>,
+            write: false,
+            most: 100,
+            shares: Shares,
+          ]
+        >,
+        "matches",
+        { domain: "acme" }
+      >,
+      Expect<
+        Invoke<
+          typeof envFile,
+          [
+            file: Invoke<typeof scratch, [name: "projects/app/.env"]>,
+            write: false,
+            most: 100,
+            shares: Shares,
+          ]
+        >,
+        "matches",
+        { domain: null }
+      >,
+    ]
+  >;
+  type Opened = Invoke<typeof envFile, [file: Env, write: true, most: 100, shares: Shares]>;
+  /** --in-place: what was read is replaced in the file itself, and the file is cut to the new
+   *  text (shorter than the old) */
   export type Rewrites = Given<
     [
       Invoke<typeof emptyScratch>,
@@ -863,13 +1081,7 @@ export const domainCommand = async (
       const { decide, describePlan, ENV_MAX, importEnv, parseChoose } =
         await import("./env-import.ts");
       const file = path.resolve(name);
-      const env = envFile(file, values["in-place"] === true && values["dry-run"] !== true);
-      if (env.size > ENV_MAX)
-        refuse(
-          `${over(name, ENV_MAX, env.size, "bytes", "a .env may be")}: not a .env`,
-          how,
-          EXIT.usage,
-        );
+      const env = envFile(file, values["in-place"] === true && values["dry-run"] !== true, ENV_MAX);
       const text = env.read();
       // With --print-env, stdout is the new .env alone: everything else goes to stderr.
       const say =
@@ -920,10 +1132,9 @@ export const domainCommand = async (
       );
       for (const line of describePlan(done.rows)) say(line);
       // A .env in a workspace's checkout has been readable there, by anything in the domain.
-      const under = path.relative(paths.domains, file);
-      if (made && !under.startsWith("..") && !path.isAbsolute(under))
+      if (made && env.domain !== null)
         say(
-          `! ${name} is in the domain ${under.split(path.sep)[0]}'s files: its values have been readable in that domain's workspaces. Rotate the keys that are secrets now, and set the new values with secret set.`,
+          `! ${name} is in the domain ${env.domain}'s files: its values have been readable in that domain's workspaces. Rotate the keys that are secrets now, and set the new values with secret set.`,
         );
       if (values["print-env"] === true) process.stdout.write(done.env);
       else if (values["in-place"] === true) {

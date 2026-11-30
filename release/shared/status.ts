@@ -23,8 +23,8 @@ import type {
 export type Status = { color: string; message: string; updated: string };
 export const COLORS = ["gray", "blue", "green", "yellow", "orange", "red"];
 
-/** A plain file under `base`, opened for reading (and writing too, `write`), or null. `base`
- *  is not the workspace's to change; everything below it is (it is the domain's clone). So:
+/** A plain file under `base`, opened for reading, or null. `base` is not the workspace's to
+ *  change; everything below it is (it is the domain's clone). So:
  *
  *    - the file is opened without following a link at its own name, and what is checked
  *      (a regular file, its size) is checked on the open descriptor, not on the name;
@@ -38,15 +38,13 @@ export const COLORS = ["gray", "blue", "green", "yellow", "orange", "red"];
  *  is left on macOS (a link swapped in and out within one read) is put text from a file
  *  the person can already read in front of that same person. Whoever is given the
  *  descriptor closes it. */
-export const openUnder = (base: string, file: string, write = false) => {
+const openUnder = (base: string, file: string): { fd: number; stat: fs.Stats } | null => {
   let fd: number | null = null;
   try {
     const wanted = path.join(fs.realpathSync(base), path.relative(base, file));
     fd = fs.openSync(
       file,
-      (write ? fs.constants.O_RDWR : fs.constants.O_RDONLY) |
-        fs.constants.O_NOFOLLOW |
-        fs.constants.O_NONBLOCK,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
     );
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) return null;
