@@ -580,7 +580,7 @@ const main = async (argv: string[]): Promise<number> => {
       out(
         `dashboard    ${shown.dashboard}\napprovals    ${shown.approvals}\nto sign this browser in to every page at once: desolate ui --open (or --link, to print the link)`,
       );
-    if (values.open === true) openInBrowser(await signinAddress());
+    if (values.open === true) await openInBrowser(signinAddress);
     return EXIT.ok;
   }
   if (verb === "down") {
@@ -684,7 +684,9 @@ const main = async (argv: string[]): Promise<number> => {
       },
       values.json === true,
     );
-    if (values.open === true && url) openInBrowser(url);
+    // The editor's token is its server's own, in the VM: no code here can stand for it, so
+    // the address goes to the browser by a file (browser.ts), never by a command line.
+    if (values.open === true && url) await openInBrowser(() => url);
     return 0;
   }
   if (verb === "approve") {
@@ -698,12 +700,13 @@ const main = async (argv: string[]): Promise<number> => {
     if (values.web === true) {
       // The page's address carries this stack's token: it is the person's to open in a
       // browser on this Mac, and not to paste anywhere else.
-      const { ensureDaemon, tokenAddressesSafe } = await import("./daemon-client.ts");
+      const { ensureDaemon, tokenAddressesSafe, signinAddress } =
+        await import("./daemon-client.ts");
       await ensureDaemon();
       await tokenAddressesSafe();
       const address = (await import("./approve-web.ts")).approveAddress();
       out(`approvals    ${address}`);
-      if (values.open === true) openInBrowser(address);
+      if (values.open === true) await openInBrowser(() => signinAddress("approvals"));
       return EXIT.ok;
     }
     const { approve } = await import("./push.ts");
@@ -832,12 +835,12 @@ const main = async (argv: string[]): Promise<number> => {
     const { ensureGitVm, ensureGitClone } = await import("./git-vm.ts");
     await ensureGitVm(err);
     if (repo) await ensureGitClone(parseRepo(repo)!);
-    const { ensureDaemon, tokenAddressesSafe } = await import("./daemon-client.ts");
+    const { ensureDaemon, tokenAddressesSafe, signinAddress } = await import("./daemon-client.ts");
     await ensureDaemon();
     await tokenAddressesSafe();
     const address = (await import("./git-web.ts")).gitAddress(repo);
     out(`git          ${address}`);
-    if (gitValues.open === true) openInBrowser(address);
+    if (gitValues.open === true) await openInBrowser(() => signinAddress("git", repo));
     return EXIT.ok;
   }
   if (verb === "host-key") {

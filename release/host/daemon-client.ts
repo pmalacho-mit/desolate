@@ -340,17 +340,34 @@ export const ui = async (): Promise<{ dashboard: string; approvals: string }> =>
 };
 
 /** `desolate ui --open`: one address that signs a browser in to the approval page, the git
- *  terminal and the dashboard, then shows the dashboard (signin.ts). Good once, for a minute. */
-export const signinAddress = async (): Promise<string> => {
+ *  terminal and the dashboard, then shows the dashboard (signin.ts). Good once, for a minute.
+ *  `to`: the page it stops on instead (`approve --web --open`, `git --open`). */
+export const signinAddress = async (to?: "approvals" | "git", repo?: string): Promise<string> => {
   await ensureDaemon();
   await tokenAddressesSafe();
-  const reply = await ask({ op: "signin" }, 30_000);
-  if (reply.ok !== true || typeof reply.address !== "string")
+  // Only `ui --open`'s chain asks the root (for the dashboard's code): the other two sign in
+  // while the root is down.
+  const reply = await ask({ op: "signin", to, repo }, 30_000).catch((error: Error) => ({
+    error: error.message,
+  }));
+  if (!("address" in reply) || typeof reply.address !== "string")
     refuse(
       `no sign-in link: ${String(reply.error ?? "the host daemon did not make one")}`,
-      "desolate doctor",
+      "desolate doctor (and desolate bootstrap, if it says the root is not running)",
     );
-  return reply.address as string;
+  return reply.address;
+};
+
+/** Bootstrap, once the pages' tokens are new: the daemon ends every connection open to them. */
+export const signedOut = async () => {
+  const reply = await ask({ op: "signed-out" }, 30_000).catch((error: Error) => ({
+    error: error.message,
+  }));
+  if (!("ok" in reply) || reply.ok !== true)
+    refuse(
+      `the pages' tokens are new, but what a browser had open on them was not ended: ${String(reply.error ?? "the host daemon did not say")}`,
+      "desolate down, then desolate bootstrap",
+    );
 };
 
 /** `desolate events`: the daemon's events, as they come, to `onLine`, for as long as this

@@ -46,6 +46,7 @@ import { refusal, sameSecret } from "../shared/gate.ts";
 import { carriesCredential, cookieValue, signedInPage } from "../shared/page-key.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
 import { signins } from "./signin.ts";
+import { openedPage } from "./browser.ts";
 import type { SecretOps } from "./domains.ts";
 import { ENV_MAX } from "./env-import.ts";
 import type { Choice } from "./env-import.ts";
@@ -889,6 +890,9 @@ const whileAsked = (res: ServerResponse, signal: AbortSignal): AbortSignal => {
 };
 
 export const handler = (backend: Backend, log: (line: string) => void) => {
+  // The pages `--open` left for a browser (browser.ts) that no code spent: removed as this
+  // daemon starts, since the codes in them were the last daemon's.
+  fs.rmSync(path.dirname(openedPage("")), { recursive: true, force: true });
   // What the reviewer says of each text, by the text's own digest: a text listed again under
   // the same nonce is another push, with an account of its own. Asked once per text, in the
   // background, for as long as the text is listed (R4: no deadline here; the person waits, or
@@ -1157,11 +1161,14 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
     // In a tab, the page is the person's: Approve arms only on the pointer's own movement, and
     // everything it shows or does is a same-origin request with its cookie. (The root's user,
     // which serves the dashboard, can already make a push wait here: opening the tab shows it.)
+    // And a sign-in code: `--open` opens it from a file of the person's own (browser.ts), and a
+    // navigation from a file: page is another site's (Chrome and Firefox: Sec-Fetch-Site
+    // cross-site, no Origin; measured). Only this daemon makes codes, 24 random bytes each.
     const toSecrets =
       req.method === "GET" &&
       (url.pathname === "/secrets" ||
         url.pathname === "/editor-defaults" ||
-        (url.pathname === "/" && url.search === "")) &&
+        (url.pathname === "/" && (url.search === "" || url.searchParams.has("signin")))) &&
       req.headers["sec-fetch-mode"] === "navigate" &&
       req.headers["sec-fetch-dest"] === "document";
     const refused = refusal(APPROVE_HOSTNAME, req.headers, asFrame || toSecrets);
@@ -1181,8 +1188,8 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
     const token = approveToken();
     const name = cookieName(token);
     // The first page of `desolate ui --open`'s chain (signin.ts): a code of its own, spent once,
-    // for this page's cookie, and the browser sent on to the git terminal's. Opened by the
-    // command, never by another site: the gate above refused that (only the bare address is).
+    // for this page's cookie, and the browser sent on to the git terminal's (or kept here,
+    // for `approve --web --open`).
     const code = url.searchParams.get("signin");
     if (req.method === "GET" && url.pathname === "/" && code !== null) {
       const next = signins.take("approve", code);
@@ -1192,6 +1199,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
           403,
           "refused: that sign-in link is spent or too old; `desolate ui --open` makes another",
         );
+      fs.rmSync(openedPage(code), { force: true });
       // A page of this origin's own, which keeps its key and sends the browser on.
       return send(res, 200, "text/html; charset=utf-8", signedInPage(token, next), {
         "set-cookie": `${name}=${cookieValue(token)}; HttpOnly; SameSite=Strict; Path=/`,
@@ -2220,7 +2228,7 @@ declare namespace handler {
     >
   >;
   /** `desolate ui --open`'s link: its code, spent once, for the cookie, and on to the git
-   *  terminal's link; the same link again, or another site's, gets nothing */
+   *  terminal's link; the same link again gets nothing */
   export type SignsInByCode = Given<
     [
       HasToken,
@@ -2275,9 +2283,10 @@ declare namespace handler {
       >,
     ]
   >;
-  /** a link another site sends the browser to is refused before its code is looked at (a
-   *  control: the same code, opened by the command, still works after) */
-  export type SignInNotFromAnotherSite = Given<
+  /** the code from a navigation another site's page made, as the file `--open` leaves is to a
+   *  browser; but in a frame of another site's, refused before its code is looked at (the
+   *  control: the same code, as a navigation, still works after) */
+  export type SignInFromAFileNotAFrame = Given<
     [
       HasToken,
       Invoke<
@@ -2302,7 +2311,7 @@ declare namespace handler {
                 host: "desolate-approve.localhost:31581";
                 "sec-fetch-site": "cross-site";
                 "sec-fetch-mode": "navigate";
-                "sec-fetch-dest": "document";
+                "sec-fetch-dest": "iframe";
               };
             },
           ]
@@ -2321,7 +2330,12 @@ declare namespace handler {
             request: {
               method: "GET";
               url: "/?signin=343434343434343434343434343434343434343434343434";
-              headers: { host: "desolate-approve.localhost:31581"; "sec-fetch-site": "none" };
+              headers: {
+                host: "desolate-approve.localhost:31581";
+                "sec-fetch-site": "cross-site";
+                "sec-fetch-mode": "navigate";
+                "sec-fetch-dest": "document";
+              };
             },
           ]
         >,

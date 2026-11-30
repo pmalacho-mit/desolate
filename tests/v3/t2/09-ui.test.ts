@@ -398,9 +398,16 @@ describe("T2 section 4.8: the root UI", () => {
       const location = /<meta name="desolate-next" content="([^"]+)">/.exec(answer.body)?.[1];
       return { answer, next: location ? new URL(location, `http://${url.host}`) : undefined };
     };
-    // Another site cannot start the chain (the command opens it, as no site's).
-    assert.equal((await hop(link, "cross-site")).answer.status, 403, "the first link, from a site");
-    const approve = await hop(link, "none");
+    // A site has no code to start it with: a guess is refused. The command's own link is taken
+    // from a navigation another site's page makes, as the file `--open` leaves is to a browser.
+    const guess = new URL(link);
+    guess.searchParams.set("signin", "a".repeat(48));
+    assert.equal(
+      (await hop(guess, "cross-site")).answer.status,
+      403,
+      "a guessed link, from a site",
+    );
+    const approve = await hop(link, "cross-site");
     assert.equal(approve.answer.status, 200);
     assert.match(
       approve.answer.headers,
@@ -425,7 +432,7 @@ describe("T2 section 4.8: the root UI", () => {
     assert.match(dashboard.answer.body, /<meta name="desolate-next" content="\/">/);
     // Each link once: the same three again get nothing.
     for (const [url, site] of [
-      [link, "none"],
+      [link, "cross-site"],
       [approve.next!, "cross-site"],
       [git.next!, "cross-site"],
     ] as const) {

@@ -49,8 +49,8 @@ import { kind, signClicked } from "./approver.ts";
 import { codeOf, DAEMON_LOCK, LOG, SOCKET } from "./daemon-client.ts";
 import { secretOps } from "./domains.ts";
 import { decide, importEnv } from "./env-import.ts";
-import { handler as gitPage } from "./git-web.ts";
-import { mint } from "./signin.ts";
+import { handler as gitPage, pageOf } from "./git-web.ts";
+import { chain } from "./signin.ts";
 import { hub, pusherEvent, stateEvents } from "./events.ts";
 import type { Event } from "./events.ts";
 import { duplexOf } from "./vm/stream.ts";
@@ -358,6 +358,8 @@ type Entry = Registered & {
   reserved: Set<number>;
   /** Closes its link: its servers, and every connection they took. */
   link: (() => void) | null;
+  /** Ends every connection its link took, its servers kept: its VM stopped running. */
+  dropLinks?: () => void;
   /** When its daemon last answered (Date.now()): what it said is kept a while past a miss. */
   answeredAt: number;
   /** When it was registered (Date.now()), for its watch's first minute (reopenAfter). */
@@ -526,6 +528,69 @@ const REFUSED_MS = 5000;
  *  program of any user's can open them: so far above what a guest needs that a flood must
  *  open this many within the guest's own handshake to keep it off its link. */
 const PROVING_MOST = 1024;
+
+/** The daemon's answer to `signin` (daemon-client.ts, signinAddress): the chain of sign-in
+ *  codes (signin.ts), the host's pages first, a code made only for a page the browser is sent
+ *  to: `approve --web --open` stops at the first, `git --open` at the second, on its
+ *  repository. Only `ui --open`'s goes on to the dashboard, whose code is told to the root
+ *  first (`tellRoot`), as a digest: a chain whose last link would be refused is not handed out. */
+export const signinReply = async (
+  request: { to?: unknown; repo?: unknown },
+  tellRoot: (digest: string) => Promise<unknown>,
+  port: number,
+  set?: Parameters<typeof chain>[4],
+): Promise<Record<string, unknown>> => {
+  const stop = request.to === "approvals" || request.to === "git" ? request.to : null;
+  const dashboard = stop ? "" : randomBytes(24).toString("hex");
+  if (dashboard) {
+    const refused = await tellRoot(createHash("sha256").update(dashboard).digest("hex")).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    if (refused !== null)
+      return { ok: false, error: `the dashboard did not take its sign-in code (${refused})` };
+  }
+  const repoPage = pageOf(new URLSearchParams({ repo: String(request.repo ?? "") }).toString());
+  return { ok: true, address: chain(stop, repoPage, dashboard, port, set) };
+};
+
+/** A workspace's link on its loopback port (vz): a connection is carried once it proves the
+ *  token as the token is when its proof arrives, so one whose handshake straddles a start's
+ *  new token (lima.ts) is refused. `drop` ends every connection it has taken, proven or not:
+ *  the daemon calls it when the VM stops running and before a start makes the token new. */
+export const linkOnPort = (
+  token: () => string | undefined,
+  carry: (client: Socket, rest: Buffer) => void,
+) => {
+  // Every process on this machine can connect to a loopback port. Until it has proved it is
+  // the workspace's, a connection is nobody's: at most PROVING_MOST are in their handshake at
+  // once (shared/link.ts gives each ten seconds), and past that the one that has been at it
+  // longest is closed with no word. The longest, not the newest: another user's program
+  // holding as many silent ones would otherwise keep the workspace off its link.
+  const taken = new Set<Socket>();
+  const proving = new Set<Socket>();
+  const server = createServer((client) => {
+    client.on("error", () => client.destroy());
+    const now = token();
+    if (!now) return client.destroy();
+    if (proving.size >= PROVING_MOST) {
+      const longest = proving.values().next().value!;
+      proving.delete(longest);
+      longest.destroy();
+    }
+    taken.add(client);
+    proving.add(client);
+    client.once("close", () => (taken.delete(client), proving.delete(client)));
+    void acceptLink(client, now)
+      .then((rest) => {
+        proving.delete(client);
+        if (rest === null || token() !== now) return client.destroy();
+        carry(client, rest);
+      })
+      .catch(() => client.destroy());
+  });
+  return { server, drop: () => taken.forEach((client) => client.destroy()) };
+};
 
 /** The most of one answer from the root's state service this host reads: a hard bound
  *  against the root's user, whose service parses what domains send (decisions.md, "the
@@ -1987,6 +2052,14 @@ const serving = async () => {
   watchGitOut(log, (fields) =>
     events.publish(events.host(fields.domain ? "git-delivery-handed" : "git-push-handed", fields)),
   );
+  // Every connection to the three pages (approvals, the git terminal, the dashboard), so that
+  // a bootstrap that makes their tokens new ends what a browser holds open (`signed-out`):
+  // its event streams and the git terminal's, which were let in by the old ones.
+  const pageClients = new Set<Socket>();
+  const page = (client: Socket) => {
+    pageClients.add(client);
+    client.once("close", () => pageClients.delete(client));
+  };
   const onPagesClient = (client: Socket) => {
     client.on("error", () => client.destroy());
     // Waited for as on any other port: no protocol here is one whose server speaks first, so
@@ -1994,6 +2067,7 @@ const serving = async () => {
     // closed after 400 ms, and the page it was opened for then failed to load).
     void heard(silent, client, SILENT_MS).then(({ sniffed, head }) => {
       const route = pagesRoute(sniffed, entries.values());
+      if (route.to === "git" || route.to === "approvals" || route.to === "dashboard") page(client);
       if (route.to === "git") {
         client.setTimeout(30 * 60_000, () => client.destroy());
         client.unshift(head);
@@ -2192,6 +2266,9 @@ const serving = async () => {
     );
     if (entries.get(entry.vm) !== entry) return;
     Object.assign(entry, unasked(entry, Date.now(), running));
+    // Nor its link's connections: whoever proved a token of a VM that has stopped keeps no
+    // path to its proxy until (and past) its next start.
+    if (!running) entry.dropLinks?.();
     // Its VM is no longer running, and nothing else would stop its proxy (proxyGone).
     proxyGone(entry, running, (vm, proxy) => {
       log(`${vm} is no longer running: its proxy on the root is stopped`);
@@ -2264,35 +2341,33 @@ const serving = async () => {
       for (const client of clients) client.destroy();
     };
     // vz: the guest reaches its link through one loopback port on the host, the only one
-    // its confinement allows it.
-    const { hostPort, token } = b.link(entry.vm);
-    if (hostPort) {
-      // Every process on this machine can connect to a loopback port. Only a connection
-      // that opens with this workspace's token is carried; without a token, none is. Until
-      // it has proved it is the workspace's, a connection is nobody's: at most PROVING_MOST
-      // are in their handshake at once (shared/link.ts gives each ten seconds), and past
-      // that the one that has been at it longest is closed with no word, since it is not
-      // known to be the workspace's to tell. The longest, not the newest: another user's
-      // program holding as many silent ones would otherwise keep the workspace off its link
-      // for as long as it liked (it was 64, the link's own bound, and closed the newest).
-      const proving = new Set<Socket>();
-      const tcp = createServer((client) => {
-        if (!took(client) || !token || entry.proxy === null) return client.destroy();
-        if (proving.size >= PROVING_MOST) {
-          const longest = proving.values().next().value!;
-          proving.delete(longest);
-          longest.destroy();
+    // its confinement allows it. Its token is read at each connection, and again as its proof
+    // arrives: each start of the VM makes it new (lima.ts), and this entry may outlive a run.
+    const { hostPort } = b.link(entry.vm);
+    const port = linkOnPort(
+      () => {
+        try {
+          return entry.proxy === null ? undefined : b.link(entry.vm).token;
+        } catch {
+          return undefined;
         }
-        proving.add(client);
-        client.once("close", () => proving.delete(client));
-        void acceptLink(client, token)
-          .then((rest) => {
-            proving.delete(client);
-            if (rest === null || entry.proxy === null) return client.destroy();
-            toProxy(client, rest);
-          })
-          .catch(() => client.destroy());
-      });
+      },
+      (client, rest) => {
+        if (!took(client) || entry.proxy === null) return client.destroy();
+        toProxy(client, rest);
+      },
+    );
+    entry.dropLinks = () => {
+      port.drop();
+      for (const client of clients) client.destroy();
+    };
+    const link = entry.link;
+    entry.link = () => {
+      link?.();
+      port.drop();
+    };
+    if (hostPort) {
+      const tcp = port.server;
       // If something else holds the port (it was free a moment, and another program took
       // it), keep trying while the workspace is ours: the guest will not talk to what does
       // not prove it knows the token (shared/link.ts), but it needs its own host to talk to.
@@ -2893,27 +2968,15 @@ const serving = async () => {
           connection.on("error", stop);
           return;
         } else if (request.op === "signin") {
-          // `desolate ui --open`: the chain of sign-in codes (signin.ts), the host's pages first.
-          // The dashboard's is told to the root first, as a digest: a chain whose last link
-          // would be refused is not handed out.
-          const port = editorHostPort();
-          const dashboard = randomBytes(24).toString("hex");
-          const refused = await toState
-            .ask("signin", { digest: createHash("sha256").update(dashboard).digest("hex") })
-            .then(
-              () => null,
-              (error: Error) => error.message,
-            );
-          if (refused !== null)
-            reply = {
-              ok: false,
-              error: `the dashboard did not take its sign-in code (${refused})`,
-            };
-          else {
-            const git = mint("git", `http://${ROOT_HOSTNAME}:${port}/?signin=${dashboard}`);
-            const approve = mint("approve", `http://${GIT_HOSTNAME}:${port}/?signin=${git}`);
-            reply = { ok: true, address: `http://${APPROVE_HOSTNAME}:${port}/?signin=${approve}` };
-          }
+          reply = await signinReply(
+            request as { to?: unknown; repo?: unknown },
+            (digest) => toState.ask("signin", { digest }),
+            editorHostPort(),
+          );
+        } else if (request.op === "signed-out") {
+          // Bootstrap made the pages' tokens new (retired.ts): what was open on them ends.
+          for (const client of pageClients) client.destroy();
+          reply = { ok: true };
         } else if (request.op === "code") {
           reply = { ok: true, code: CODE };
         } else if (request.op === "stop") {

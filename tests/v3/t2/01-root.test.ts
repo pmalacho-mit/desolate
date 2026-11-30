@@ -3,6 +3,7 @@
 // This tier proves no hypervisor boundary: see tests/v3/t3 for those.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { request } from "node:http";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { bootstrap, git, newStack } from "../lib/harness.ts";
@@ -10,6 +11,54 @@ import type { Stack } from "../lib/harness.ts";
 
 const REPO = "acme/widgets";
 let stack: Stack;
+
+type Answer = { status: number; cookie: string; body: string };
+/** One GET of a page on the stack's port, by its name: its answer, or for a wait, whether it is
+ *  still open (`held`: resolves when the connection ends, with what it had said). */
+const page = (host: string, target: string, headers: Record<string, string> = {}) => {
+  let ended: (answer: Answer & { closed: boolean }) => void = () => {};
+  const done = new Promise<Answer & { closed: boolean }>((resolve) => (ended = resolve));
+  const req = request(
+    {
+      host: "127.0.0.1",
+      port: Number(stack.env.DESOLATE_EDITOR_PORT),
+      path: target,
+      // A connection of its own: the daemon sends a connection to one page by its first
+      // request's name, so one kept for another page would be the wrong page's.
+      agent: false,
+      headers: {
+        host: `${host}:${stack.env.DESOLATE_EDITOR_PORT}`,
+        "sec-fetch-site": "none",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+        ...headers,
+      },
+    },
+    (res) => {
+      let body = "";
+      res.on("data", (chunk) => (body += chunk));
+      res.on("end", () =>
+        ended({
+          status: res.statusCode ?? 0,
+          cookie: String(res.headers["set-cookie"] ?? "").split(";")[0]!,
+          body,
+          closed: false,
+        }),
+      );
+    },
+  );
+  req.on("error", () => ended({ status: 0, cookie: "", body: "", closed: true }));
+  req.on("close", () => ended({ status: 0, cookie: "", body: "", closed: true }));
+  req.end();
+  return done;
+};
+const tokenIn = (name: string) =>
+  fs.readFileSync(path.join(stack.home, "state", name), "utf8").trim();
+const PAGES = [
+  ["desolate-approve.localhost", "approve-token"],
+  ["desolate-git.localhost", "git-token"],
+  ["desolate.localhost", "ui-token"],
+] as const;
 
 describe("T2 phase 1: the root VM", () => {
   before(() => {
@@ -47,7 +96,7 @@ describe("T2 phase 1: the root VM", () => {
     assert.match(first.stdout, /doctor: all checks passed/);
   });
 
-  it("bootstrap is idempotent: the second run changes nothing and says so", () => {
+  it("bootstrap is idempotent: the second run changes nothing and says so", async () => {
     stack.step("bootstrap again");
     // An install from before the host asked on its own socket has the host's token on both
     // sides: a credential nothing reads. Bootstrap removes it; the dashboard's stays (the control).
@@ -62,9 +111,56 @@ describe("T2 phase 1: the root VM", () => {
       { root: true },
     );
     assert.equal(planted.code, 0, planted.stderr);
+    // The pages' tokens are made new at every bootstrap: an address from before opens nothing,
+    // and a wait the approval page's script held open on the old sign-in is ended.
+    // A page with no token yet has nothing old to refuse: the approval page's and the
+    // dashboard's are there by now (bootstrap and `ui` made them); the git terminal's only once
+    // something has used it, so it is checked when it is there, and with an invented one after.
+    const opened = [];
+    for (const [host] of PAGES) opened.push(`${host}: ${(await page(host, "/")).status}`);
+    const before = PAGES.filter(([, file]) =>
+      fs.existsSync(path.join(stack.home, "state", file)),
+    ).map(([host, file]) => [host, tokenIn(file)] as const);
+    assert.deepEqual(
+      before.map(([host]) => host).filter((host) => host !== "desolate-git.localhost"),
+      ["desolate-approve.localhost", "desolate.localhost"],
+      `the two pages that have a token by now (the pages, opened: ${opened.join(", ")})`,
+    );
+    for (const [host, token] of before)
+      assert.equal((await page(host, `/?tkn=${token}`)).status, 200, `control: ${host} takes it`);
+    const signedIn = await page("desolate-approve.localhost", `/?tkn=${before[0]![1]}`);
+    const key = /<meta name="desolate-key" content="([0-9a-f]{64})">/.exec(signedIn.body)![1]!;
+    const asScript = {
+      cookie: signedIn.cookie,
+      "x-desolate-key": key,
+      "sec-fetch-site": "same-origin",
+    };
+    const { tag } = JSON.parse(
+      (await page("desolate-approve.localhost", "/pending", asScript)).body,
+    ) as { tag: string };
+    let waitEnded = false;
+    const wait = page("desolate-approve.localhost", `/pending?since=${tag}`, asScript).then(
+      (answer) => ((waitEnded = true), answer),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.equal(waitEnded, false, "control: the page's wait is held open");
     const second = bootstrap(stack);
     assert.equal(second.code, 0, second.stderr);
     assert.match(second.stdout, /nothing changed/);
+    assert.match(second.stdout, /^ {2}= the pages' tokens are made new at every bootstrap/m);
+    for (const [host, token] of before)
+      assert.equal((await page(host, `/?tkn=${token}`)).status, 403, `${host}: the old token`);
+    assert.equal(
+      (await page("desolate-git.localhost", `/?tkn=${"5".repeat(48)}`)).status,
+      403,
+      "the git terminal: a token that is not its own",
+    );
+    assert.equal((await wait).closed, true, "the wait held on the old sign-in is ended");
+    assert.equal(
+      (await page("desolate-approve.localhost", "/pending", asScript)).status,
+      401,
+      "and the old sign-in opens nothing",
+    );
     assert.doesNotMatch(second.stdout, /^ {2}\+ /m, "no step may report a change");
     assert.equal(fs.existsSync(hostToken), false, "the Mac's host token is removed");
     assert.ok(
