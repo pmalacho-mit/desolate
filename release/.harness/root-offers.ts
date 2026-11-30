@@ -127,3 +127,40 @@ export const aCloneOfAcmeApp = () => {
   const c = sh(["commit-tree", tree, "-p", b, "-m", "c"]);
   return { a, b, s, c };
 };
+
+/** What the forge said of the last push pushesLand let through: awaited by a test before it
+ *  looks at what the push left. */
+let landing: Promise<unknown> = Promise.resolve();
+export const landed = () => landing.then(() => true);
+
+/** raw-push.ts with every push landing as soon as it is asked for: no approval, no keyring, no
+ *  pusher; only what a push does once the forge took it (`pushed`), with the domain it was
+ *  asked for. For a test of who asks, and with what.
+ *  @standsIn release/root/raw-push.ts pushCommit
+ *  @realIn T2 04-offers, "a push withdraws every domain's offer of the branch whose work it pushed" */
+export const pushesLand = async (
+  importOriginal: () => Promise<typeof import("../root/raw-push.ts")>,
+) => {
+  const real = await importOriginal();
+  const pushCommit: typeof real.pushCommit = (...[repo, commit, branch, , , say, , domain]) => {
+    const done = real.pushed(repo, commit, branch, commit, say, domain).then(() => null);
+    landing = done;
+    return done;
+  };
+  return { ...real, pushCommit };
+};
+
+/** outbox.ts with the domain `dev` holding acme/app's fix at b (aCloneOfAcmeApp), as its
+ *  workspaces wrote it out.
+ *  @standsIn release/root/outbox.ts branchesOf
+ *  @realIn T2 04-offers */
+export const devHasFixAtB = async (
+  importOriginal: () => Promise<typeof import("../root/outbox.ts")>,
+) => {
+  const real = await importOriginal();
+  const branchesOf: typeof real.branchesOf = (slug, repos) =>
+    slug === "dev" && repos.includes("acme/app")
+      ? [{ repo: "acme/app", branch: "fix", commit: "e9a7226230fa87012e3b560af804587d2acddd4b" }]
+      : [];
+  return { ...real, branchesOf };
+};
