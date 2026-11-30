@@ -353,13 +353,14 @@ print(json.dumps({"sent": r.path + " " + json.dumps(r.headers.l) + " " + (r.cont
       if (which === "path" || which === "streamed")
         assert.match(got.audit, /"route": "\/botTELEGRAM-BOT-TOKEN\//);
     });
-  it("control: the add-on as it was audited the path after the value was put in", () => {
+  // The control is made from this add-on, not read from another commit: a test that needs
+  // the tree as it was passes only until its own change is merged.
+  it("control: without the route kept from before the value was put in, the audit line holds the value", () => {
+    const source = fs.readFileSync(ADDON, "utf8");
+    const kept = 'flow.metadata.setdefault("desolate-route", flow.request.path)';
+    assert.ok(source.includes(kept), "the add-on keeps the route as it was asked");
     const old = path.join(run, "old_addon.py");
-    const shown = spawnSync("git", ["show", "origin/main:release/root/proxy/secrets_addon.py"], {
-      encoding: "utf8",
-    });
-    assert.equal(shown.status, 0, shown.stderr);
-    fs.writeFileSync(old, shown.stdout);
+    fs.writeFileSync(old, source.replace(kept, "pass"));
     assert.ok(hooks(old, "path").audit.includes(VALUE), "the old order wrote the value");
   });
 });
