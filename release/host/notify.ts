@@ -7,6 +7,7 @@
 // as an argument, never as script.
 import { spawn } from "node:child_process";
 import { printable } from "../shared/text.ts";
+import { followEvents } from "./daemon-client.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
@@ -266,7 +267,6 @@ const show = (n: Notice) => {
 };
 
 export const notify = async (out: (line: string) => void) => {
-  const { followEvents } = await import("./daemon.ts");
   const said = new Map<string, number>();
   out(
     "desolate notify: notifications for pushes waiting, offers, agents asking for you, and pushes. Ctrl-C stops.",
