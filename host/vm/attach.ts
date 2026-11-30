@@ -6,7 +6,7 @@
 // screen needs (host/terminal-filter.ts), as `desolate exec` and `desolate agent attach`
 // already did; to a pipe or a file, it is passed as it is.
 import { spawn } from "node:child_process";
-import { terminalFilter } from "../terminal-filter.ts";
+import { resetOnExit, screenOf, terminalFilter } from "../terminal-filter.ts";
 import type { Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 
 /** The child's stdio: the terminal (stdin) always its own; stdout and stderr piped here, to be
@@ -40,21 +40,18 @@ export const attachFiltered = (
   const out = process.stdout.isTTY,
     err = process.stderr.isTTY;
   const child = spawn(command, args, { stdio: stdioFor(out, err), env: env ?? process.env });
-  const shown = terminalFilter(),
-    said = terminalFilter();
-  let drew = false;
-  if (out)
-    child.stdout!.on("data", (chunk: Buffer) => {
-      const passed = shown(chunk);
-      drew ||= passed.includes(0x1b);
-      process.stdout.write(passed);
-    });
+  // One terminal, one idea of what it was left in, and one reset: at the end, or on the way out.
+  const screen = screenOf();
+  const shown = terminalFilter(screen),
+    said = terminalFilter(screen);
+  const settle = resetOnExit(shown, out ? 1 : 2);
+  if (out) child.stdout!.on("data", (chunk: Buffer) => process.stdout.write(shown(chunk)));
   if (err) child.stderr!.on("data", (chunk: Buffer) => process.stderr.write(said(chunk)));
   return new Promise((resolve) =>
     child.on("close", (code) => {
-      // A full-screen program's modes, off again: the terminal is the person's shell's. (Only
-      // after one that sent escapes at all: plain output changed no mode.)
-      if (out && drew) process.stdout.write(shown.reset());
+      // A full-screen program's modes, off again: the terminal is the person's shell's. (After
+      // plain output, which changed nothing, reset() is empty.)
+      settle();
       resolve(code ?? 1);
     }),
   );

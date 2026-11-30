@@ -16,6 +16,10 @@ const term = new Terminal({
   cursorBlink: true, allowProposedApi: false, macOptionIsMeta: true,
   fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 13,
   linkHandler: { activate: () => {}, allowNonHttpProtocols: false },
+  // Every cell's text is drawn readable on its background, whatever colours a diff asks for:
+  // text in its background's colour (38;5;16 on this black) would hide a line from the
+  // person reading it. 4.5:1 is WCAG AA, as the dashboard's diff (tests/v3/t1/contrast.test.ts).
+  minimumContrastRatio: 4.5,
 });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
