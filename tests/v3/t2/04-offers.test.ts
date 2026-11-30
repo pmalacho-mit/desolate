@@ -3164,8 +3164,24 @@ echo "=====waits"; cat /tmp/waits.lines`,
         "--expect",
         tip,
       );
+    /** Every push waiting for the person refused, as the approval page's Refuse does: `desolate
+     *  approve` asks about them in its own order, so one an earlier test left waiting would be
+     *  the one answered. */
+    const refuseWaiting = async () => {
+      const rootctl = (op: string, args: Record<string, unknown> = {}) =>
+        JSON.parse(
+          stack.inRoot(
+            ["node", "--disable-warning=ExperimentalWarning", "/desolate/release/root/rootctl.ts"],
+            { input: JSON.stringify({ op, args }) },
+          ).stdout,
+        ).result as unknown;
+      for (const waiting of rootctl("approvals.pending") as { message: string }[])
+        rootctl("approvals.refuse", { message: waiting.message });
+      assert.ok(await nothingWaits(), stack.quiet("approve").stdout);
+    };
     /** A raw `git push` in the root's terminal, approved on the host; waited for to its end. */
     const rawPush = async (branch: string, tip: string) => {
+      await refuseWaiting();
       inRootClone("git fetch -q dev");
       const push = await rawPushWaiting(`${tip}:refs/heads/${branch}`, branch);
       const approved = stack.person("Type the branch name", branch, "approve");
@@ -3269,5 +3285,7 @@ echo "=====waits"; cat /tmp/waits.lines`,
     assert.equal(forgeRefs("acme/widgets")["moot-f"], moved, "nothing was pushed");
     assert.deepEqual(offered("dev", "moot-f"), [f], "dev's offer stays");
     assert.deepEqual(offered("other", "moot-f"), [f], "and other's");
+    // Nothing of this case is left waiting for what comes after it.
+    assert.ok(await nothingWaits(), stack.quiet("approve").stdout);
   });
 });
