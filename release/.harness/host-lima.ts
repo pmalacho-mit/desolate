@@ -127,19 +127,6 @@ export const confinement = async (backend: Backend, spec: VmSpec): Promise<strin
   );
 };
 
-/** A VM an older desolate made: its record has no link token. */
-export const madeWithoutLinkToken = (name: string) => {
-  fs.mkdirSync(path.join(limaHome(), name), { recursive: true });
-  fs.writeFileSync(
-    path.join(limaHome(), name, "desolate.json"),
-    JSON.stringify({
-      spec: { name, role: "workspace", egress: "none", shares: [], sockets: [], labels: {} },
-      sshPort: 60022,
-      linkPort: 60023,
-    }),
-  );
-};
-
 /** A pid that names no process: a child's, once it has exited (checked, in case another
  *  process took the number at once). */
 const gonePid = (): number => {
@@ -713,8 +700,9 @@ export const afterState = async (
 /** A session's line (lima.ts sessionLine) for `argv` and `options`, run as sshd runs a
  *  command: `/bin/sh -c <line>`, with SHELL a stand-in login shell, which refuses anything but
  *  `-l`, writes down that it was started, and is /bin/sh. `<home>` in a `cwd` is the test's
- *  home (the folder is made), and is written so in what comes back. What the line printed,
- *  split at NULs, its code, and whether it started SHELL. */
+ *  home (the folder is made), and `<100k>` in `argv` an argument of 100 KiB; both are written
+ *  so in what comes back. What the line printed, split at NULs, its code, and whether it
+ *  started SHELL. */
 export const lineRan = async (
   argv: string[],
   options: { env?: Record<string, string>; cwd?: string } = {},
@@ -731,7 +719,9 @@ export const lineRan = async (
   );
   const cwd = options.cwd?.split("<home>").join(fs.realpathSync(home()));
   if (cwd) fs.mkdirSync(cwd, { recursive: true });
-  const line = sessionLine(argv, { ...options, ...(cwd ? { cwd } : {}) });
+  const big = "x".repeat(100 * 1024);
+  const words = argv.map((arg) => arg.split("<100k>").join(big));
+  const line = sessionLine(words, { ...options, ...(cwd ? { cwd } : {}) });
   const ran = spawnSync("/bin/sh", ["-c", line], {
     env: { ...process.env, SHELL: login },
     encoding: "utf8",
@@ -740,7 +730,11 @@ export const lineRan = async (
   const said =
     ran.stdout === ""
       ? []
-      : ran.stdout.split("\0").map((word) => word.split(fs.realpathSync(home())).join("<home>"));
+      : ran.stdout
+          .split("\0")
+          .map((word) =>
+            word.split(fs.realpathSync(home())).join("<home>").split(big).join("<100k>"),
+          );
   if (said.at(-1) === "") said.pop();
   return { said, code: ran.status ?? 128, shell: fs.existsSync(noted) };
 };
