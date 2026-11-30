@@ -1349,8 +1349,9 @@ caches (C2, C4), so each workspace builds its own environment; compose specs' po
 forwarded. Features and compose are untested: the sandbox has no registry. The tests build
 their image inside the VM from the VM's own files (`tests/v3/lib/devimage.sh`).
 
-Since (2026-11-13, on the M1; `HANDOFF.md` 2f): templates and caches exist, and a compose
-spec's primary service is given what a single container is given, but for the network. Its
+Since (2026-11-13, on the M1; the first pass's handoff, 2f, in history at `fd5107b6`):
+templates and caches exist, and a compose spec's primary service is given what a single
+container is given, but for the network. Its
 network stays its own, because its services find each other by name; the VM reaches into it
 through a relay in that service (`svcnet.ts`, on a unix socket in `/run/desolate`), and wsd
 mirrors its listeners and its `service:port` forwards onto the VM's loopback (`bridge.ts`).
@@ -1362,8 +1363,9 @@ network (it loses its neighbours' names), and connecting to service addresses fr
 change when a service is made again). Docker inside the devcontainer: docker-outside-of-docker
 is the one to recommend; the VM is the boundary, so the devcontainer driving the VM's daemon
 gives up nothing that docker-in-docker would keep, and docker-in-docker costs a privileged
-service, a second daemon and a second image store (measured in `HANDOFF.md` 2f). In a
-single-container spec it is worse: on the VM's network the nested daemon shares the VM's
+service, a second daemon and a second image store (measured in the first pass's handoff, 2f,
+in history at `fd5107b6`). In a single-container spec it is worse: on the VM's network the
+nested daemon shares the VM's
 `docker0` and hands out the addresses the VM's daemon does (measured: the same two
 addresses given twice).
 
@@ -1398,7 +1400,8 @@ Section 4.8's requirements, and how each came out:
   Content-Length (the relay that carries a connection into a VM holds it open until the
   caller closes, half a second with socat). (Since 2026-11-23 the service is dialed when
   asked, a dial being 8 ms: "The rationing goes", below.)
-- **It is a page, not an extension.** See `spec-progress.md`.
+- **It is a page, not an extension.** See the first pass's progress notes
+  (`docs/v3/spec-progress.md`, in history at `fd5107b6`).
 - **On the Mac (vz)**, measured on the M1 with five workspaces running: `/state` through the
   forwarder in 1.7 ms (median of 6; one of 92 ms), against the 300 ms budget; a status a
   workspace set reached the event stream 587, 55 and 46 ms after the command that set it

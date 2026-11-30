@@ -39,8 +39,8 @@ in its own devcontainer, with `DESOLATE_WORKSPACE=1` in the environment. That me
   in your status (`desolate status set orange "needs the Mac user: <what, and why>"`).
 
 [`release/docs/developing-desolate.md`](release/docs/developing-desolate.md) has the
-person's side: setting up the workspace, the push, the pull on the Mac, and which restart a
-change needs.
+person's side (setting up the workspace, the push, the pull on the Mac, which restart a change
+needs, where each log is) and a map of the code: which side runs each file, as which user.
 
 ## The repository
 
@@ -51,8 +51,8 @@ change needs.
   and `transcripts/`.
 - [`move-to-vms.md`](move-to-vms.md): the design. [`docs/v3/decisions.md`](docs/v3/decisions.md):
   what was decided and measured. [`release/docs/incidents.md`](release/docs/incidents.md):
-  ways desolate was wrong. (`docs/v3/HANDOFF.md` is a record of the first pass, made in a
-  cloud sandbox. Where it and this file disagree about what was tested, this file is newer.)
+  ways desolate was wrong.
+- Which files make up a feature, and which suites and docs cover it: `tests/v3/features.ts`.
 - The principles, P1 to P6, are at the end of [`release/README.md`](release/README.md).
   Every change keeps them.
 
@@ -98,47 +98,32 @@ layout). `release/` is what ships: the `release` branch is that folder, publishe
   editing outside an editor, `make format`; T1 fails on a file that is not formatted. With
   the editor open on the repository, `node suede.vsix.format-on-save/cli.mjs format <files>`
   has it format exactly those (its README says how).
-- **Comments say why**, in plain sentences, and record what was measured. Transcripts record
-  every message a person sees. A changed message is a reviewed change.
+- **Comments say why**, in plain sentences. Keep a measurement (the number, and where it was
+  measured) and the symptom that explains a line ("a browser without this page's cookie opened
+  it"). Leave out the date, the ticket, the review or tier it came from, and how the code used
+  to be: git keeps the history (`git log -S`), and a comment says what the code does now.
+- **Transcripts record every message a person sees.** A changed message is a reviewed change.
 
 ## Testing from inside the workspace
 
 ```bash
-make test                                    # T1: tsc, node tests, in-source tests. About 2 min on an M1, 70 s of it Vitest
-docker build -t desolate/base:latest -f release/image/Dockerfile release   # once per VM, 90 s
+make test                                    # T1: about two minutes
 tests/v3/run.sh affected                     # T1, then the T2 suites this change touches
-tests/v3/run.sh t2                           # T2: the whole stack in containers, three suites at a time. About 12 min
+tests/v3/run.sh t1 tests/v3/t1/names.test.ts release/shared/names.ts   # only these: seconds
 ```
 
-While you work, run `run.sh affected`: it maps the files you changed to the suites that test
-them (`tests/v3/features.ts`). Run the whole of T2 before a change goes into `main`, and T4 too
-when it touches a boundary.
+Run `run.sh affected` while you work, the whole of T2 before a change goes into `main`, and
+T4 too when it touches a boundary. One T2 suite, watching a file, the base image T2 needs,
+each tier's time and what it proves, and what a failed suite leaves to read:
+[`tests/v3/README.md`](tests/v3/README.md).
 
-One test file, while you change what it tests (each tier refuses a file that is not its own).
-Not `vitest watch`: after an edit it reruns the in-source tests it made before it, and passes.
-
-```bash
-tests/v3/run.sh t1 tests/v3/t1/names.test.ts       # one T1 file's node tests: under a second
-node --test --watch tests/v3/t1/names.test.ts      # the same, again on each save
-tests/v3/run.sh t1 release/shared/names.ts         # one file's in-source tests (or a folder's): seconds
-node_modules/.bin/vitest run release/shared/names.ts -t isBranch   # one namespace of them
-tests/v3/run.sh t2 tests/v3/t2/04-offers.test.ts   # one T2 suite, in a workspace: minutes
-```
-
-- A transcript that changed fails its suite and leaves `<name>.txt.actual` beside it. Read the
-  diff; if it is right, run again with `UPDATE_TRANSCRIPTS=1`.
 - T2's "VMs" are containers on the workspace VM's real Linux Docker. That is faster than on
   the Mac, and isolates nothing. A T2 pass is never proof of a boundary.
 - **An inner stack** for anything a browser shows: see "An inner stack, and its pages in your
-  browser" in developing-desolate.md. Its pages open in the person's browser on the Mac.
+  browser" in developing-desolate.md. Its pages open in the person's browser on the Mac. For
+  how a page looks, `tests/v3/demo/preview.ts` serves it from fixtures with no stack.
 - `.devcontainer/setup-test-tools.sh` installed shellcheck, jq, TypeScript and an arm64
   Chromium (Playwright's) when the container was made.
-
-T2 inside a workspace passed **189 of 189** on 2026-11-21 (on the owner's M1). Some tests
-are known to be flaky there (#211 is finding why); any other failure is yours to look at. Three
-that used to fail there were the tests' own (a nested editor taken for a leak, a log read
-before it was written, a diff read before its colours came), and one was desolate's (a
-secrets proxy that was not running, said to be another program's): all fixed.
 
 The tiers' checks that read a page drive headless Chrome over its DevTools protocol
 (`tests/v3/lib/browser.ts`) and wait for what they assert. The end-to-end tiers run with no
@@ -152,16 +137,13 @@ table, feature by feature.
 
 **Tested**
 
-- **T1:** all of it, on the Mac (on 2026-11-21: 291 node tests, and 1,932 in-source tests in
-  119 files) and, earlier, inside a workspace.
-- **T2:** 189 tests in 20 suites, all passing inside a workspace on 2026-11-21, the way to run
-  it from a Mac ([T2 from a Mac](tests/v3/README.md#t2-from-a-mac-run-it-in-a-desolate-workspace)).
-  Under Colima on the Mac (2026-11-17), 123 of the 142 there were then: every failure in `05`,
-  `07` or `08`, which cannot pass there.
-- **T4** (`tests/v3/run.sh t4`, about 5 minutes, on the Mac), 24 of 24 on 2026-11-21:
-  read-only shares and forced egress against root in the VM (TCP, UDP, DNS, ICMP), no path
-  between domains, an offer over a real share, a share swapped for a link as its VM starts, a
-  push from the real root VM, a spawn from a real VM, the editor, a secret, compose.
+- **The tiers** ([what each proves, and how long it takes](tests/v3/README.md)): T1 on the
+  Mac and inside a workspace; T2 inside a workspace, which is how it is run from a Mac
+  ([T2 from a Mac](tests/v3/README.md#t2-from-a-mac-run-it-in-a-desolate-workspace)): under
+  Colima, `05`, `07` and `08` cannot pass; T4 on the Mac: read-only shares and forced egress
+  against root in the VM (TCP, UDP, DNS, ICMP), no path between domains, an offer over a real
+  share, a share swapped for a link as its VM starts, a push from the real root VM, a spawn
+  from a real VM, the editor, a secret, compose, each VM's own ssh host key.
 - **Upgrades, by hand on the M1:**
   - `git pull` then `desolate bootstrap` kept every piece of state, and re-provisioned the base
     and root VMs in place.

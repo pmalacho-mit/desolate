@@ -540,9 +540,8 @@ Application Firewall's own strings):
 - Everything desolate listens on is your Mac's loopback (`127.0.0.1` and `::1`): the dashboard, the
   editors, dev servers, each workspace's link. The macOS firewall does not apply to loopback,
   so Deny changes nothing for desolate.
-- desolate's VMs forward nothing onto your Mac by themselves: every desolate VM refuses
-  Lima's own port forwarding, on every address, TCP and UDP, and `desolate doctor` checks
-  it ("VMs forward nothing by themselves").
+- desolate's VMs forward nothing onto your Mac by themselves: every desolate VM is made with
+  Lima's own port forwarding turned off, on every address, TCP and UDP.
 - What raises this dialog is a `limactl` binding a port on *all* interfaces, which
   desolate's VMs were shown not to do (on the M1, every kind of listener in a workspace
   was tried). Another Lima instance does: Colima, which the tests use for Docker,
