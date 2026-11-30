@@ -173,6 +173,51 @@ describe("T1 the CLI's flags", { concurrency: 4 }, () => {
     assert.match(versionOf(dir), /, with local changes, from /);
   });
 
+  it("a transcript's version line is the same on every run, in each shape; other lines are left", async () => {
+    const { versionOf } = await import("../../../release/host/bootstrap.ts");
+    const { versionScrubbed } = await import("../lib/harness.ts");
+    const known = "desolate <id> (<time>)<changes> from <release>";
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "desolate-version scrub-"));
+    after(() => fs.rmSync(repo, { recursive: true, force: true }));
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        encoding: "utf8",
+      });
+    const dir = path.join(repo, "release");
+    // Not a checkout yet: git's reason, whatever this machine's git says, is one placeholder.
+    fs.mkdirSync(dir);
+    assert.equal(
+      versionScrubbed(versionOf(dir)),
+      "desolate, from <release>: which commit is not known (<why>)",
+    );
+    fs.writeFileSync(path.join(dir, "a.ts"), "1\n");
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    // As T4 has it: a detached commit, and a test's .actual file beside release/.
+    git("checkout", "-q", "--detach");
+    fs.writeFileSync(path.join(repo, "t.txt.actual"), "");
+    const clean = versionOf(dir);
+    fs.writeFileSync(path.join(dir, "a.ts"), "2\n");
+    const dirty = versionOf(dir);
+    assert.notEqual(clean, dirty);
+    for (const line of [clean, dirty, (await run("--version")).stdout.trim()])
+      assert.equal(
+        versionScrubbed(`  ok   a check\n${line}\ndoctor: done.`),
+        `  ok   a check\n${known}\ndoctor: done.`,
+      );
+    // Control: a line that is not the version line is not touched.
+    for (const other of ["desolate: 0123456789ab (x) from y", "desolate 0123456789ab is up"])
+      assert.equal(versionScrubbed(other), other);
+    // And the transcripts hold it as the rule writes it.
+    for (const file of fs.readdirSync(path.join(RELEASE, "../tests/v3/transcripts")))
+      for (const line of fs
+        .readFileSync(path.join(RELEASE, "../tests/v3/transcripts", file), "utf8")
+        .split("\n")
+        .filter((line) => /^desolate(?: <id>|,) /.test(line)))
+        assert.equal(line, known, file);
+  });
+
   it("-h after -- is the other program's, not desolate's", async () => {
     // `exec` with no stack fails reaching it: it went past its flags, and did not print help.
     const result = await run("exec", "acme/w1", "--", "ls", "-h");

@@ -139,6 +139,7 @@ type Flags = { values: Record<string, unknown>; positionals: string[] };
 const flags = (
   argv: string[],
   options: Record<string, { type: "boolean" | "string"; multiple?: boolean }>,
+  verb?: string,
 ): Flags => {
   try {
     return parseArgs({
@@ -148,7 +149,12 @@ const flags = (
       strict: true,
     }) as Flags;
   } catch (error) {
-    throw new Refusal((error as Error).message, "desolate help", EXIT.usage);
+    // The fix is the verb's own lines of the help, not all of it.
+    throw new Refusal(
+      (error as Error).message,
+      verb ? `desolate ${verb} --help` : "desolate help",
+      EXIT.usage,
+    );
   }
 };
 
@@ -177,9 +183,18 @@ declare namespace flags {
       positionals: ["acme"];
     }
   >;
-  /** a flag the command does not take is a usage error (exit 64) that points at the help, never
-   *  a word passed on; a string flag with no value is not read as a boolean */
+  /** a flag the command does not take is a usage error (exit 64) that points at the verb's
+   *  help (all of it, with no verb named), never a word passed on; a string flag with no value
+   *  is not read as a boolean */
   export type Refuses = [
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [f: typeof flags, args: [argv: ["acme", "--force"], options: {}, verb: "up"]]
+      >,
+      "matches",
+      { fix: "desolate up --help"; code: 64 }
+    >,
     Expect<
       Invoke<typeof refusalOf, [f: typeof flags, args: [argv: ["acme", "--force"], options: {}]]>,
       "matches",
@@ -282,6 +297,8 @@ declare namespace helpFor {
 const main = async (argv: string[]): Promise<number> => {
   const [first, ...rest] = argv;
   const verb = first === "--version" ? "version" : first;
+  const parse = (args: string[], options: Parameters<typeof flags>[1]) =>
+    flags(args, options, verb);
   if (!verb || verb === "help" || verb === "--help" || verb === "-h") {
     out(HELP);
     return verb ? EXIT.ok : EXIT.usage;
@@ -302,7 +319,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "version") {
-    flags(rest, {});
+    parse(rest, {});
     out((await import("./bootstrap.ts")).versionOf());
     return EXIT.ok;
   }
@@ -317,7 +334,7 @@ const main = async (argv: string[]): Promise<number> => {
       "desolate bootstrap   (5 to 10 minutes the first time)",
     );
   if (verb === "bootstrap") {
-    const { values } = flags(rest, {
+    const { values } = parse(rest, {
       forge: { type: "string" },
       "forge-known-hosts": { type: "string" },
     });
@@ -332,17 +349,17 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "doctor") {
-    const { values } = flags(rest, {});
+    const { values } = parse(rest, {});
     const { doctor } = await import("./bootstrap.ts");
     return (await doctor(out, values.json === true)) === 0 ? EXIT.ok : EXIT.failed;
   }
   if (verb === "destroy") {
-    const { values } = flags(rest, { all: { type: "boolean" } });
+    const { values } = parse(rest, { all: { type: "boolean" } });
     const { destroy } = await import("./bootstrap.ts");
     return (await destroy({ all: values.all === true }, out)).length === 0 ? EXIT.ok : EXIT.failed;
   }
   if (verb === "clone") {
-    const { values, positionals } = flags(rest, {
+    const { values, positionals } = parse(rest, {
       "no-push": { type: "boolean" },
       anonymous: { type: "boolean" },
       domain: { type: "string" },
@@ -366,25 +383,25 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "fetch") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { fetch } = await import("./repos.ts");
     await fetch(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "keys") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { keys } = await import("./repos.ts");
     await keys(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "repos") {
-    const { values } = flags(rest, {});
+    const { values } = parse(rest, {});
     const { repos } = await import("./repos.ts");
     await repos(out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "domain") {
-    const { values, positionals } = flags(rest, {
+    const { values, positionals } = parse(rest, {
       title: { type: "string" },
       repo: { type: "string", multiple: true },
       max: { type: "string" },
@@ -409,7 +426,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "net" && rest[0] === "log") {
-    const { values, positionals } = flags(rest.slice(1), { last: { type: "string" } });
+    const { values, positionals } = parse(rest.slice(1), { last: { type: "string" } });
     const { netLog } = await import("./domains.ts");
     await netLog(positionals[0], values, out);
     return EXIT.ok;
@@ -420,7 +437,7 @@ const main = async (argv: string[]): Promise<number> => {
     const dash = rest.indexOf("--");
     const own = dash >= 0 ? rest.slice(0, dash) : rest;
     const command = dash >= 0 ? rest.slice(dash + 1) : [];
-    const { values, positionals } = flags(own, {
+    const { values, positionals } = parse(own, {
       name: { type: "string" },
       checkout: { type: "string", multiple: true },
       branch: { type: "string" },
@@ -450,7 +467,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if ((verb === "status" || verb === "board") && rest.some((arg) => !arg.startsWith("-"))) {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { status } = await import("./status.ts");
     await status(positionals[0], out, values.json === true, async () => {
       const { ports } = await import("./daemon-client.ts");
@@ -459,13 +476,13 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "list" || verb === "status" || verb === "board") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { list } = await import("./workspaces.ts");
     await list(out, values.json === true, positionals[0]);
     return EXIT.ok;
   }
   if (verb === "resize") {
-    const { values, positionals } = flags(rest, {
+    const { values, positionals } = parse(rest, {
       cpus: { type: "string" },
       memory: { type: "string" },
       disk: { type: "string" },
@@ -479,7 +496,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "stop" || verb === "start" || verb === "rm") {
-    const { values, positionals } = flags(
+    const { values, positionals } = parse(
       rest,
       verb === "rm" ? { "if-clean": { type: "boolean" }, "if-pushed": { type: "boolean" } } : {},
     );
@@ -493,7 +510,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "offers") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     if (positionals[0] === "dismiss") {
       const [, domain, repo, branch] = positionals;
       if (!domain || !repo || !branch)
@@ -514,13 +531,13 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "branches") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { branches } = await import("./push.ts");
     await branches(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "review") {
-    const { values, positionals } = flags(rest, {
+    const { values, positionals } = parse(rest, {
       diff: { type: "boolean" },
       against: { type: "string" },
     });
@@ -540,7 +557,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "push") {
-    flags(rest, {
+    parse(rest, {
       expect: { type: "string" },
       squash: { type: "boolean" },
       replace: { type: "boolean" },
@@ -549,7 +566,7 @@ const main = async (argv: string[]): Promise<number> => {
     return push(rest);
   }
   if (verb === "ui") {
-    const { values } = flags(rest, { open: { type: "boolean" }, link: { type: "boolean" } });
+    const { values } = parse(rest, { open: { type: "boolean" }, link: { type: "boolean" } });
     const { ui, signinAddress } = await import("./daemon-client.ts");
     // One link for all three pages (signin.ts), each signed in until the browser quits: opened
     // (--open), or printed for a browser of your choosing (--link). Good once, for a minute.
@@ -567,7 +584,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "down") {
-    if (flags(rest, {}).positionals.length > 0)
+    if (parse(rest, {}).positionals.length > 0)
       refuse(
         "desolate down takes no arguments: it stops every VM (and removes nothing)",
         "desolate down",
@@ -578,7 +595,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "settings") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const { settings } = await import("./settings.ts");
     await settings(positionals, values.json === true, out);
     return EXIT.ok;
@@ -591,7 +608,7 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "editor" && rest[0] === "defaults") {
     // desolate editor defaults [--json] | set <key> <value> | unset <key> | replace (stdin) | reset
-    const { values, positionals } = flags(rest.slice(1), {});
+    const { values, positionals } = parse(rest.slice(1), {});
     const d = await import("./editor-defaults.ts");
     const [action, key, ...value] = positionals;
     const how =
@@ -656,7 +673,7 @@ const main = async (argv: string[]): Promise<number> => {
     refuse(`'editor defaults ${action}' is not understood`, how, EXIT.usage);
   }
   if (verb === "editor") {
-    const { values, positionals } = flags(rest, { open: { type: "boolean" } });
+    const { values, positionals } = parse(rest, { open: { type: "boolean" } });
     const { editor } = await import("./workspaces.ts");
     let url = "";
     await editor(
@@ -671,7 +688,7 @@ const main = async (argv: string[]): Promise<number> => {
     return 0;
   }
   if (verb === "approve") {
-    const { values } = flags(rest, {
+    const { values } = parse(rest, {
       selftest: { type: "boolean" },
       web: { type: "boolean" },
       open: { type: "boolean" },
@@ -695,7 +712,7 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "events") {
     // JSON lines, one per event, until stopped: for a script to act on (events.ts says how
     // far each kind of event can be believed).
-    const { values } = flags(rest, { replay: { type: "string" } });
+    const { values } = parse(rest, { replay: { type: "string" } });
     const replay = values.replay === undefined ? 0 : Number(values.replay);
     if (!Number.isInteger(replay) || replay < 0)
       refuse("--replay takes a number", "desolate events --replay 20", EXIT.usage);
@@ -711,7 +728,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "issues" || verb === "issue") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const issues = await import("./issues.ts");
     if (verb === "issues") await issues.list(out, values.json === true);
     else if (positionals[0] === "publish" || positionals[0] === "refuse")
@@ -731,7 +748,7 @@ const main = async (argv: string[]): Promise<number> => {
     const command = dash >= 0 ? rest.slice(dash + 1) : [];
     const agents = await import("./agent.ts");
     // Each verb's own flags (host/agent.ts's FLAGS); before a verb, any of them.
-    const { values, positionals } = flags(
+    const { values, positionals } = parse(
       own,
       own[0] && own[0] in agents.FLAGS
         ? agents.FLAGS[own[0] as keyof typeof agents.FLAGS]
@@ -775,7 +792,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "suede" && rest[0] === "changed") {
-    const { values, positionals } = flags(rest.slice(1), { from: { type: "string" } });
+    const { values, positionals } = parse(rest.slice(1), { from: { type: "string" } });
     const { rootctl } = await import("./stack.ts");
     const changed = await rootctl(
       "suede.changed",
@@ -792,7 +809,7 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "upstream") {
     // suede's upstream, desolate's pinned copy, in the git VM; the push waits for approval.
-    const { values, positionals } = flags(rest, {
+    const { values, positionals } = parse(rest, {
       from: { type: "string" },
       remote: { type: "string" },
       "no-wait": { type: "boolean" },
@@ -801,14 +818,14 @@ const main = async (argv: string[]): Promise<number> => {
     return upstreamCommand(positionals, values, out);
   }
   if (verb === "notify") {
-    flags(rest, {});
+    parse(rest, {});
     await (await import("./notify.ts")).notify(out);
     return EXIT.ok;
   }
   if (verb === "git") {
     // A shell in the git VM, in a browser tab: the address carries this stack's token, and
     // is the person's to open on this Mac.
-    const { values: gitValues, positionals: gitArgs } = flags(rest, { open: { type: "boolean" } });
+    const { values: gitValues, positionals: gitArgs } = parse(rest, { open: { type: "boolean" } });
     const repo = gitArgs[0];
     if (repo !== undefined && !parseRepo(repo))
       refuse(`'${repo}' is not a repository`, "desolate git <owner/repo>", EXIT.usage);
@@ -824,7 +841,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "host-key") {
-    const { positionals } = flags(rest, {});
+    const { positionals } = parse(rest, {});
     if (!positionals[0])
       refuse(
         "which VM?",
@@ -864,12 +881,12 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "root" && rest[0] === "shell") {
-    flags(rest.slice(1), {});
+    parse(rest.slice(1), {});
     const { rootShell } = await import("./push.ts");
     return rootShell();
   }
   if (verb === "ports") {
-    const { values, positionals } = flags(rest, {});
+    const { values, positionals } = parse(rest, {});
     const [only] = positionals;
     const { ports } = await import("./daemon-client.ts");
     const view = (await ports()).filter((w) => !only || w.workspace === only);
@@ -893,7 +910,7 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "exec") {
     const split = rest.indexOf("--");
-    const { values, positionals } = flags(split < 0 ? rest : rest.slice(0, split), {
+    const { values, positionals } = parse(split < 0 ? rest : rest.slice(0, split), {
       checkout: { type: "string" },
       vm: { type: "boolean" },
     });
@@ -954,7 +971,7 @@ declare namespace main {
       Expect<
         Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list", "--frobnicate"]]]>,
         "matches",
-        { fix: "desolate help"; code: 64 }
+        { fix: "desolate list --help"; code: 64 }
       >,
       Expect<
         Invoke<
@@ -962,7 +979,7 @@ declare namespace main {
           [f: typeof main, args: [argv: ["push", "acme", "acme/web", "main", "--force"]]]
         >,
         "matches",
-        { fix: "desolate help"; code: 64 }
+        { fix: "desolate push --help"; code: 64 }
       >,
       Expect<
         Invoke<
@@ -1065,7 +1082,7 @@ declare namespace main {
         Expect<
           Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list", "--frobnicate"]]]>,
           "matches",
-          { fix: "desolate help"; code: 64 }
+          { fix: "desolate list --help"; code: 64 }
         >
       >,
     ]

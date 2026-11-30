@@ -468,8 +468,12 @@ export const versionOf = (dir = RELEASE_DIR): string => {
       encoding: "utf8",
       timeout: 10_000,
     });
-  const [commit, date] = (git("log", "-1", "--format=%H %cI").stdout ?? "").trim().split(" ");
-  if (!commit) return `desolate, from ${dir}: not a git checkout, so which commit is not known`;
+  const log = git("log", "-1", "--format=%H %cI");
+  const [commit, date] = (log.stdout ?? "").trim().split(" ");
+  // Why not, in git's words: not a repository, or one git will not read as this user (a
+  // share owned by another, "dubious ownership"), or no git at all.
+  if (!commit)
+    return `desolate, from ${dir}: which commit is not known (${log.error ? "git was not found" : printable(log.stderr.trim().split("\n")[0] || "git said nothing", 200)})`;
   const { status, stdout } = git("status", "--porcelain", "--", ".");
   const changes = status
     ? ", its local changes not known,"
@@ -478,12 +482,12 @@ export const versionOf = (dir = RELEASE_DIR): string => {
 };
 
 declare namespace versionOf {
-  /** a folder that is not a checkout says so: no commit is made up (a checkout's is in T1,
-   *  tests/v3/t1/cli-flags.test.ts) */
+  /** a folder that is not a checkout says so, in git's words: no commit is made up (a
+   *  checkout's is in T1, tests/v3/t1/cli-flags.test.ts) */
   export type NotACheckout = Expect<
     Invoke<typeof versionOf, [dir: TempDir<{ "x.ts": "" }>]>,
-    "endsWith",
-    ": not a git checkout, so which commit is not known"
+    "includes",
+    ": which commit is not known (fatal: not a git repository"
   >;
 }
 
