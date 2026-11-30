@@ -534,3 +534,172 @@ export const pipeEnds = async (
   await settled();
   return { held, after: all() };
 };
+
+// ------------------------------------------------------------------ what the log says, once
+/** What the log says (daemon.ts, failuresSaid, of "dashboard requests") of `events` in turn,
+ *  each at its time (ms): a failure, with its words and how long its question had waited, or
+ *  an answer. */
+export const saidOf = (
+  said: (
+    log: (line: string) => void,
+    what: string,
+  ) => {
+    failed: (why: string, waitedMs: number, now?: number) => void;
+    answered: (now?: number) => void;
+  },
+  events: ([at: number, why: string, waitedMs: number] | [at: number])[],
+) => {
+  const lines: string[] = [];
+  const run = said((line) => lines.push(line), "dashboard requests");
+  for (const e of events)
+    if (e.length === 1) run.answered(e[0]);
+    else run.failed(e[1], e[2], e[0]);
+  return lines;
+};
+
+// ------------------------------------------------------------------ a workspace's VM gone
+/** The proxies stopped (daemon.ts, proxyGone: "<vm> <proxy>") of one workspace whose watch
+ *  ended once for each of `running`, its VM running or not at each. */
+export const proxyStops = (
+  gone: (
+    entry: { vm: string; proxy: string | null },
+    running: boolean,
+    stop: (vm: string, proxy: string) => void,
+  ) => void,
+  running: boolean[],
+) => {
+  const entry: { vm: string; proxy: string | null } = { vm: "dsl-a-1", proxy: "a.sock" };
+  const stops: string[] = [];
+  for (const r of running) gone(entry, r, (vm, proxy) => stops.push(`${vm} ${proxy}`));
+  return stops;
+};
+
+// ------------------------------------------------------------------ the pusher's log
+/** Runs the root's end of the pusher's log (daemon.ts, PUSHER_WATCH) with this node, on a log
+ *  of "old\n" in this test file's home, and asks: the first look; one past it (then appends
+ *  "EVENT", waits to see that nothing comes, and ends the line: " x\n"); one past that (then
+ *  puts another file in its place). The looks, each file's inode written A, then B; and how it
+ *  ended once its input did. */
+export const pusherLogSession = async (program: string) => {
+  const { spawn } = await import("node:child_process");
+  const dir = fs.mkdtempSync(path.join(process.env.DESOLATE_HOME!, "pusher-"));
+  const file = path.join(dir, "pusher.log");
+  fs.writeFileSync(file, "old\n");
+  const child = spawn(process.execPath, ["-e", program, file, "1048576"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  onTestFinished(() => void child.kill());
+  const lines: string[] = [];
+  let woken = () => {};
+  let rest = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    rest += chunk;
+    for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+      lines.push((JSON.parse(rest.slice(0, end)) as { look: string }).look);
+      rest = rest.slice(end + 1);
+      woken();
+    }
+  });
+  const next = (ms = 5000) =>
+    new Promise<string | null>((resolve) => {
+      if (lines.length > 0) return resolve(lines.shift()!);
+      const timer = setTimeout(() => resolve(null), ms);
+      woken = () => {
+        clearTimeout(timer);
+        woken = () => {};
+        resolve(lines.shift()!);
+      };
+    });
+  const headOf = (look: string | null) => String(look).split("\n")[0]!;
+  const ask = (from: number, look: string | null) =>
+    child.stdin.write(`${JSON.stringify({ inode: headOf(look).split(" ")[0], from })}\n`);
+  ask(-1, "");
+  const first = await next();
+  ask(4, first);
+  fs.appendFileSync(file, "EVENT");
+  const quiet = await next(300);
+  fs.appendFileSync(file, " x\n");
+  const appended = await next();
+  ask(12, appended);
+  fs.writeFileSync(path.join(dir, "new"), "new\n");
+  fs.renameSync(path.join(dir, "new"), file);
+  const replaced = await next();
+  const ended = new Promise((resolve) => child.once("close", resolve));
+  child.stdin.end();
+  const inodes = [headOf(first), headOf(replaced)].map((head) => head.split(" ")[0]!);
+  return {
+    looks: [first, appended, replaced].map((look) =>
+      String(look).replace(/^\d+/, (inode) =>
+        inode === inodes[0] ? "A" : inode === inodes[1] ? "B" : "?",
+      ),
+    ),
+    quietWhilePartial: quiet === null,
+    ended: await ended,
+  };
+};
+
+/** Stands in for the root's end of the pusher's log (daemon.ts, PUSHER_WATCH) for a follower
+ *  (pusherFollower, its place kept 100 ms after the last listener): a log of 100 bytes, file
+ *  "7", which an ask with nothing whole past it finds changed by the next of `appends` (when
+ *  none is left, the ask waits, as the root's end waits for a change); the first is answered
+ *  at once. `wants` are told the follower in turn, `pauseMs` apart. Each
+ *  line asked, each word heard (its type and where its line ends), how many sessions were
+ *  opened and how many closed. */
+export const pusherSessions = async (
+  follower: (
+    open: () => Duplex,
+    publish: (event: { type: string; log: { inode: string; end: number } }) => void,
+    log: (line: string) => void,
+    keptMs: number,
+  ) => { want: (yes: boolean) => void },
+  appends: string[],
+  wants: boolean[],
+  pauseMs: number,
+) => {
+  let log = Buffer.from("x".repeat(99) + "\n");
+  const left = [...appends];
+  const asked: string[] = [];
+  const heard: unknown[] = [];
+  let opened = 0;
+  let closed = 0;
+  const follows = follower(
+    () => {
+      opened += 1;
+      const stream: Duplex = new Duplex({
+        read() {},
+        write(chunk, _encoding, done) {
+          for (const line of String(chunk).split("\n").filter(Boolean)) {
+            asked.push(line);
+            const { from } = JSON.parse(line) as { from: number };
+            if (from >= 0 && !log.subarray(from).includes(10)) {
+              const more = left.shift();
+              if (more === undefined) continue;
+              log = Buffer.concat([log, Buffer.from(more)]);
+            }
+            const bytes = from < 0 ? "" : log.subarray(from).toString("base64");
+            setImmediate(() =>
+              stream.push(`${JSON.stringify({ look: `7 ${log.length}\n${bytes}` })}\n`),
+            );
+          }
+          done();
+        },
+        destroy(error, callback) {
+          closed += 1;
+          callback(error);
+        },
+      });
+      return stream;
+    },
+    (event) => heard.push({ type: event.type, log: event.log }),
+    () => {},
+    100,
+  );
+  for (const want of wants) {
+    follows.want(want);
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+  const seen = { opened, closed, asked: [...asked], heard };
+  follows.want(false);
+  return seen;
+};
