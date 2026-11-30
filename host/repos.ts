@@ -83,7 +83,8 @@ const keyringKey = async (repo: string, role: Role) => {
 };
 
 const repoArg = (value: string | undefined) =>
-  parseRepo(value) ?? refuse(`'${value ?? ""}' is not a repository`, "name it as <owner>/<repo>");
+  parseRepo(value) ??
+  refuse(`'${value ?? ""}' is not a repository`, "name it as <owner>/<repo>", EXIT.usage);
 
 /** Register one deploy key. GitHub: the person's `gh`. Stand-in: the command in
  *  DESOLATE_FORGE_ADMIN (tests). Read keys are read-only; write keys read-write. */
@@ -279,7 +280,7 @@ declare namespace clone {
           ]
         >,
         "=",
-        { message: "'acme' is not a repository"; fix: "name it as <owner>/<repo>"; code: 1 }
+        { message: "'acme' is not a repository"; fix: "name it as <owner>/<repo>"; code: 64 }
       >,
       Expect<
         Invoke<
