@@ -104,7 +104,7 @@ layout). `release/` is what ships: the `release` branch is that folder, publishe
 ## Testing from inside the workspace
 
 ```bash
-make test                                    # T1: tsc, node tests, in-source tests. Under a minute
+make test                                    # T1: tsc, node tests, in-source tests. About 2 min on an M1, 70 s of it Vitest
 docker build -t desolate/base:latest -f release/image/Dockerfile release   # once per VM, 90 s
 tests/v3/run.sh affected                     # T1, then the T2 suites this change touches
 tests/v3/run.sh t2                           # T2: the whole stack in containers, three suites at a time. About 12 min
@@ -114,14 +114,15 @@ While you work, run `run.sh affected`: it maps the files you changed to the suit
 them (`tests/v3/features.ts`). Run the whole of T2 before a change goes into `main`, and T4 too
 when it touches a boundary.
 
-One T2 suite. In a workspace, `run.sh` sets `TMPDIR` to `/desolate/scratch/tests`, and
-`DOCKER_HOST` to the VM's own Docker socket: the devcontainer's relay in front of it closes a
-connection half a second after its input ends, and loses the fake root's answers. Set both
-yourself when running a suite directly, and run it with no terminal, as `run.sh` does:
+One test file, while you change what it tests (each tier refuses a file that is not its own).
+Not `vitest watch`: after an edit it reruns the in-source tests it made before it, and passes.
 
 ```bash
-TMPDIR=/desolate/scratch/tests DOCKER_HOST=unix:///var/run/docker-host.sock DESOLATE_TIER=T2 \
-  setsid node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/v3/t2/04-offers.test.ts </dev/null
+tests/v3/run.sh t1 tests/v3/t1/names.test.ts       # one T1 file's node tests: under a second
+node --test --watch tests/v3/t1/names.test.ts      # the same, again on each save
+tests/v3/run.sh t1 release/shared/names.ts         # one file's in-source tests (or a folder's): seconds
+node_modules/.bin/vitest run release/shared/names.ts -t isBranch   # one namespace of them
+tests/v3/run.sh t2 tests/v3/t2/04-offers.test.ts   # one T2 suite, in a workspace: minutes
 ```
 
 - A transcript that changed fails its suite and leaves `<name>.txt.actual` beside it. Read the

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { refuse } from "../../shared/exit.ts";
 import { readJson, writeJson } from "../../shared/json.ts";
 import { listed, PAGE } from "../../shared/listed.ts";
+import { valueOf } from "../../shared/settings.ts";
 import type { Listed } from "../../shared/listed.ts";
 import { isSlug } from "../../shared/names.ts";
 import { normalizeName } from "../../shared/sniff.ts";
@@ -13,14 +14,13 @@ import { ROOT } from "../layout.ts";
 import {
   alive,
   hasProxyUser,
-  PROXY_CODE,
   proxyDomainDir,
   proxyOutDir,
   spawnAsProxy,
   stopProxy,
   VM_NAME,
 } from "./as-proxy.ts";
-import { auditDir, auditDomains, auditEnv, auditLines } from "./audit.ts";
+import { AUDIT_MIB, auditDir, auditDomains, auditLines } from "./audit.ts";
 import { hostAllowed } from "./proxy.ts";
 import { HELD_MIB } from "./secrets.ts";
 import type { Policy } from "./proxy.ts";
@@ -62,25 +62,7 @@ export const start = async (
   fs.mkdirSync(path.join(DIR, "running"), { recursive: true });
   const socket = path.join(proxyOutDir(domain), `${vm}.sock`);
   const log = fs.openSync(path.join(DIR, "proxy.log"), "a");
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    ...auditEnv(),
-  };
-  for (const key of ["DESOLATE_ROOT_STATE", "DESOLATE_ROOT_DOMAINS", "DESOLATE_ROOT_SYS"])
-    if (process.env[key]) env[key] = process.env[key]!;
-  const child = spawnAsProxy(
-    domain,
-    process.execPath,
-    [
-      "--disable-warning=ExperimentalWarning",
-      path.join(PROXY_CODE, "root", "proxy", "proxy.ts"),
-      socket,
-      domain,
-      workspace,
-    ],
-    env,
-    log,
-  );
+  const child = spawnAsProxy(domain, "proxy", [vm, workspace, String(valueOf(AUDIT_MIB))], log);
   fs.closeSync(log);
   for (let waited = 0; !(await answers(socket)) && waited < 5000; waited += 50)
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -3,7 +3,7 @@
 // And the verbs the CLI has are the verbs completion offers. `--help` (or `-h`) on any verb
 // prints its help and runs nothing: once, `desolate destroy --help` destroyed the stack.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,25 +16,24 @@ const FAKE = `--import=${pathToFileURL(path.resolve(import.meta.dirname, "../lib
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "desolate-flags-"));
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 // No stack: a verb that went past its flags would fail some other way (or take its time).
+// A few at once: one at a time, they were 19 s of this file's 20.
+const env = { PATH: process.env.PATH, HOME: home, DESOLATE_HOME: home, NODE_OPTIONS: FAKE };
 const run = (...args: string[]) =>
-  spawnSync(path.join(RELEASE, "cli.sh"), args, {
-    encoding: "utf8",
-    timeout: 20_000,
-    env: {
-      PATH: process.env.PATH,
-      HOME: home,
-      DESOLATE_HOME: home,
-      DESOLATE_INSTANCE: "flagtest",
-      NODE_OPTIONS: FAKE,
-    },
-  });
+  new Promise<{ status: unknown; stdout: string; stderr: string }>((resolve) =>
+    execFile(
+      path.join(RELEASE, "cli.sh"),
+      args,
+      { timeout: 20_000, env: { ...env, DESOLATE_INSTANCE: "flagtest" } },
+      (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }),
+    ),
+  );
 
 const completionVerbs = () =>
   /words="(bootstrap [^"]+)"/
     .exec(fs.readFileSync(path.join(RELEASE, "completion.bash"), "utf8"))![1]!
     .split(" ");
 
-describe("T1 the CLI's flags", () => {
+describe("T1 the CLI's flags", { concurrency: 4 }, () => {
   // (Verbs whose subcommand comes first are given one.)
   const lines: Record<string, string[]> = {
     domain: ["domain", "dev", "show"],
@@ -44,8 +43,8 @@ describe("T1 the CLI's flags", () => {
     suede: ["suede", "changed", "a/b", "0".repeat(40)],
   };
   for (const verb of completionVerbs().filter((verb) => verb !== "help" && verb !== "completion"))
-    it(`${verb}: an unknown flag is a usage error`, () => {
-      const result = run(...(lines[verb] ?? [verb]), "--no-such-flag");
+    it(`${verb}: an unknown flag is a usage error`, async () => {
+      const result = await run(...(lines[verb] ?? [verb]), "--no-such-flag");
       assert.equal(
         result.status,
         64,
@@ -55,8 +54,8 @@ describe("T1 the CLI's flags", () => {
     });
 
   for (const verb of completionVerbs().filter((verb) => verb !== "help" && verb !== "completion"))
-    it(`${verb} --help: the help, and nothing run`, () => {
-      const result = run(...(lines[verb] ?? [verb]), "--help");
+    it(`${verb} --help: the help, and nothing run`, async () => {
+      const result = await run(...(lines[verb] ?? [verb]), "--help");
       assert.equal(
         result.status,
         0,
@@ -99,9 +98,9 @@ describe("T1 the CLI's flags", () => {
     );
   });
 
-  it("-h after -- is the other program's, not desolate's", () => {
+  it("-h after -- is the other program's, not desolate's", async () => {
     // `exec` with no stack fails reaching it: it went past its flags, and did not print help.
-    const result = run("exec", "acme/w1", "--", "ls", "-h");
+    const result = await run("exec", "acme/w1", "--", "ls", "-h");
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stdout, /desolate exec/);
   });

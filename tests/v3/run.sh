@@ -2,7 +2,9 @@
 # desolate v3's tests, by tier (move-to-vms.md section 13.2). Test names carry their tier,
 # and a T2 test is never taken as proof of a boundary.
 #
-#   tests/v3/run.sh t1      static and unit. Seconds, anywhere, no Docker.
+#   tests/v3/run.sh t1 [<file>...]
+#                           static and unit, anywhere, no Docker; or only the files named:
+#                           a tests/v3/t1/ file's node tests, a release/ file's in-source tests
 #   tests/v3/run.sh t2 [<suite>...]
 #                           end to end on the fake backend (containers standing in for VMs):
 #                           all of it, or the suites named, three at a time. Minutes. Needs
@@ -10,8 +12,9 @@
 #   tests/v3/run.sh affected [<base>]
 #                           T1, then the T2 suites a change since <base> (origin/main)
 #                           touches (tests/v3/affected.ts). The whole of T2 before a merge.
-#   tests/v3/run.sh t4      end to end on real VMs, on a Mac (the vz backend): the boundary
-#                           tests in t3/ (named for the tier that was). About 5 minutes on an M1.
+#   tests/v3/run.sh t4 [<suite>...]
+#                           end to end on real VMs, on a Mac (the vz backend): the boundary
+#                           tests in t3/ (named for the tier that was), or the suites named.
 #   tests/v3/run.sh all     t1, t2
 #   tests/v3/run.sh claims-lint
 #                           what the in-source tests' words would mislead a reader about (T1 runs it)
@@ -62,7 +65,9 @@ fi
 # approver, which would wait at it for a person (04's "a push is impossible without a
 # person", run under `desolate agent`, waited there for ten minutes).
 detached() { python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" </dev/null; }
-run_node_tests() { "$NODE" --disable-warning=ExperimentalWarning --test --test-concurrency=1 --test-reporter="${DESOLATE_TEST_REPORTER:-spec}" "$@"; }
+# T1's files side by side, as many as node's default (a core each, less one): each file is a
+# process of its own, with its own temporary home and ports the system picks.
+run_node_tests() { "$NODE" --disable-warning=ExperimentalWarning --test --test-reporter="${DESOLATE_TEST_REPORTER:-spec}" "$@"; }
 
 # (LANES files at a time; each file is a process of its own.)
 detached_node_tests() { detached "$NODE" --disable-warning=ExperimentalWarning --test --test-concurrency="${LANES:-1}" --test-reporter="${DESOLATE_TEST_REPORTER:-spec}" "$@"; }
@@ -103,9 +108,24 @@ claims_diff() {
   "$NODE" suede.nests/cli.mts docs diff --base "$base" "${CLAIMS_EXCLUDE[@]}" "$check"
 }
 
+# A file named must be one of the tier's (tests/v3/<dir>/): a T4 suite run as T2 would pass
+# on the fake backend and prove nothing about a VM.
+in_tier() { case $2 in "tests/v3/$1/"*.test.ts) [ -f "$2" ] ;; *) false ;; esac || need "no suite $2 in tests/v3/$1/" "name each from the repository's root, as tests/v3/$1/<name>.test.ts"; }
+
 t1() {
+  local failed=0 f nodes=() sources=()
+  if [ $# -gt 0 ]; then
+    for f in "$@"; do
+      case $f in
+        release/*) [ -e "$f" ] || need "no $f" "name a file or folder under release/, from the repository's root"; sources+=("$f") ;;
+        *) in_tier t1 "$f"; nodes+=("$f") ;;
+      esac
+    done
+    [ ${#sources[@]} -eq 0 ] || node_modules/.bin/vitest run "${sources[@]}" || failed=1
+    [ ${#nodes[@]} -eq 0 ] || run_node_tests "${nodes[@]}" || failed=1
+    return $failed
+  fi
   echo "== T1: static and unit"
-  local failed=0
   if [ -x node_modules/.bin/tsc ]; then
     node_modules/.bin/tsc -p . || failed=1
   else
@@ -165,7 +185,7 @@ t2() {
   docker_ready
   local all=("$@") side=() alone=() f n
   [ ${#all[@]} -gt 0 ] || all=(tests/v3/t2/*.test.ts)
-  for f in "${all[@]}"; do [ -f "$f" ] || need "no suite $f" "name suites as tests/v3/t2/<NN-name>.test.ts"; done
+  for f in "${all[@]}"; do in_tier t2 "$f"; done
   for n in $T2_FIRST; do
     for f in "${all[@]}"; do [ "$(basename "$f" .test.ts)" = "$n" ] && side+=("$f"); done
   done
@@ -207,16 +227,19 @@ t4() {
   [ "$(uname -s)" = Darwin ] || need "T4 is the Mac's tier: desolate runs on macOS only, for now" "run it on a Mac"
   docker_ready
   command -v limactl >/dev/null 2>&1 || need "limactl is not on PATH" "brew install lima"
-  DESOLATE_TIER=T4 detached_node_tests tests/v3/t3/*.test.ts
+  local f
+  [ $# -gt 0 ] || set -- tests/v3/t3/*.test.ts
+  for f in "$@"; do in_tier t3 "$f"; done
+  DESOLATE_TIER=T4 detached_node_tests "$@"
 }
 
 case "${1:-t1}" in
-  t1) t1 ;;
+  t1) shift; t1 "$@" ;;
   t2) shift; t2 "$@" ;;
   affected) shift; affected "$@" ;;
-  t4) t4 ;;
+  t4) shift; t4 "$@" ;;
   claims-lint) claims_lint ;;
   claims-diff) shift; claims_diff "$@" ;;
   all) t1 && t2 ;;
-  *) sed -n '2,28p' "$0"; exit 64 ;;
+  *) sed -n '2,30p' "$0"; exit 64 ;;
 esac

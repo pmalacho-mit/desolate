@@ -30,6 +30,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import type { Size } from "../shared/size.ts";
+import { disconnectWorkspace } from "./daemon-client.ts";
 import { because } from "./failures.ts";
 import { imageFingerprint } from "./image.ts";
 import { INSTANCE, RELEASE_DIR } from "./paths.ts";
@@ -260,7 +261,6 @@ const ensureOrThrow = async (
     ...build.specOf(builder, repos),
     labels: { title: `${domain} template`, domain, template: key, env: env.repo },
   };
-  const { disconnectWorkspace } = await import("./daemon.ts");
   let made = false;
   // A line per phase, with its time: a first `up` sat on the line above for 200 s on the M1,
   // and looked hung (dogfooding).

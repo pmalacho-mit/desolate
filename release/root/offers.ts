@@ -218,8 +218,14 @@ const fetchDomainNow = async (domain: string, repo: Repo): Promise<void> => {
 /** Each checkout of a workspace against the remote: the commits its HEAD has that no branch of
  *  origin has, counted in the root clone after the domain's branches are brought in (git in
  *  the root's own clone, never in the domain's: P4). The HEAD is read as data. For the
- *  dashboard's Delete, and `desolate rm --if-pushed`. */
-export const unpushedOf = async (domain: string, w: WorkspacePlan): Promise<Unpushed[]> => {
+ *  dashboard's Delete, and `desolate rm --if-pushed`. The import moves no ref of origin's
+ *  (only <domain>/*), so without it (`importFirst` false: the state service, which leaves it
+ *  to rootd) a commit not imported yet is a count not known (null), never a wrong one. */
+export const unpushedOf = async (
+  domain: string,
+  w: WorkspacePlan,
+  { importFirst = true } = {},
+): Promise<Unpushed[]> => {
   const reposDir = path.join(domainPath(domain), "repos");
   const fetched = new Set<string>();
   const out: Unpushed[] = [];
@@ -239,7 +245,7 @@ export const unpushedOf = async (domain: string, w: WorkspacePlan): Promise<Unpu
       continue;
     }
     const clone = clonePath(repo);
-    if (!fetched.has(c.repo)) {
+    if (importFirst && !fetched.has(c.repo)) {
       fetched.add(c.repo);
       await fetchDomain(domain, repo).catch(() => {});
     }

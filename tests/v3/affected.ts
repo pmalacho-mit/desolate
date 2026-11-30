@@ -70,7 +70,7 @@ if (features.some((f) => f.boundary) || t3.length)
             .map((f) => f.id)
             .join(", ")}`
         : "a T4 suite changed"
-    }): TMPDIR=~/t tests/v3/run.sh t4${t3.length ? `   (${t3.join(", ")})` : ""}`,
+    }): TMPDIR=~/t tests/v3/run.sh t4${t3.map((s) => ` tests/v3/${s}.test.ts`).join("")}`,
   );
 out("  The whole of T2 (tests/v3/run.sh t2) before a merge into main.");
 const docs = [...new Set(features.flatMap((f) => f.docs))];

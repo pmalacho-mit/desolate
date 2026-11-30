@@ -23,7 +23,6 @@ import { lookup } from "node:dns/promises";
 import * as fs from "node:fs";
 import { connect, createServer, isIP } from "node:net";
 import type { Socket } from "node:net";
-import { readJson } from "../../shared/json.ts";
 import { isSlug } from "../../shared/names.ts";
 import { valueOf } from "../../shared/settings.ts";
 import { normalizeName, sniffSocket } from "../../shared/sniff.ts";
@@ -31,7 +30,14 @@ import { printable } from "../../shared/text.ts";
 import type { Sniffed } from "../../shared/sniff.ts";
 import { ROOT } from "../layout.ts";
 import type { Running } from "./secrets.ts";
-import { listenerUid, proxyOutDir, VM_NAME } from "./as-proxy.ts";
+import {
+  linkTokenFile,
+  listenerUid,
+  proxyOutDir,
+  readLinkToken,
+  readPlainJson,
+  VM_NAME,
+} from "./as-proxy.ts";
 import { AUDIT_MIB, auditWriter } from "./audit.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
@@ -71,7 +77,7 @@ const policy = (): Policy => ({
   mode: "open",
   hosts: [],
   internal: [],
-  ...readJson<Partial<Policy>>(`${DOMAIN_DIR}/policy.json`, {}),
+  ...readPlainJson<Partial<Policy>>(`${DOMAIN_DIR}/policy.json`, {}),
 });
 
 // Its lines go to the domain's log, which every proxy of the domain writes (audit.ts): kept
@@ -488,7 +494,7 @@ const handle = async (client: Socket, head: string) => {
   // that proxy is not running the connection is refused, not passed around it: a
   // placeholder must never reach such a host as if it were the value (P6).
   const secrets =
-    port === 443 ? readJson<Running | null>(`${DOMAIN_DIR}/secrets-proxy.json`, null) : null;
+    port === 443 ? readPlainJson<Running | null>(`${DOMAIN_DIR}/secrets-proxy.json`, null) : null;
   const viaSecrets = viaSecretsProxy(port, host, secrets);
   // And only to a secrets proxy that is this domain's: the same user as this process is what
   // listens on that port (a port is anyone's to take first).
@@ -530,14 +536,12 @@ const handle = async (client: Socket, head: string) => {
     // bytes begin after this exchange).
     // And the domain's token: the secrets proxy listens on the root VM's loopback, where any
     // user of the VM can connect, and substitutes only for a connection that shows it.
-    let token = "";
-    try {
-      token = fs.readFileSync(`${DOMAIN_DIR}/link-token`, "utf8").trim();
-    } catch {
+    // (Read as as-proxy.ts says: the directory is the root's user's.)
+    const token = readLinkToken(linkTokenFile(domain!));
+    if (!token)
       return refuse(
         `${host} is a host of one of this domain's secrets, and its handoff token cannot be read`,
       );
-    }
     upstream.write(handoff(address, workspace, host, token));
     let reply = "";
     const onReply = (chunk: Buffer) => {
