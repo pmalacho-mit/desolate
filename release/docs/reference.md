@@ -507,34 +507,38 @@ entry is judged on the Mac, and no value is printed or sent to a page:
   And what a browser on your Mac uses (`NEXT_PUBLIC_*`, a publishable key), which never
   passes the proxy.
 - **A token that writes as you** (a GitHub token, an npm token, a Stripe live key), a
-  secret more than one line long, a value with a secret in it (a token in a URL, a key in
-  JSON, a private key, a Slack webhook), and **what it cannot tell** are asked about on a
-  terminal, or marked on the page, and left out of the workspace's `.env` until you choose:
-  its line becomes a comment naming the key (`# GITHUB_TOKEN left out by desolate, undecided:
-  ...`), and its value goes nowhere. For such a key the choices are
-  `--choose KEY=secret:<host>[,<host>][@<header>]`, `--choose KEY=clear` (kept in the
-  workspace in clear text, for this import: it is not remembered) and `--choose KEY=out`;
-  `value`, which keeps a key desolate placed itself as it is written, is refused for it.
-  `--choose KEY=out` leaves out any key. A secret's hosts, and a key's value or local, are
-  remembered for the domain, on the Mac (keys and hosts, never a value), so the next import
-  asks nothing.
-- **Comments.** A comment, on its own line or after a value, that holds a secret (a known
-  shape anywhere in it, or what reads as a secret's `KEY=value`; `# API_KEY=changeme`, with
-  no digit, is a placeholder and stays) is left out; so is an earlier line of a key set twice
+  secret more than one line long, a value in which desolate finds a secret by its known
+  shapes and key names (best effort: a token of a known shape in a URL or in JSON, a private
+  key), and **what it cannot tell** are asked about on a terminal, or marked on the page, and
+  left out of the workspace's `.env` until you choose: its line becomes a comment naming the
+  key (`# GITHUB_TOKEN left out by desolate, undecided: ...`), and its value goes nowhere.
+  For such a key the choices are `--choose KEY=secret:<host>[,<host>][@<header>]` (not for a
+  value over several lines, which cannot be a secret), `--choose KEY=clear` (kept in the
+  workspace in clear text, for this import: it is not remembered) and `--choose KEY=out`. For
+  a key desolate placed itself, `--choose KEY=value` keeps it as written, and `clear` is
+  refused. `--choose KEY=out` leaves out any key. A secret's hosts, and a key's value or
+  local, are remembered for the domain, on the Mac (keys and hosts, never a value); a value
+  remembered never keeps text in which desolate finds a secret.
+- **Comments.** A comment, on its own line or after a value, in which desolate finds a secret
+  (a known shape, or what reads as a secret's `KEY=value`; `# API_KEY=changeme`, short with no
+  digit, is a placeholder and stays) is left out; so is an earlier line of a key set twice
   (only the last is read). Each is in the plan as `line N`, by what it held, never its text.
   With `--in-place` (and `--dry-run --in-place`), anything left out undecided refuses the
-  import, since the file would lose its only copy: choose for each key, edit each such line
-  by hand, or use `--print-env`.
-- **What it does not see:** a secret with no known shape, written in prose in a comment or
-  inside another key's value, is not recognised, and a password under a key desolate judges
-  the app's own (`DATABASE_URL`, `local`) is kept by design.
+  import, since the file would lose its only copy: choose for each key, take each such line
+  out by hand, or use `--print-env`. Every choice is checked before the first secret is set:
+  an import is applied whole or refused whole.
+- **What it does not recognise.** Recognition is by known shapes and key names, and is best
+  effort. A secret with no known shape, in prose in a comment or inside another key's value,
+  is not recognised; nor is a value commented out under a key desolate judges the app's own
+  (`# DATABASE_URL=postgres://user:password@...`), which stays as such a key's value would.
 - **Only lines it can read.** Each line must be a blank, a `#` comment, or `KEY=value`, the
   value unquoted, or in `'` or `"` quotes over several lines if the quote closes at the end of
   a later one, or in `` ` `` quotes on one line. Anything else (`KEY: value`, a key with `-`,
   a value on the line after its key, text after a closing quote, a backslash before one, a `#`
-  with no space before it in an unquoted value, a key of a secret's shape, a control
-  character) refuses the import, naming the line and key, never the value: a program's reader
-  might load what desolate could not judge.
+  with no space before it in an unquoted value, a blank other than a space or a tab outside
+  quotes, a key of a secret's shape, a control character) refuses the import, naming the line
+  (and the key, for a line read as one), never the value, with a fix that imports when
+  followed.
 - **An OAuth client secret** is put in place only where the app posts it in the request body
   (`client_secret_post`): in HTTP Basic auth it is base64-encoded, and the proxy cannot find
   its name. A value the proxy puts in a body or a URL goes in as it is, unencoded: the plan

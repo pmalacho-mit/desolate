@@ -127,9 +127,27 @@ const LEFT: [what: string, text: string, value: string, key: string][] = [
   ],
   [
     "a Slack webhook",
-    "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0/B0/XyZ123",
-    "XyZ123",
+    "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0ABC/B0DEF/XyZ1234567890abcdEF",
+    "XyZ1234567890abcdEF",
     "SLACK_WEBHOOK_URL",
+  ],
+  [
+    "a token after a line of an app's own value (local)",
+    `DATABASE_URL="postgres://u:p@h/db\nGITHUB_TOKEN=${T}"`,
+    T,
+    "DATABASE_URL",
+  ],
+  [
+    "a token percent-encoded in a URL",
+    `CALLBACK_URL=https://x.example/cb?state=1%26token%3D${T}`,
+    T,
+    "CALLBACK_URL",
+  ],
+  [
+    "a value read one way and written another",
+    'MY_TOKEN="\\pk_live_abcd1234"',
+    "abcd1234",
+    "MY_TOKEN",
   ],
   [
     "a private key in JSON",
@@ -155,34 +173,246 @@ const COMMENTED: [what: string, text: string, value: string][] = [
   ["after a value, ##", `DEBUG=1 ## GITHUB_TOKEN=${T}`, T],
   ["after a value, two entries", `DEBUG=1 # PORT=3000 GITHUB_TOKEN=${T}`, T],
   ["after a secret", `OPENAI_KEY_2=${O2} # was sk-proj-${"e".repeat(32)}`, "e".repeat(32)],
+  ["a hyphen in the key, name only", "# MY-API-KEY=abcd1234efgh5678", "abcd1234efgh5678"],
+  ["a colon, hyphens, name only", "# STRIPE-SECRET-KEY: abcd1234efgh5678", "abcd1234efgh5678"],
+  ["letters only, but long", "# MY_API_KEY=correct-horse-battery-staple", "correct-horse-battery"],
 ];
-// Not read whole, or read differently by readers: the import is refused.
-const REFUSED: [what: string, text: string, line: number, key: string | null][] = [
-  ["the colon form", `GITHUB_TOKEN: ${T}`, 1, "GITHUB_TOKEN"],
-  ["a set key then the colon form", `GITHUB_TOKEN=x\nGITHUB_TOKEN: ${T}`, 2, "GITHUB_TOKEN"],
-  ["a hyphen in the key", `GITHUB-TOKEN=${T}`, 1, "GITHUB-TOKEN"],
-  ["a digit first", `1GITHUB_TOKEN=${T}`, 1, "1GITHUB_TOKEN"],
-  ["the key alone, = on the next line", `GITHUB_TOKEN\n=${T}`, 1, null],
-  ["empty, then a quoted value", `GITHUB_TOKEN=\n"${T}"`, 2, null],
-  ["spaced, then back quotes", `GITHUB_TOKEN =\n  \`${T}\``, 2, null],
-  ["export on a line of its own", `export\nGITHUB_TOKEN=${T}`, 1, null],
-  ["a line separator", `PORT=3000 GITHUB_TOKEN=${T}`, 1, null],
-  ["a NUL", `PORT=1\u0000GITHUB_TOKEN=${T}`, 1, null],
-  ["a control character on a value's later line", `NOTE="a\n\u0007${T}"`, 2, "NOTE"],
-  ["text after the closing quote", `GITHUB_TOKEN="${T}" trailing`, 1, "GITHUB_TOKEN"],
-  ["a backslash before a single quote", `NOTE='a\\'\n${T}'`, 1, "NOTE"],
-  ["two backslashes before a double quote", `NOTE="a\\\\"\nGITHUB_TOKEN=${T}"`, 1, "NOTE"],
+// Not read whole, or read differently by readers: the import is refused, by line (and key,
+// for an entry read), never by value. Each with its fix, and the text after following it as
+// written (steps: each refused differently from the last, the last imported).
+const N = "\u00a0";
+const REFUSED: [
+  what: string,
+  text: string,
+  line: number,
+  key: string | null,
+  fix: string,
+  steps: string[],
+][] = [
+  [
+    "the colon form",
+    `GITHUB_TOKEN: ${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a set key then the colon form",
+    `GITHUB_TOKEN=x\nGITHUB_TOKEN: ${T}`,
+    2,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=x\nGITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a hyphen in the key",
+    `MY-API-KEY=${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`MY_API_KEY=${T}`],
+  ],
+  [
+    "a digit first",
+    `1GITHUB_TOKEN=${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=${T}`],
+  ],
+  [
+    "what looks like a key is a value",
+    "550E8400-E29B-41D4-A716-446655440000: x",
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [""],
+  ],
+  [
+    "the key alone, = on the next line",
+    `GITHUB_TOKEN\n=${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=${T}`],
+  ],
+  [
+    "empty, then a quoted value",
+    `GITHUB_TOKEN=\n"${T}"`,
+    2,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN="${T}"`],
+  ],
+  [
+    "spaced, then back quotes",
+    `GITHUB_TOKEN =\n  \`${T}\``,
+    2,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN = \`${T}\``],
+  ],
+  [
+    "export on a line of its own",
+    `export\nGITHUB_TOKEN=${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a byte-order mark inside the file",
+    `\uFEFFGITHUB_TOKEN=${T}`,
+    1,
+    null,
+    "write it as KEY=value, or take the line out",
+    [`GITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a line separator",
+    `PORT=3000\u2028GITHUB_TOKEN=${T}`,
+    1,
+    null,
+    "write it as KEY=value with none, on one line",
+    [`PORT=3000\nGITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a line separator inside quotes",
+    'NOTE="a\u2028b"',
+    1,
+    null,
+    "write it as KEY=value with none, on one line",
+    ['NOTE="a b"'],
+  ],
+  [
+    "a NUL",
+    `A=1\u0000GITHUB_TOKEN=${T}`,
+    1,
+    null,
+    "write it as KEY=value with none, on one line",
+    [`A=1\nGITHUB_TOKEN=${T}`],
+  ],
+  [
+    "a control character on a value's later line",
+    `NOTE="a\n\u0007${T}"`,
+    2,
+    "NOTE",
+    "write it as KEY=value with none, on one line",
+    [`NOTE="a ${T}"`],
+  ],
+  [
+    "a no-break space before a quote",
+    `MY_SERVICE_TOKEN_2=${N}"sk-proj-qqqq # qqqq${"q".repeat(28)}"`,
+    1,
+    null,
+    "write it with plain spaces, or put the value in quotes",
+    [`MY_SERVICE_TOKEN_2= "sk-proj-qqqq # qqqq${"q".repeat(28)}"`],
+  ],
+  [
+    "an ideographic space",
+    `MY_SERVICE_TOKEN=\u3000'abcd # efgh1234'`,
+    1,
+    null,
+    "write it with plain spaces, or put the value in quotes",
+    ["MY_SERVICE_TOKEN= 'abcd # efgh1234'"],
+  ],
+  [
+    "a byte-order mark after =",
+    'MY_SERVICE_TOKEN=\uFEFF"abcd # efgh1234"',
+    1,
+    null,
+    "write it with plain spaces, or put the value in quotes",
+    ['MY_SERVICE_TOKEN="abcd # efgh1234"'],
+  ],
+  [
+    "text after the closing quote",
+    `GITHUB_TOKEN="${T}" trailing`,
+    1,
+    "GITHUB_TOKEN",
+    "end the line at the closing quote (a # comment may follow)",
+    [`GITHUB_TOKEN="${T}"`],
+  ],
   [
     "text after a multi-line value",
     `MY_SERVICE_TOKEN="-----BEGIN\n${T}\n-----END" x`,
     3,
     "MY_SERVICE_TOKEN",
+    "end the line at the closing quote (a # comment may follow)",
+    [`MY_SERVICE_TOKEN="-----BEGIN\n${T}\n-----END"`],
   ],
-  ["back quotes over lines", `NOTE=\`hello\nOPENAI_API_KEY=${O2}\n\``, 1, "NOTE"],
-  ["a # with no space before it", `GITHUB_TOKEN=${T}#c`, 1, "GITHUB_TOKEN"],
-  ["a quote never closed", `DEPLOY_TOKEN="${T}`, 1, "DEPLOY_TOKEN"],
-  ["a byte-order mark inside the file", `﻿GITHUB_TOKEN=${T}`, 1, null],
-  ["a key that is a token", `sk_live_${"7".repeat(24)}=1`, 1, null],
+  [
+    "a backslash before a closing double quote",
+    'WIN_PATH="C:\\dir\\"',
+    1,
+    "WIN_PATH",
+    "write it without quotes, where a backslash is only a backslash: WIN_PATH=...",
+    ["WIN_PATH=C:\\dir\\"],
+  ],
+  [
+    "an escaped double quote",
+    'MSG="say \\"hi\\" now"',
+    1,
+    "MSG",
+    "write it without quotes, where a backslash is only a backslash: MSG=...",
+    ['MSG=say \\"hi\\" now'],
+  ],
+  [
+    "a backslash before a single quote, over lines",
+    `NOTE='a\\'\n${T}'`,
+    1,
+    "NOTE",
+    "write it without quotes, where a backslash is only a backslash: NOTE=...",
+    [`NOTE=a\\'\n${T}'`, "NOTE=a\\'"],
+  ],
+  [
+    "back quotes over lines",
+    `NOTE=\`hello\nOPENAI_API_KEY=${O2}\n\``,
+    1,
+    "NOTE",
+    "write it in single or double quotes: NOTE='...'",
+    [`NOTE='hello\nOPENAI_API_KEY=${O2}\n'`],
+  ],
+  [
+    "a # with no space before it",
+    `GITHUB_TOKEN=${T}#c`,
+    1,
+    "GITHUB_TOKEN",
+    "put the value in single quotes: GITHUB_TOKEN='...'",
+    [`GITHUB_TOKEN='${T}#c'`],
+  ],
+  [
+    "a # beside a double quote",
+    'X=a"b#c',
+    1,
+    "X",
+    "put the value in single quotes: X='...'",
+    ["X='a\"b#c'"],
+  ],
+  [
+    "a # beside both quotes",
+    "X=a\"b'#c",
+    1,
+    "X",
+    "put a space before the # (a comment starts there), or take it out",
+    ["X=a\"b' #c"],
+  ],
+  [
+    "a quote never closed",
+    `DEPLOY_TOKEN="${T}`,
+    1,
+    "DEPLOY_TOKEN",
+    "close it, or write it as DEPLOY_TOKEN=value",
+    [`DEPLOY_TOKEN="${T}"`],
+  ],
+  [
+    "a key that is a token",
+    `sk_live_${"7".repeat(24)}=1`,
+    1,
+    null,
+    "a key is a name: write it as NAME=value",
+    ["NAME=1"],
+  ],
 ];
 
 describe("T1 a .env imported: what the judge finds a secret in is left out, and in the plan", () => {
@@ -215,8 +445,8 @@ describe("T1 a .env imported: what the judge finds a secret in is left out, and 
       assert.match(kept.env, /^# a note\n# API_KEY=changeme$/m);
     });
 
-  for (const [what, text, line, key] of REFUSED)
-    it(`refused, by line${key ? " and key" : ""}, never by value: ${what}`, async () => {
+  for (const [what, text, line, key, fix, steps] of REFUSED)
+    it(`refused, by line${key ? " and key" : ""}, never by value, and its fix followed imports: ${what}`, async () => {
       const got = await run(`${CONTROL}${text}\n`);
       assert.ok(got.refused, `${what}: imported`);
       const at = CONTROL.split("\n").length - 1 + line;
@@ -224,10 +454,21 @@ describe("T1 a .env imported: what the judge finds a secret in is left out, and 
         got.refused.message.startsWith(`line ${at}${key ? ` (${key})` : ""} of the .env `),
         got.refused.message,
       );
+      assert.equal(got.refused.fix, fix);
       assert.equal(got.refused.code, 64);
       nowhere(got, T.slice(4, 20), what);
       nowhere(got, "7".repeat(24), what);
       assert.deepEqual(got.stored, [], "nothing is set when the file is refused");
+      // The fix as written: each step refused differently from the one before, the last read.
+      let before = got.refused.message;
+      for (const [i, step] of steps.entries()) {
+        const next = await run(`${CONTROL}${step}\n`);
+        if (i === steps.length - 1) controls(next);
+        else {
+          assert.ok(next.refused && next.refused.message !== before, `${what}: step ${i}`);
+          before = next.refused.message;
+        }
+      }
     });
   it("the controls for the refusals: the file without the line, an empty value and its comment, and a byte-order mark first, are read", async () => {
     controls(await run(CONTROL));
@@ -269,12 +510,18 @@ describe("T1 a .env imported: what the judge finds a secret in is left out, and 
     assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
   });
 
-  it("imported again, the .env it gave, or the same file a second time: the same .env", async () => {
+  it("imported again: the .env it gave is refused whole, and read the same with its secrets kept as values; the same file a second time, the same .env", async () => {
     const text = `${LEFT.map(([, t]) => t).join("\n")}\n${COMMENTED.map(([, t]) => t).join("\n")}\n${CONTROL}`;
     const first = await run(text);
     controls(first);
-    assert.equal((await run(first.env, [], { into: first.domain })).env, first.env);
+    // The .env it gave names its secrets: as values of those keys, the root's store would
+    // refuse them, so the import is refused whole, before anything is set.
+    const again = await run(first.env, [], { into: first.domain });
+    assert.match(again.refused!.message, / cannot be a secret: its value and the name .* overlap/);
+    assert.deepEqual(again.stored, []);
     assert.equal((await run(text, [], { into: first.domain })).env, first.env);
+    const kept = ["OPENAI_KEY_2=value", "OPENAI_API_KEY=value"];
+    assert.equal((await run(first.env, kept, { into: first.domain })).env, first.env);
   });
 });
 
@@ -328,9 +575,21 @@ describe("T1 keeping it in clear text is the word clear, said each time; value i
     );
     assert.equal(
       refused.refused!.fix,
-      "choose for GITHUB_TOKEN (--choose KEY=secret:<host>, KEY=clear or KEY=out); edit line 4 of the file by hand; or use --print-env instead of --in-place",
+      "choose for GITHUB_TOKEN (--choose KEY=secret:<host>, KEY=clear or KEY=out); take out or edit line 4 of the file by hand; or use --print-env instead of --in-place",
     );
     assert.deepEqual(refused.stored, []);
+    // Its fix, followed: GITHUB_TOKEN chosen, line 4 taken out by hand.
+    controls(await run(text, ["GITHUB_TOKEN=out"], { inPlace: true }));
+    // A comment alone, left out, is refused too; its line taken out, the import goes ahead.
+    const comment = await run(`# OLD_TOKEN=abcd1234efgh5678\n${CONTROL}`, [], { inPlace: true });
+    assert.match(
+      comment.refused!.message,
+      /: line 1 \(a comment that holds what reads as a secret's KEY=value\)$/,
+    );
+    assert.equal(
+      comment.refused!.fix,
+      "take out or edit line 1 of the file by hand; or use --print-env instead of --in-place",
+    );
     const file = path.join(work, "project.env");
     fs.writeFileSync(file, text);
     const opened = envFile(file, true, ENV_MAX, path.join(work, "home", "domains"));
@@ -340,6 +599,86 @@ describe("T1 keeping it in clear text is the word clear, said each time; value i
     assert.ok(!now.includes(token(1)));
     assert.match(now, /^# GITHUB_TOKEN left out by desolate, as you chose$/m);
     assert.match(now, /^PORT=3000$/m, "the control");
+  });
+});
+
+describe("T1 a choice holds for what it was made on, and the import is applied whole or refused whole", () => {
+  it("clear on a key desolate placed is refused, naming value; value, chosen now, keeps it; remembered, it keeps nothing the judge holds", async () => {
+    const d = `rv${++domain}`;
+    const refused = await run(CONTROL, ["OPENAI_API_KEY=clear"], { into: d });
+    assert.match(
+      refused.refused!.message,
+      /^OPENAI_API_KEY: clear is for a key desolate leaves out unless you choose/,
+    );
+    assert.equal(refused.refused!.fix, "--choose OPENAI_API_KEY=value keeps it as it is written");
+    const kept = await run(CONTROL, ["OPENAI_API_KEY=value"], { into: d });
+    assert.match(kept.env, new RegExp(`^OPENAI_API_KEY=${OPENAI}$`, "m"), "the fix, followed");
+    // The value remembered; the next value holds a GitHub token too: asked, and not written.
+    const next = await run(`OPENAI_API_KEY=${OPENAI},${T}\nPORT=3000\n`, [], { into: d });
+    nowhere(next, T, "remembered value");
+    assert.ok(next.rows.some((r) => r.key === "OPENAI_API_KEY" && r.kind === "ask"));
+    const inPlace = await run(`OPENAI_API_KEY=${OPENAI},${T}\nPORT=3000\n`, [], {
+      into: d,
+      inPlace: true,
+    });
+    assert.ok(inPlace.refused, "--in-place refuses it, undecided");
+  });
+
+  it("out on a key desolate could not place is not remembered, even where a secret was", async () => {
+    const d = `as${++domain}`;
+    await run(`GITHUB_TOKEN=${T}\n`, ["GITHUB_TOKEN=secret:api.github.com@authorization"], {
+      into: d,
+    });
+    const out = await run(`GITHUB_TOKEN=${T}\n`, ["GITHUB_TOKEN=out"], { into: d });
+    assert.match(out.env, /^# GITHUB_TOKEN left out by desolate, as you chose$/m);
+    assert.doesNotMatch(out.remembered, /"out"/);
+  });
+
+  it("a key whose value is more than one line is not offered secret, and secret chosen for it refuses the import before any secret is set", async () => {
+    const text = `${CONTROL}MY_SERVICE_TOKEN="line1\nline2"\n`;
+    const plan = await run(text);
+    assert.match(
+      plan.said,
+      /^ {2}out\? {4}MY_SERVICE_TOKEN: .*undecided: --choose MY_SERVICE_TOKEN=clear/m,
+    );
+    const got = await run(text, ["MY_SERVICE_TOKEN=secret:api.example.com"]);
+    assert.match(got.refused!.message, /^MY_SERVICE_TOKEN: secret is not a choice for a key/);
+    assert.deepEqual(got.stored, [], "OPENAI_API_KEY was not set either");
+  });
+
+  it("rewriteEnv refuses to write a kept entry the judge holds: the plan would have asked", () => {
+    const lines = parseEnv(`NOTE=${T}\nPORT=3000`);
+    const rows = planEnv(lines).map((r) => ({ ...r, kind: "value" as const, by: "name" as const }));
+    assert.throws(
+      () => rewriteEnv(lines, rows),
+      /the plan kept line 1, which holds a GitHub token/,
+    );
+    // A choice remembered from an earlier import keeps nothing the judge holds: only one made
+    // now does.
+    const remembered = rows.map((r) => ({ ...r, by: "remembered" as const }));
+    assert.throws(() => rewriteEnv(lines, remembered), /the plan kept line 1/);
+    const now = rows.map((r) => ({ ...r, by: "chosen" as const }));
+    assert.ok(rewriteEnv(lines, now).env.includes(T), "the control: chosen now, it is kept");
+    assert.ok(
+      !rewriteEnv(lines, planEnv(lines)).env.includes(T),
+      "the control: planned, it is left out",
+    );
+  });
+
+  it("line numbers count every line of a value over several", async () => {
+    const got = await run(`A='x\ny'\n#OLD=${T}\n${CONTROL}`);
+    assert.match(got.said, /^ {2}out\? {4}line 3: a comment that holds a GitHub token/m);
+  });
+
+  it("a shape is a prefix and a body: names that begin like one are names, and text glued to a word is not a token", async () => {
+    const got = await run(
+      `npm_config_registry=https://registry.npmjs.org/\nhf_hub_cache=/tmp/hf\n# set hf_hub_offline=1 to work offline\nNOTE="use npm_config_cache"\nIDENT=xnpm_${"a".repeat(36)}\n${CONTROL}`,
+      [],
+      { inPlace: true },
+    );
+    controls(got);
+    assert.match(got.env, /^# set hf_hub_offline=1 to work offline$/m);
+    assert.match(got.env, new RegExp(`^IDENT=xnpm_a{36}$`, "m"));
   });
 });
 
@@ -443,6 +782,7 @@ describe("T1 the secrets page: a key desolate could not place is sent as out unl
       2,
       "a line left out has nothing to choose",
     );
+    assert.match(ids["plan-out"]!.textContent, / 2 are left out of the workspace's \.env/);
     assert.match(
       ids["plan-out"]!.textContent,
       /a comment that holds a GitHub token: left out of the workspace.s \.env/,

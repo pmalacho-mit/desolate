@@ -111,7 +111,8 @@ const showPlan = (rows) => {
     if (row.line) { grid.append(el("div", row.key, "key mono ask"), el("div", "left out"), el("div"), el("div"), el("div", `${row.why}: left out of the workspace's .env (edit that line by hand to keep it)`, "why")); continue; }
     const key = el("div", row.key, `key mono${row.kind === "ask" ? " ask" : ""}`);
     const kind = el("select");
-    for (const [value, label] of row.asked ? ASKED : KINDS) { const o = el("option", label); o.value = value; o.selected = value === (row.kind === "ask" ? "out" : row.kind); kind.append(o); }
+    // A value over several lines cannot be a secret (row.long): not offered.
+    for (const [value, label] of (row.asked ? ASKED : KINDS).filter(([v]) => !(row.long && v === "secret"))) { const o = el("option", label); o.value = value; o.selected = value === (row.kind === "ask" ? "out" : row.kind); kind.append(o); }
     kind.setAttribute("aria-label", `what ${row.key} becomes`);
     const hosts = el("input"); hosts.value = (row.hosts || []).join(", "); hosts.className = "mono"; hosts.placeholder = "api.example.com"; hosts.setAttribute("aria-label", `where ${row.key} may go`);
     const headers = el("input"); headers.value = (row.headers || []).join(", "); headers.className = "mono"; headers.placeholder = "anywhere"; headers.setAttribute("aria-label", `the headers ${row.key} may go in`);

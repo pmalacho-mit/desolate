@@ -229,12 +229,20 @@ export const decide = (
       refuse(`${choice.key} is chosen twice`, "choose each key once", EXIT.usage);
     seen.add(choice.key);
     const row = rows[at]!;
-    const checked = checkChoice(choice);
-    const decision: Decision = !row.asked && checked.kind === "clear" ? { kind: "value" } : checked;
-    if (row.asked && !(ASKED_KINDS as readonly string[]).includes(decision.kind))
+    const decision = checkChoice(choice);
+    // An asked key takes secret (unless its value is more than one line), clear or out; a
+    // placed one, anything but clear, whose word for "as written" is value.
+    const asked = (row.long ? ["clear", "out"] : ASKED_KINDS) as readonly string[];
+    if (row.asked && !asked.includes(decision.kind))
       refuse(
-        `${choice.key}: ${decision.kind} is not a choice for a key desolate leaves out unless you choose (${row.why}): choose secret, clear or out`,
-        `--choose ${choice.key}=secret:<host>[@<header>], --choose ${choice.key}=clear (kept in clear text in the workspace), or --choose ${choice.key}=out`,
+        `${choice.key}: ${decision.kind} is not a choice for a key desolate leaves out unless you choose (${row.why}): choose ${row.long ? "clear or out" : "secret, clear or out"}`,
+        `${row.long ? "" : `--choose ${choice.key}=secret:<host>[@<header>], `}--choose ${choice.key}=clear (kept in clear text in the workspace), or --choose ${choice.key}=out`,
+        EXIT.usage,
+      );
+    if (!row.asked && decision.kind === "clear")
+      refuse(
+        `${choice.key}: clear is for a key desolate leaves out unless you choose, and ${choice.key} is not one (${row.why})`,
+        `--choose ${choice.key}=value keeps it as it is written`,
         EXIT.usage,
       );
     const same =
@@ -245,7 +253,7 @@ export const decide = (
     if (same) continue;
     // Out on an undecided key (the page's default), and clear (said at each import), are not
     // remembered.
-    if (decision.kind !== "clear" && (row.kind !== "ask" || decision.kind !== "out"))
+    if (decision.kind !== "clear" && !(row.asked && decision.kind === "out"))
       decided.set(choice.key, decision);
     rows[at] =
       decision.kind === "secret"
@@ -255,7 +263,7 @@ export const decide = (
             name: secretName(row.key),
             hosts: decision.hosts,
             headers: decision.headers,
-            by: "remembered",
+            by: "chosen",
             why: "as you chose",
             warnings: row.warnings,
             ...(row.asked ? { asked: true } : {}),
@@ -263,7 +271,7 @@ export const decide = (
         : {
             key: row.key,
             kind: decision.kind,
-            by: "remembered",
+            by: "chosen",
             why: "as you chose",
             warnings: row.warnings.filter((w) => !/^(only if|its value)/.test(w)),
             ...(row.asked ? { asked: true } : {}),
@@ -275,12 +283,32 @@ export const decide = (
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice)
     refuse(`two keys would be the secret ${twice}`, "rename one of them in the .env", EXIT.usage);
+  // What the root's store refuses (root/proxy/secret-store.ts), refused here, before anything
+  // is set: an import is applied whole or refused whole.
+  const values = new Map(lines.flatMap((l) => (l.kind === "entry" ? [[l.key, l.value]] : [])));
+  for (const r of apart.filter((r) => r.kind === "secret")) {
+    const value = values.get(r.key) ?? "";
+    const why = !value
+      ? "its value is empty"
+      : /[\r\n]/.test(value)
+        ? "its value is more than one line"
+        : value.includes(r.name!) || r.name!.includes(value)
+          ? `its value and the name ${r.name} overlap (a .env desolate wrote, imported again?)`
+          : null;
+    if (why)
+      refuse(
+        `${r.key} cannot be a secret: ${why}`,
+        `--choose ${r.key}=${r.asked ? "clear" : "value"} or --choose ${r.key}=out`,
+        EXIT.usage,
+      );
+  }
   // Every line left out is in the plan, beside the keys. With --in-place the file is
   // overwritten, so what is left out undecided would be in no file and no store: refused,
   // with what the person can do for each (a key is chosen; a line is edited by hand).
   const { env, left } = rewriteEnv(lines, apart);
   const plan = [...apart, ...left];
-  const keys = plan.filter((r) => r.kind === "ask" && !r.line).map((r) => r.key);
+  const undecided = plan.filter((r) => r.kind === "ask" && !r.line);
+  const keys = undecided.map((r) => r.key);
   const at = plan.filter((r) => r.kind === "ask" && r.line).map((r) => r.line);
   if (inPlace && keys.length + at.length)
     refuse(
@@ -290,9 +318,15 @@ export const decide = (
         .join("; ")}`,
       [
         ...(keys.length
-          ? [`choose for ${keys.join(", ")} (--choose KEY=secret:<host>, KEY=clear or KEY=out)`]
+          ? [
+              `choose for ${keys.join(", ")} (--choose ${undecided.some((r) => r.long) ? "" : "KEY=secret:<host>, "}KEY=clear or KEY=out)`,
+            ]
           : []),
-        ...(at.length ? [`edit line ${at.join(", ")} of the file by hand`] : []),
+        ...(at.length
+          ? [
+              `take out or edit ${at.length > 1 ? "lines" : "line"} ${at.join(", ")} of the file by hand`,
+            ]
+          : []),
         "or use --print-env instead of --in-place",
       ].join("; "),
       EXIT.usage,
@@ -359,7 +393,7 @@ declare namespace decide {
           typeof decide,
           [
             domain: "acme",
-            text: "GITHUB_TOKEN=ghp_x\n",
+            text: "GITHUB_TOKEN=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
             choices: [{ key: "GITHUB_TOKEN"; kind: "value" }],
           ]
         >,
@@ -387,7 +421,13 @@ declare namespace decide {
       >,
     ],
     Expect<
-      Invoke<typeof decide, [domain: "acme", text: "GITHUB_TOKEN=ghp_x\nPORT=1\ntoString=1\n"]>,
+      Invoke<
+        typeof decide,
+        [
+          domain: "acme",
+          text: "GITHUB_TOKEN=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nPORT=1\ntoString=1\n",
+        ]
+      >,
       "matches",
       {
         rows: [
@@ -407,7 +447,7 @@ declare namespace decide {
           typeof decide,
           [
             domain: "acme",
-            text: "GITHUB_TOKEN=ghp_x\n",
+            text: "GITHUB_TOKEN=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
             choices: [{ key: "GITHUB_TOKEN"; kind: "out" }, { key: "GITHUB_TOKEN"; kind: "clear" }],
           ]
         >,
@@ -521,7 +561,7 @@ export const describePlan = (rows: PlanRow[]): string[] => {
     lines.push(
       r.kind === "out" || r.line
         ? `  out${r.kind === "out" ? " " : "?"}    ${r.key}: ${r.why}. Left out of the workspace's .env${r.kind === "out" ? "." : ": edit that line by hand to keep it"}`
-        : `  out?    ${r.key}: ${r.why}. Left out of the workspace's .env, undecided: --choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, --choose ${r.key}=clear keeps it there in clear text, --choose ${r.key}=out leaves it out`,
+        : `  out?    ${r.key}: ${r.why}. Left out of the workspace's .env, undecided: ${r.long ? "" : `--choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, `}--choose ${r.key}=clear keeps it there in clear text, --choose ${r.key}=out leaves it out`,
     );
   const plain = of("value").map((r) => r.key);
   if (plain.length) lines.push(`  values  ${plain.join(", ")}`);
