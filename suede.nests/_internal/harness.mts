@@ -15,6 +15,7 @@
 // is erased from any build and can only ever run through the generated tests.
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import ts from "@typescript/typescript6";
 import { parseSync } from "vite";
 
@@ -259,22 +260,34 @@ export const printHeader = (code: string, root?: string): string[] =>
 export const minimalForFixture = (fixture: string, testName: string): string =>
   minimalFor(path.join(import.meta.dirname, "fixtures", fixture), testName);
 
+// V8's module-goal parse of each `[name, code]`, in a Node that has the vm modules it needs
+const V8_PARSE = `const vm = require("node:vm"); let input = "";
+process.stdin.on("data", (d) => (input += d)).on("end", () => {
+  const out = [];
+  for (const [name, code] of JSON.parse(input))
+    try { new vm.SourceTextModule(code); } catch (e) { out.push(name + ": " + e.message); }
+  process.stdout.write(JSON.stringify(out));
+});`;
+
 /**
  * The syntax errors in the tests the printer writes for `code`, each with the
- * test's name and its line. Each test is parsed on its own, as a module (so
- * `import.meta` and imports are as in a test file, and one test's error does
- * not hide another's), by oxc, the parser Vite itself transforms tests with;
- * it refuses an `await` in a function that is not async, which TypeScript
- * leaves to its checker. A parse check only: it says nothing of types, nor of
- * what a test does when it runs. Printing that fails is reported too.
+ * test's name. Each test is parsed on its own, as a module (so `import.meta`
+ * and imports are as in a test file, and one test's error does not hide
+ * another's), twice: by oxc, the parser Vite transforms tests with, which says
+ * where; and, its types stripped, by V8, which runs it, since oxc lets an
+ * `await` in an arrow's parameter default pass. Both refuse an `await` in a
+ * function that is not async, which TypeScript leaves to its checker. A parse
+ * check only: it says nothing of types, nor of what a test does when it runs.
+ * Printing that fails is reported too.
  */
 export function syntaxErrorsIn(code: string): string[] {
   try {
     const { header, tests } = emitTests(inputFor(code));
-    return [
+    const printed = [
       { name: "(header)", text: header.join("\n") },
       ...tests.map((t) => ({ name: t.name, text: printTest(t).code })),
-    ].flatMap(({ name, text }) =>
+    ];
+    const oxc = printed.flatMap(({ name, text }) =>
       parseSync(`${name}.ts`, text, { lang: "ts", sourceType: "module" }).errors.map(
         (e) => {
           const at = e.labels?.[0]?.start ?? 0;
@@ -283,6 +296,30 @@ export function syntaxErrorsIn(code: string): string[] {
         },
       ),
     );
+    const stripped = printed.map(({ name, text }) => [
+      name,
+      ts.transpileModule(text, {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.ESNext,
+          verbatimModuleSyntax: true,
+        },
+      }).outputText,
+    ]);
+    let v8: string[];
+    try {
+      v8 = JSON.parse(
+        execFileSync(
+          process.execPath,
+          ["--experimental-vm-modules", "--no-warnings", "-e", V8_PARSE],
+          { input: JSON.stringify(stripped), encoding: "utf8" },
+        ),
+      ) as string[];
+    } catch (error) {
+      // a parse that did not run found nothing: it is an error of the check's own
+      return [...oxc, `V8's parse did not run: ${(error as Error).message}`];
+    }
+    return [...oxc, ...v8.filter((e) => !oxc.some((o) => o.startsWith(e.split(":")[0]!)))];
   } catch (error) {
     return [`printing failed: ${(error as Error).message}`];
   }

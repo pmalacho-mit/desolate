@@ -1436,6 +1436,8 @@ export function lowerAlias(
     cx.warn(decl, THROWS_ALIAS(name));
   for (const name of new Set(cases.flatMap(unstarted)))
     cx.warn(decl, UNSTARTED(name));
+  for (const name of new Set(cases.flatMap(uncheckedStart)))
+    cx.warn(decl, UNCHECKED_START(name));
   return cases;
 }
 
@@ -1467,6 +1469,39 @@ const unstarted = (t: TestCase) => {
   }
 };
 
+// a Caught of a started alias that `settled` did not make a check of the started call: the
+// alias is had as a value, awaited where it is declared, so a rejection fails the test first
+const uncheckedStart = (t: TestCase) => {
+  const byName = new Map(t.bindings.map((b) => [b.name, b]));
+  const started = (name: string, seen = new Set<string>()): boolean => {
+    const b = byName.get(name);
+    if (!b || seen.has(name)) return false;
+    seen.add(name);
+    return (
+      !!b.pending ||
+      (b.value.kind === "name" &&
+        !b.value.pending &&
+        started(b.value.name, seen))
+    );
+  };
+  const found: string[] = [];
+  const walk = (e: Expr): void => {
+    if (
+      e.kind === "caught" &&
+      e.inner.kind === "name" &&
+      !e.inner.pending &&
+      started(e.inner.name)
+    )
+      found.push(written(e.inner.name));
+    children(e).forEach(walk);
+  };
+  exprsOfTest(t).forEach(walk);
+  return found;
+};
+
+const UNCHECKED_START = (name: string) =>
+  `\`Caught<${name}>\` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): ${name}, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<${name}>, or with Caught<${name}> as the statement's own operand or as an alias of its own (type E = Caught<${name}>, then E["message"])`;
+
 const UNSTARTED = (name: string) =>
   `\`${name}\` waits on the time the AdvanceTimers after it moves, but is awaited before it: only an alias of an async call (or of a Caught of one, written inline), named here first, is started there. Write the call inline in the alias, or inline here`;
 
@@ -1483,7 +1518,8 @@ const throwsAtDeclaration = (t: TestCase) => {
   const callAt = (name: string | null) => {
     const seen = new Set<string>();
     for (let b = name === null ? undefined : byName.get(name); b; ) {
-      if (seen.has(b.name)) return false;
+      // a started alias is said by `uncheckedStart`
+      if (seen.has(b.name) || b.pending) return false;
       seen.add(b.name);
       const next = nameOf(b.value);
       if (next === null)

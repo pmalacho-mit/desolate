@@ -233,18 +233,6 @@ export const startable = (e: Expr): boolean =>
 export const started = (e: Expr): Expr =>
   startable(e) ? ({ ...e, awaited: false } as Expr) : e;
 
-// every expression in a value, rewritten from the leaves up; anything else copied as it is
-const rewritten = <T,>(value: T, f: (e: Expr) => Expr): T => {
-  if (Array.isArray(value)) return value.map((v) => rewritten(v, f)) as T;
-  if (!value || typeof value !== "object" || value instanceof Map) return value;
-  const copy = Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [k, rewritten(v, f)]),
-  ) as T;
-  return typeof (copy as { kind?: unknown }).kind === "string"
-    ? (f(copy as Expr) as T)
-    : copy;
-};
-
 const aliasName = (e: Expr) =>
   e.kind === "name" && !e.imported && !e.pending ? e.name : null;
 
@@ -312,26 +300,39 @@ export function settled(t: TestCase): TestCase {
     );
     chains.push(...chain);
     if (call.kind === "caught") continue;
-    // a Throws or a Caught of the alias checks the started call itself
+    // A Throws or a Caught of the alias checks the started call itself, where it
+    // is the whole of what the printer awaits by itself: a Throws' subject, a
+    // Caught that is a statement's own operand, or the whole value of an alias
+    // that takes no parameters. Only that node changes: no call, parameterised
+    // alias or enclosing Caught has its awaited or async changed from lowering.
+    // A Caught of it anywhere else is left as written, and said (`model.mts`).
     const aliases = new Set(chain.map((b) => b.name));
     const checked = (e: Expr): Expr =>
       e.kind === "name" && aliases.has(aliasName(e) ?? "")
         ? { ...e, pending: name }
-        : e;
+        : e.kind === "caught" &&
+            e.inner.kind === "name" &&
+            aliases.has(aliasName(e.inner) ?? "")
+          ? { ...e, inner: { ...e.inner, pending: name }, awaited: true }
+          : e;
     body = body.map((st) =>
-      st.kind === "assert" && st.condition === "throws"
-        ? { ...st, actual: checked(st.actual) }
-        : st,
+      st.kind === "effect"
+        ? st.expr.kind === "caught"
+          ? { ...st, expr: checked(st.expr) }
+          : st
+        : st.condition === "throws"
+          ? { ...st, actual: checked(st.actual) }
+          : {
+              ...st,
+              actual: st.actual.kind === "caught" ? checked(st.actual) : st.actual,
+              expected:
+                st.expected?.kind === "caught" ? checked(st.expected) : st.expected,
+            },
     );
-    const caught = <T,>(value: T) =>
-      rewritten(value, (e) =>
-        e.kind === "caught" && aliasName(e.inner) !== null && aliases.has(aliasName(e.inner)!)
-          ? { ...e, inner: checked(e.inner), awaited: true }
-          : e,
-      );
-    body = caught(body);
     bindings = bindings.map((b) =>
-      aliases.has(b.name) ? b : { ...b, value: caught(b.value) },
+      aliases.has(b.name) || b.params || b.value.kind !== "caught"
+        ? b
+        : { ...b, value: checked(b.value) },
     );
   }
   if (!chains.length && body.every((s) => s.kind !== "effect" || !s.start))
@@ -346,20 +347,10 @@ export function settled(t: TestCase): TestCase {
     );
     dropped = bindings.length < count;
   }
-  // a parameterised alias that now checks a started call is an async arrow: each call of it awaits
-  const asyncArrows = new Set(
-    bindings.filter((b) => b.params && awaits(b.value)).map((b) => b.name),
-  );
-  const called = <T,>(value: T) =>
-    rewritten(value, (e) =>
-      e.kind === "call" && asyncArrows.has(aliasName(e.callee) ?? "")
-        ? { ...e, awaited: true }
-        : e,
-    );
   return {
     ...t,
-    body: called(body),
-    bindings: called(bindings),
+    body,
+    bindings,
     written: t,
   };
 }

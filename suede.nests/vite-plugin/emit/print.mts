@@ -1094,11 +1094,13 @@ declare namespace printBody {
   /**
    * a Caught of the started call in an alias declared for a later statement is
    * that statement's check: the call is not awaited bare before it (its
-   * rejection failed the test first); a parameterised one is awaited when called
+   * rejection failed the test first). In a parameterised alias it is not one:
+   * left as written, and said, since making it one changed what its calls await
    */
   export type CaughtInAlias = [
     Expect<Invoke<typeof printAlias, [Two, "CaughtBinding"]>, "=", "test(\"later > CaughtBinding\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const C = await nt.caught(async () => (await pending), \"F\");\n  const expected = { message: \"late\" };\n  expect(C).toMatchObject(expected);\n});">,
-    Expect<Invoke<typeof printAlias, [Two, "CaughtParam"]>, "=", "test(\"later > CaughtParam\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const P = async (Y: string = \"y\") => await nt.caught(async () => (await pending), \"F\");\n  const actual = await P();\n  const expected = { message: \"late\" };\n  expect(actual).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof printAlias, [Two, "CaughtParam"]>, "=", "test(\"later > CaughtParam\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  const P = (Y: string = \"y\") => nt.caught(() => (F), \"F\");\n  const actual = P();\n  const expected = { message: \"late\" };\n  expect(actual).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof moduleWarnings, [Two]>, "=", ["`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])"]>,
   ];
 
   type First = Invoke<typeof later, [ms: 500, value: "a"]>;
@@ -1119,6 +1121,39 @@ declare namespace printBody {
     Expect<CaughtLate, "matches", { message: "late" }>
   >;
 
+  type Unchecked = `
+  const later = (ms: number, v: string): Promise<string> => new Promise((r) => setTimeout(() => r(v), ms));
+  const fails = async (ms: number, m: string): Promise<never> => { await later(ms, ""); throw new Error(m); };
+  const sthrow = (x: string): string => { throw new Error("late"); };
+  declare namespace later {
+    type F = Invoke<typeof fails, [ms: 10, m: "late"]>;
+    type P<Y extends string = "y"> = Caught<F>;
+    type D<X = P> = X;
+    type Msg<Y extends string = "y"> = Caught<F>["message"];
+    type Q<Y extends string = "y"> = P<Y>;
+    export type Default = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<D, "matches", { message: "late" }>>;
+    export type Matcher = Given<[FakeTimers, F, AdvanceTimers<10>], Throws<Invoke<typeof sthrow, ["z"]>, { message: Msg }>>;
+    export type Through = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<Q, "matches", { message: "late" }>>;
+    export type OfParam = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<Caught<P>, "matches", {}>>;
+  }
+`;
+
+  /**
+   * a Caught of a started alias that is not a check of the started call (in a
+   * parameterised alias, under an index, through another) is left as written:
+   * the alias is a value, and the printer says how to check it instead (one
+   * printed an `await` in a parameter default, and in a matcher's callback,
+   * modules that did not parse)
+   */
+  export type UncheckedCaught = [
+    Expect<Invoke<typeof printAlias, [Unchecked, "Default"]>, "=", "test(\"later > Default\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  const P = (Y: string = \"y\") => nt.caught(() => (F), \"F\");\n  const D = (X: unknown = P()) => X;\n  const actual = D();\n  const expected = { message: \"late\" };\n  expect(actual).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof printAlias, [Unchecked, "Matcher"]>, "=", "test(\"later > Matcher\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  const Msg = (Y: string = \"y\") => nt.caught(() => (F), \"F\").message;\n  await expect(async () => (sthrow(\"z\"))).rejects.toSatisfy((err) => String(err.message).includes(Msg()));\n});">,
+    Expect<Invoke<typeof printAlias, [Unchecked, "Through"]>, "=", "test(\"later > Through\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  const P = (Y: string = \"y\") => nt.caught(() => (F), \"F\");\n  const Q = (Y: string = \"y\") => P(Y);\n  const actual = Q();\n  const expected = { message: \"late\" };\n  expect(actual).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof printAlias, [Unchecked, "OfParam"]>, "=", "test(\"later > OfParam\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const F = await pending;\n  const P = (Y: string = \"y\") => nt.caught(() => (F), \"F\");\n  const actual = nt.caught(() => (P()), \"P\");\n  const expected = {};\n  expect(actual).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof syntaxErrorsIn, [Unchecked]>, "=", []>,
+    Expect<Invoke<typeof moduleWarnings, [Unchecked]>, "=", ["`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])","`Caught<F>` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): F, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<F>, or with Caught<F> as the statement's own operand or as an alias of its own (type E = Caught<F>, then E[\"message\"])"]>,
+  ];
+
   type Matrix = `    const later = (ms: number): Promise<string> => new Promise((r) => setTimeout(() => r("done"), ms));
     const fails = async (ms: number): Promise<string> => { throw new Error("late"); };
     const g = (x: string): string => x + "!";
@@ -1134,6 +1169,9 @@ declare namespace printBody {
       type Fx = Fixture<string, A>;
       type P<X extends string = "x"> = Invoke<typeof g, [A]>;
       type DP<X extends string = P> = Invoke<typeof g, [X]>;
+      type PC<Y extends string = "y"> = Caught<F>;
+      type PF<Y extends string = "y"> = F;
+      type DC<X = PC> = X;
       type Th = Invoke<typeof thenable, [ms: 10]>;
       type D<X extends string = A> = Invoke<typeof g, [X]>;
       type Sh<A extends string = "x"> = Invoke<typeof g, [A]>;
@@ -1163,6 +1201,9 @@ declare namespace printBody {
       export type MockedOf = Given<[FakeTimers, A, AdvanceTimers<10>, Call<Mocked<typeof g>, "mockReturnValue", [value: A]>], Expect<1, "=", 1>>;
       export type OfThenable = Given<[FakeTimers, Th, AdvanceTimers<10>], Expect<Th, "=", "done">>;
       export type Read = Given<[FakeTimers, A, AdvanceTimers<10>], Expect<FromFile<"./data.txt">, "=", A>>;
+      export type CaughtInParam = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<PC, "matches", { message: "late" }>>;
+      export type ThrowsInParam = Given<[FakeTimers, F, AdvanceTimers<10>], Throws<PF, "late">>;
+      export type DefaultOfParam = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<DC, "matches", { message: "late" }>>;
     }
 `;
 
