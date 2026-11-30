@@ -149,79 +149,154 @@ const checkedIssue = (value: unknown): Issue | null => {
   };
 };
 
-/** Who the root says offered this very commit of this branch, each as `<domain>/<workspace>`,
- *  once, in order: two domains can hold the same repository, so the person can tell which
- *  workspace a push is from without the dashboard. An offer whose names are not slugs names no
- *  one this page can show, and is left out: never a guess. The root's word, not the signed
- *  text's, so the page shows it as that. */
-const offeredBy = (
-  offers: unknown[],
-  push: { repo: string; branch: string; commit: string },
-): string[] => {
-  const from = new Set<string>();
-  for (const o of offers as ({ [key: string]: unknown } | null)[])
-    if (
-      o?.repo === push.repo &&
-      o.branch === push.branch &&
-      o.commit === push.commit &&
-      isSlug(o.domain) &&
-      isSlug(o.workspace)
-    )
-      from.add(`${o.domain}/${o.workspace}`);
-  return [...from].sort();
+/** The most names a card's line of offers shows; the rest are counted. */
+const OFFERS_NAMED = 3;
+/** What a card's line names of the offers the root lists. */
+export type Offered = { names: string[]; more: number };
+/** The root's offers by the branch and commit each is of, as a card's line names them: only
+ *  an offer whose branch is still at its commit (`now`); the domain, which the root names, if
+ *  it is a slug, with the workspace the domain named, if that is one (the domain alone if not);
+ *  each once, in order, the first OFFERS_NAMED of them and how many more. Made once for each
+ *  list the host follows (handler, offersNow), so an answer costs a look-up a push. */
+const offersBy = (offers: unknown[]): Map<string, Offered> => {
+  const names = new Map<string, Set<string>>();
+  for (const o of offers as ({ [key: string]: unknown } | null)[]) {
+    if (!o || !isSlug(o.domain) || typeof o.commit !== "string" || o.now !== o.commit) continue;
+    const key = JSON.stringify([o.repo, o.branch, o.commit]);
+    if (!names.has(key)) names.set(key, new Set());
+    names.get(key)!.add(isSlug(o.workspace) ? `${o.domain}/${o.workspace}` : o.domain);
+  }
+  return new Map(
+    [...names].map(([key, all]) => {
+      const sorted = [...all].sort();
+      const more = Math.max(0, sorted.length - OFFERS_NAMED);
+      return [key, { names: sorted.slice(0, OFFERS_NAMED), more }];
+    }),
+  );
 };
+/** What a push's card says of the offers of its branch at its commit, or null for none: the
+ *  root's list (a domain's offer may name any of its workspaces), never a check of anything. */
+const offeredBy = (
+  by: Map<string, Offered>,
+  push: { repo: string; branch: string; commit: string },
+): Offered | null => by.get(JSON.stringify([push.repo, push.branch, push.commit])) ?? null;
 
 declare namespace offeredBy {
   type C = "0123456789abcdef0123456789abcdef01234567";
   type Push = { repo: "acme/web"; branch: "fix"; commit: C };
-  type O<D, W> = { domain: D; workspace: W; repo: "acme/web"; branch: "fix"; commit: C };
-  export type Cases = Table<
-    typeof offeredBy,
-    [
-      /** the offer of this commit of this branch: its domain and workspace */
-      [args: [offers: [O<"acme", "w1">], push: Push], expected: ["acme/w1"]],
-      /** two that offered the same commit (two domains of one repository): both, each once */
+  /** An offer of this branch at this commit, which its branch is still at. */
+  type O<D, W> = { domain: D; workspace: W; repo: "acme/web"; branch: "fix"; commit: C; now: C };
+  type By<Offers extends unknown[]> = Invoke<typeof offersBy, [offers: Offers]>;
+  /** an offer of this commit of this branch: its domain and the workspace it names */
+  export type One = Expect<
+    Invoke<typeof offeredBy, [by: By<[O<"acme", "w1">]>, push: Push]>,
+    "=",
+    { names: ["acme/w1"]; more: 0 }
+  >;
+  /** two (two domains of one repository, or a domain naming two workspaces): both, once */
+  export type Two = Expect<
+    Invoke<
+      typeof offeredBy,
+      [by: By<[O<"beta", "w2">, O<"acme", "w1">, O<"beta", "w2">]>, push: Push]
+    >,
+    "=",
+    { names: ["acme/w1", "beta/w2"]; more: 0 }
+  >;
+  /** five: the first three, and how many more */
+  export type Many = Expect<
+    Invoke<
+      typeof offeredBy,
+      [by: By<[O<"e", "w">, O<"d", "w">, O<"c", "w">, O<"b", "w">, O<"a", "w">]>, push: Push]
+    >,
+    "=",
+    { names: ["a/w", "b/w", "c/w"]; more: 2 }
+  >;
+  /** a workspace name that is not one (none, markup, a new line that would start another
+   *  line of the card, a bidi override): the domain alone, never nothing */
+  export type NoWorkspace = Expect<
+    Invoke<
+      typeof offeredBy,
       [
-        args: [offers: [O<"beta", "w2">, O<"acme", "w1">, O<"beta", "w2">], push: Push],
-        expected: ["acme/w1", "beta/w2"],
-      ],
-      /** another commit, another branch, another repository: no one (control: the first case) */
+        by: By<
+          [
+            O<"acme", "">,
+            O<"beta", "<b>w</b>">,
+            O<"gamma", "w\nbranch: main">,
+            O<"zed", "w\u202e1">,
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    { names: ["acme", "beta", "gamma"]; more: 1 }
+  >;
+  /** a domain that is not a slug (markup, 500 characters, none), an offer its branch has
+   *  left (`now` another commit, or the branch gone), another commit, branch or repository:
+   *  no one, beside the same offer at its commit, named (the control) */
+  export type NoOne = Expect<
+    Invoke<
+      typeof offeredBy,
       [
-        args: [
-          offers: [
+        by: By<
+          [
+            O<"<b>acme</b>", "w1">,
+            O<Repeat<"a", 500>, "w1">,
+            O<null, "w1">,
+            null,
             {
-              domain: "acme";
+              domain: "moved";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: C;
+              now: "1111111111111111111111111111111111111111";
+            },
+            {
+              domain: "gone";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: C;
+              now: null;
+            },
+            {
+              domain: "other";
               workspace: "w1";
               repo: "acme/web";
               branch: "fix";
               commit: "1111111111111111111111111111111111111111";
+              now: "1111111111111111111111111111111111111111";
             },
-            { domain: "acme"; workspace: "w1"; repo: "acme/web"; branch: "main"; commit: C },
-            { domain: "acme"; workspace: "w1"; repo: "acme/api"; branch: "fix"; commit: C },
-          ],
-          push: Push,
-        ],
-        expected: [],
-      ],
-      /** names that are not slugs (markup, a new line that would start another line of the
-       *  card, a bidi override, 500 characters, none): left out, beside one that is kept;
-       *  and a record that is not one is passed over */
-      [
-        args: [
-          offers: [
-            O<"<b>acme</b>", "w1">,
-            O<"acme", "w1\nbranch: main">,
-            O<"acme", "w‮1">,
-            O<Repeat<"a", 500>, "w1">,
-            O<"acme", null>,
-            null,
-            O<"beta", "w2">,
-          ],
-          push: Push,
-        ],
-        expected: ["beta/w2"],
-      ],
-    ]
+            {
+              domain: "other";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "main";
+              commit: C;
+              now: C;
+            },
+            {
+              domain: "other";
+              workspace: "w1";
+              repo: "acme/api";
+              branch: "fix";
+              commit: C;
+              now: C;
+            },
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    null
+  >;
+  /** control for the above: the offer of `moved`, at its commit, is named */
+  export type NoOneControl = Expect<
+    Invoke<typeof offeredBy, [by: By<[O<"moved", "w1">]>, push: Push]>,
+    "=",
+    { names: ["moved/w1"]; more: 0 }
   >;
 }
 
@@ -341,8 +416,9 @@ export type Backend = {
   /** The same, as the root's state the host follows last listed them: what the page lists,
    *  asked of nothing (it asks every second). */
   issuesListed: () => unknown[];
-  /** Every domain's offers, as that same state last listed them (the root's word): only shown,
-   *  as who offered a waiting push's very commit (offeredBy), and read for nothing else. */
+  /** Every domain's offers, as that same state last listed them (the root's word): a list
+   *  replaced, never changed, when the state is. Only named on a push's card (offeredBy), and
+   *  read for nothing else. */
   offersListed: () => unknown[];
   /** Create it on GitHub, as the person, with the host's own gh: returns its page. */
   publishIssue: (issue: Issue) => Promise<string>;
@@ -1145,6 +1221,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
       return { status: 404, error: "the page has not been given the reviewer's account of it" };
     return { account: asking.answer.account, asking };
   };
+  /** The followed offers by branch and commit, made again only when the list is another. */
+  let offersSeen: { list: unknown[]; by: Map<string, Offered> } | null = null;
+  const offersNow = () => {
+    const list = backend.offersListed();
+    if (offersSeen?.list !== list) offersSeen = { list, by: offersBy(list) };
+    return offersSeen.by;
+  };
   /** What the page is told of the pushes the root lists: each push's parsed text, the token
    *  over it, and the reviewer's account. A push the root no longer lists is dropped here. */
   const answerFor = (listed: Waiting[], look: number, token: string) => {
@@ -1157,13 +1240,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
         reviews.delete(digest);
       }
     const out = [];
-    const offers = backend.offersListed();
+    const by = offersNow();
     for (const waiting of listed) {
       const push = parseApproval(waiting.message);
       if (!push) continue;
-      // Who the root says offered this commit: shown on its card as that, and in no token, no
-      // signed text and no check (the approval is of the text above, whoever offered it).
-      const from = offeredBy(offers, push);
+      // The root's offers of this commit: named on its card as that, and in no token, no
+      // signed text, no tag and no check (the approval is of the text above, whoever offered it).
+      const from = offeredBy(by, push);
       // Past the most this page keeps an account of, a push is listed, and not asked about.
       if (!reviews.has(digestOf(waiting.message)) && reviews.size >= LISTED_MOST) {
         out.push({
@@ -1206,11 +1289,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
     return out;
   };
   /** The answer's tag: the same pushes and accounts, the same tag. (How long the reviewer has
-   *  been at it is counted by the page, from `seconds`: not a change.) */
+   *  been at it is counted by the page, from `seconds`: not a change. Nor are the offers: the
+   *  page draws a card's line once, and an offer a workspace changes must not answer a page
+   *  that waits, early, again and again.) */
   const tagOfAnswer = (out: ReturnType<typeof answerFor>) =>
     digestOf(
       JSON.stringify(
-        out.map((p) =>
+        out.map(({ from: _from, ...p }) =>
           "working" in p.review
             ? { ...p, review: { working: { ...p.review.working, seconds: 0 } } }
             : p,

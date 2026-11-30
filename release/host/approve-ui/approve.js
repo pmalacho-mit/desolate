@@ -473,17 +473,17 @@ const issueElement = (issue) => {
   return element;
 };
 
-/** Who the root says offered this very commit (approve-web.ts, offeredBy: slugs alone), on
- *  its card as the root's word, set as text; nothing here reads it. Drawn again when another
- *  answer names others: a change of the card like any other (`render`). */
-const offered = (card, from) => {
-  const line = card.element.querySelector(".from");
-  const names = Array.isArray(from) ? from : [];
-  const text = names.length ? `The root says this commit was offered by ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]}. Its word, not part of what you approve.` : "";
-  if (line.textContent === text) return false;
-  line.textContent = text;
-  line.hidden = !text;
-  return true;
+/** The root's offers of a push's branch at its commit (approve-web.ts, offeredBy: names it
+ *  checked, a few, then how many more), on one line of its card: the root's list, the workspace
+ *  as its domain names it, set as text. Drawn once, as the card is made, and never again: what
+ *  a workspace does to its offers never changes a card on the page, or stirs one. Not known
+ *  then (the host had not yet followed them): no line. */
+const offered = (element, from) => {
+  const names = from && Array.isArray(from.names) && from.names.length ? [...from.names, ...(from.more > 0 ? [`${count(from.more)} more`] : [])] : [];
+  if (!names.length) return;
+  const line = element.querySelector(".from");
+  line.textContent = `Offers of this branch at this commit, as the root lists them: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]} (domain/workspace, the workspace as its domain names it). Not part of what you approve.`;
+  line.hidden = false;
 };
 
 const add = (push, issue) => {
@@ -493,6 +493,7 @@ const add = (push, issue) => {
     element.querySelector(".branch").textContent = push.branch;
     element.querySelector(".commit").textContent = push.commit;
     element.querySelector(".onto").textContent = push.onto ? `The remote's ${push.branch} moves from ${push.onto} to this commit, or not at all.` : `The remote has no ${push.branch}: this creates it.`;
+    offered(element, push.from);
   }
   const kindOf = (wrap) => ["squash", "refuse", "dismiss"].find((kind) => wrap.classList.contains(kind)) || "approve";
   const arms = [...element.querySelectorAll(".arm")].map((wrap) => ({ wrap, button: wrap.querySelector("button"), kind: kindOf(wrap), squash: kindOf(wrap) === "squash", armedAt: 0, overSince: 0, came: false, visible: VISIBILITY ? false : undefined }));
@@ -574,7 +575,6 @@ const add = (push, issue) => {
   // The replace's own step: the branch's name, typed.
   const typed = element.querySelector(".replace-name");
   if (typed) typed.addEventListener("input", () => { card.typed = typed.value === push.branch; disarm(card); });
-  if (!issue) offered(card, push.from);
   disarm(card);
   return card;
 };
@@ -815,7 +815,6 @@ const render = (pending, issues) => {
     }
     // Decided here: what the root lists of it changes nothing on its card.
     if (card.done) continue;
-    if (offered(card, push.from)) { stirred(card); changed = true; }
     // (How long the reviewer has been at it is not a change: the page counts that itself.)
     const shown = JSON.stringify(push.review && push.review.working ? { working: { ...push.review.working, seconds: 0 } } : push.review);
     if (shown !== card.shown) {

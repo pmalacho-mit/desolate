@@ -34,7 +34,7 @@ import type {
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { answered, changed, cutOf } from "../.harness/host-replies.ts";
+import type { answered, changed, cutOf, offersKept } from "../.harness/host-replies.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 /** Where in an answer a part is not in its form: the path to it from the top ("keys[0].role"),
@@ -1246,10 +1246,20 @@ const record = <K extends string, F extends Fields = {}>(keys: K[], parts?: F) =
   });
 const records = <K extends string, F extends Fields = {}>(keys: K[], parts?: F) =>
   maybe(list(record(keys, parts)));
+/** The most offers the Mac keeps of the root's state: far more than a person has waiting
+ *  (each is a branch nobody has pushed or dismissed), and the root's user can list any number
+ *  (133,152 made the approval page's answer 2 MB a push). Past it, the rest are not kept. */
+export const OFFERS_KEPT = 1000;
 /** The root's state as `desolate events` reads it (shared/events.ts stateEvents), and how many
- *  dashboards were opened (each asks every workspace's daemon for a look). */
+ *  dashboards were opened (each asks every workspace's daemon for a look). An offer's `now` is
+ *  the commit its branch is at now (the approval page names only one still there). */
 const rootState = shape({
-  offers: records(["domain", "workspace", "repo", "branch", "commit"]),
+  offers: maybe((value, at) =>
+    list(record(["domain", "workspace", "repo", "branch", "commit", "now"]))(
+      Array.isArray(value) ? value.slice(0, OFFERS_KEPT) : value,
+      at,
+    ),
+  ),
   refused: records(["domain", "repo", "why"]),
   approvals: records(["repo", "branch", "commit"]),
   // Each as `issue.list` reads it (the approval page lists them from here), one not in its
@@ -1660,6 +1670,54 @@ declare namespace rootState {
       ],
     ]
   >;
+  /** an offer keeps what the approval page names it by, `now` too, and nothing else */
+  export type OfferNow = Expect<
+    Invoke<
+      typeof answered,
+      [
+        op: "stated.state",
+        value: {
+          tag: "0123456789abcdef";
+          state: {
+            offers: [
+              {
+                domain: "acme";
+                workspace: "w1";
+                repo: "acme/web";
+                branch: "fix";
+                commit: "c";
+                now: "c";
+                lfs: 0;
+                at: "2026-11-30T00:00:00.000Z";
+              },
+            ];
+          };
+        },
+        asked: {},
+      ]
+    >,
+    "=",
+    {
+      tag: "0123456789abcdef";
+      state: {
+        offers: [
+          {
+            domain: "acme";
+            workspace: "w1";
+            repo: "acme/web";
+            branch: "fix";
+            commit: "c";
+            now: "c";
+          },
+        ];
+      };
+    }
+  >;
+  /** the offers: the first OFFERS_KEPT kept, however many the root lists; fewer, all */
+  export type OffersKept = [
+    Expect<Invoke<typeof offersKept, [listed: 1001]>, "=", 1000>,
+    Expect<Invoke<typeof offersKept, [listed: 999]>, "=", 999>,
+  ];
   /** the state's issues are read as `issue.list` reads them, whole (the approval page lists
    *  them): one past a bound is left out, beside one that is kept */
   export type Issues = Expect<

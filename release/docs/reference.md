@@ -66,9 +66,11 @@ to the approval page alone: `desolate approve --web` (and `desolate ui`) prints 
 address, the one way into it from another site: a token's address from another site is
 refused, and so is the page in a frame. Every push waiting for you shows there, with what it would
 send, as desolate's reviewer in the root worked it out (its commits and files, and whether
-it builds on the remote's branch or replaces it). A grey line under its names says which
-domain and workspace offered that very commit (`acme/w1`, or each of two that did), as the
-root's offers last said: the root's word, not part of what you sign. The page is the host's, not a VM's, and it
+it builds on the remote's branch or replaces it). A grey line under its names lists the
+root's offers of that branch still at that commit (`acme/w1`: the domain as the root names
+it, the workspace as that domain says; three, then how many more), as the host knew them when
+the card was drawn. It is never redrawn, so it can be out of date, and with no offer known
+then there is no line. It is not part of what you sign. The page is the host's, not a VM's, and it
 signs only for a request from its own tab: a cookie only that address gives, and beside it a
 key the page keeps in its own storage (a browser sends a name's cookies to every port of it,
 so a program listening on another port is sent the cookie, but never the key), its own origin

@@ -19,3 +19,12 @@ export const changed = (value: object, changes: object): object => ({ ...value, 
 /** What text of `length` characters or more is shown as when its bound is `length`: cut, the
  *  last of them the mark (shared/text.ts). */
 export const cutOf = (length: number): string => `${"t".repeat(length - 1)}…`;
+
+/** How many offers the Mac keeps of a state whose root listed `listed` of them. */
+export const offersKept = (listed: number): number => {
+  const offers = Array.from({ length: listed }, (_, i) => ({ domain: "acme", commit: String(i) }));
+  const kept = replyOf("stated.state", { tag: "0123456789abcdef", state: { offers } }, {}) as {
+    state: { offers: unknown[] };
+  };
+  return kept.state.offers.length;
+};

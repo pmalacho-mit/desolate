@@ -1483,7 +1483,7 @@ describe("T1 the approval page", () => {
     assert.equal(fromFrame.status, 200, "control: the framed page's own click signs");
   });
 
-  it("who offered a push is the root's word on its card: the offers of that very commit with names it can show, said again with the page's next answer; what is signed is the same whatever they say", async () => {
+  it("the root's offers of a push's commit are named beside it, at most three and a count, in no tag: offers alone answer no waiting page; what is signed is the same whatever they or the click say", async () => {
     const mine = { ...push, branch: "issue/31", nonce: "c".repeat(32) };
     const mineMessage = formatApproval(mine);
     const offer = (domain: unknown, workspace: unknown, more: Record<string, unknown> = {}) => ({
@@ -1492,56 +1492,72 @@ describe("T1 the approval page", () => {
       repo: mine.repo,
       branch: mine.branch,
       commit: mine.commit,
+      now: mine.commit,
       ...more,
     });
-    const fromIn = (body: Record<string, unknown>) =>
-      (body.pending as { nonce: string; from: string[] }[]).find((p) => p.nonce === mine.nonce)!
-        .from;
-    const fromNow = async () =>
-      fromIn(JSON.parse((await call("GET", "/pending", asPage())).body) as Record<string, unknown>);
+    type From = { names: string[]; more: number } | null;
+    const answerNow = async () =>
+      JSON.parse((await call("GET", "/pending", asPage())).body) as {
+        tag: string;
+        pending: { nonce: string; from: From }[];
+      };
+    const fromIn = (body: { pending: { nonce: string; from: From }[] }) =>
+      body.pending.find((p) => p.nonce === mine.nonce)!.from;
     listed = [{ message: mineMessage, at: "2026-11-12T00:00:00Z" }];
     approved.length = 0;
     try {
-      // Listed before the host has followed any offer (a daemon just started): nothing said.
+      // Listed before the host has followed any offer (a daemon just started): none.
       offersListed = [];
-      assert.deepEqual(await fromNow(), []);
-      // Two that offered this very commit, each once and in order; names that are not slugs
-      // (markup, a new line that would start a "branch:" line, a bidi override, 500
-      // characters) left out; and another commit's or another branch's offer is no one's word
-      // about this push (the controls).
+      await listedNow();
+      const before = await answerNow();
+      assert.equal(fromIn(before), null);
+      // Five at this commit, one twice; names not slugs; a workspace not named (the domain
+      // alone); one whose branch has moved on; another commit's and another branch's.
       offersListed = [
         offer("beta", "w2"),
         offer("acme", "w1"),
         offer("acme", "w1"),
+        offer("delta", ""),
+        offer("gamma", "w\u202e1"),
+        offer("eta", "w5"),
         offer("<b>x</b>", "w1"),
-        offer("acme", "w1\nbranch: main"),
-        offer("acme", "w\u202e1"),
         offer("a".repeat(500), "w1"),
-        offer("gamma", "w3", { commit: "b".repeat(40) }),
-        offer("delta", "w4", { branch: "issue/12" }),
+        offer("moved", "w1", { now: "b".repeat(40) }),
+        offer("other", "w3", { commit: "b".repeat(40), now: "b".repeat(40) }),
+        offer("other", "w4", { branch: "issue/12" }),
       ];
-      assert.deepEqual(await fromNow(), ["acme/w1", "beta/w2"]);
-      // Offers that change under a page that waits: no answer for that alone (nothing is
-      // polled for it); the next answer, when the root's list moves, says the new ones.
-      await listedNow();
-      const waiting = held(`/pending?since=${await tagNow()}`);
-      await moment();
+      const after = await answerNow();
+      assert.deepEqual(fromIn(after), { names: ["acme/w1", "beta/w2", "delta"], more: 2 });
+      assert.equal(after.tag, before.tag, "two answers that differ in offers alone: one tag");
+      // A page that waits on that tag: offers changing again answer it nothing, however many
+      // times it asks; the root's list moving does (the control).
+      // (One page at a time: the stand-in root wakes one wait.)
       offersListed = [offer("acme", "w1")];
+      const again = held(`/pending?since=${after.tag}`);
       await moment();
-      assert.equal(waiting.answer.done, false, "offers alone wake no page");
+      assert.equal(again.answer.done, false, "a page that asks after they changed: no answer");
+      again.gone();
+      await moment(50);
+      const waiting = held(`/pending?since=${after.tag}`);
+      for (const next of [[], [offer("zeta", "w6")]]) {
+        await moment(50);
+        offersListed = next;
+      }
+      await moment();
+      assert.equal(waiting.answer.done, false, "offers changing under a page that waits: none");
       listed = [...listed, { message, at: "2026-11-12T00:00:00Z" }];
       rootMoved();
       await waiting.asked;
-      assert.deepEqual(fromIn(waiting.answer.body!), ["acme/w1"]);
-      // The click, as the page listed it under those offers, with others listed now and the
-      // body naming another: signs exactly the text it would with no offer at all.
+      assert.deepEqual(fromIn(waiting.answer.body as never), { names: ["zeta/w6"], more: 0 });
+      // The click, its body naming others than the offers now: the very text signed with no
+      // offers at all.
       await listedNow();
-      offersListed = [offer("evil", "w9")];
+      offersListed = [offer("acme", "w1")];
       const signs = await approve({
         nonce: mine.nonce,
         token: pushToken(approveToken(), mineMessage),
         commit: mine.commit,
-        from: ["evil/w9"],
+        from: { names: ["evil/w9"], more: 7 },
       });
       assert.equal(signs.status, 200, signs.body);
       assert.deepEqual(approved, [
@@ -1552,6 +1568,50 @@ describe("T1 the approval page", () => {
       offersListed = [];
       approved.length = 0;
       listed = [{ message, at: "2026-11-12T00:00:00Z" }];
+    }
+  });
+
+  it("a push past the most the page asks about is named beside its offers too; the offers are indexed once for each list followed, not once an answer", async () => {
+    const many = Array.from({ length: 33 }, (_, i) =>
+      formatApproval({
+        ...push,
+        branch: `many/${i}`,
+        nonce: (i + 0x100).toString(16).padStart(32, "d"),
+      }),
+    );
+    let read = 0;
+    const offers = [
+      {
+        domain: "acme",
+        workspace: "w1",
+        repo: push.repo,
+        branch: "many/32",
+        commit: push.commit,
+        now: push.commit,
+      },
+    ];
+    offersListed = new Proxy(offers, {
+      get: (target, key) => (key === Symbol.iterator && (read += 1), Reflect.get(target, key)),
+    });
+    listed = many.map((m) => ({ message: m, at: "2026-11-12T00:00:00Z" }));
+    try {
+      let last: { branch: string; from: unknown; review: { error?: string } } | undefined;
+      for (let i = 0; i < 5; i++)
+        last = (
+          JSON.parse((await call("GET", "/pending", asPage())).body) as {
+            pending: { branch: string; from: unknown; review: { error?: string } }[];
+          }
+        ).pending.find((p) => p.branch === "many/32");
+      assert.match(String(last!.review.error), /^over 32 pushes are waiting/);
+      assert.deepEqual(last!.from, { names: ["acme/w1"], more: 0 });
+      assert.equal(read, 1, "one list followed: read once");
+      offersListed = [...offers];
+      await call("GET", "/pending", asPage());
+      assert.equal(read, 1, "control: another list is indexed anew (a plain array: not counted)");
+    } finally {
+      offersListed = [];
+      listed = [{ message, at: "2026-11-12T00:00:00Z" }];
+      await call("GET", "/pending", asPage());
     }
   });
 
