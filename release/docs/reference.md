@@ -10,10 +10,8 @@ host's approver key, and that key signs only after you type the branch name on y
 terminal. Nothing in any VM can approve, and a script or agent harness driving `desolate`
 on your Mac stops there too, because the prompt is on the terminal and not on its input.
 It is a gate against work being pushed without you having looked, not a defence against
-hostile code on your Mac (see [the one rule](../README.md#the-one-rule-you-keep)). If you want that as well, on a Mac
-`desolate settings set approver.kind touchid`, then a first `desolate bootstrap`, keeps the approver key in the Secure Enclave
-behind Touch ID; that path is written and has never been run. `desolate approve --selftest`
-checks whichever you have without pushing anything.
+hostile code on your Mac (see [the one rule](../README.md#the-one-rule-you-keep)). `desolate approve --selftest`
+checks the approver without pushing anything.
 
 **What you approve is everything the push sends.** The text you sign names the repository,
 the branch, the commit and what the remote's branch is now, and also what desolate's
@@ -686,7 +684,6 @@ Every setting there is (T1 checks that this table names exactly those):
 | `events.kept` | `DESOLATE_EVENTS_KEPT` | on the Mac | 500 | the last events the host daemon holds for `desolate events --replay <n>` |
 | `doctor.ports` | `DESOLATE_DOCTOR_PORTS` | on the Mac | 3000, 3001, 4200, 5000, 5173, 5174, 8000, 8080, 8888 | the ports `desolate doctor` checks for a program of this Mac's holding them |
 | `editor.port` | `DESOLATE_EDITOR_PORT` | on the Mac | 31581 | the one port on this Mac for every editor, the dashboard and the approval page: another, for a second stack beside the first (the daemon has it when it starts again) |
-| `approver.kind` | `DESOLATE_APPROVER` | on the Mac | terminal | which key the first bootstrap makes to approve pushes: `terminal` (a software key) or `touchid` (the Secure Enclave); to replace one made already, move `~/.desolate/approver` aside, then `desolate bootstrap` |
 | `workspace.templates` | `DESOLATE_TEMPLATES` | on the Mac | on | whether a domain's environment is built once for its workspaces to start from; off makes each from the base |
 | `browser.app` | `DESOLATE_BROWSER` | on the Mac | the first of Chrome, Firefox, Chromium, Brave and Edge this Mac has | the browser `--open` opens desolate's pages in |
 | `root.landedCheckMinutes` | `DESOLATE_ROOT_LANDED_CHECK_MINUTES` | in the root VM | 15 | how often the root fetches a repository with a push still waiting to land, to see its pull request merged |
@@ -712,7 +709,7 @@ Virtualization.framework, the one backend (desolate runs on macOS only, for now)
 | bootstrap, doctor, destroy | yes | T2, T4 | installing the host's own tools (it checks for them and says what to install) |
 | Root VM: keyring, read and write keys, mirrors with LFS, root clones | yes | T2, T4; `clone --keys-by-hand` against github.com | |
 | P2: pushes only by a person (`--expect`, exit codes, LFS first, audit) | yes | T2 | |
-| P2: the approval is given on the host, outside every VM (a signed challenge; `desolate approve` for a raw `git push origin`) | yes | T2, with the `terminal` approver, which is the default | the opt-in Touch ID approver (`host/approver/touchid.swift`) has never been compiled or run |
+| P2: the approval is given on the host, outside every VM (a signed challenge; `desolate approve` for a raw `git push origin`) | yes | T2 | |
 | P3: keys never leave the keyring; a secret's value never reaches a workspace (but one set `--anywhere` can come back changed from its host) | yes | T2 | |
 | P4: the root never runs git in a domain's clone | yes | T2 (a booby-trapped clone, a lying outbox) | |
 | What the root takes from a domain is checked data: bundles strictly checked in quarantine, a held and checked outbox directory, verified LFS, git settings that ignore what a tree asks for | yes | T1, T2 (`10-hostile-content`: dangerous objects, a planted repository, links in the outbox, hostile names; each beside a control), T4 (an offer, a dangerous tree and a linked outbox over a real VM's share) | a size quota for a domain's outbox; on the Mac, status files are checked by a second look, not by the kernel |
@@ -747,7 +744,7 @@ cli.sh             the launcher: finds node >= 22.18, runs host/cli.ts
 pins.env           the tools the image downloads, by version and sha256 (its top says what is not)
 host/              runs on the host: the CLI, the daemon (forwarder, links), the VM layer
   vm/              one interface, one backend: vz (the tests' stand-in: tests/v3/lib/fake-backend.ts)
-  approver.ts      the key that approves pushes (approver/touchid.swift: opt-in, the Mac's Secure Enclave)
+  approver.ts      the key that approves pushes
 root/              runs in the root VM: keyring, mirrors, clones, offers, push, proxies
   proxy/           each workspace's proxy; each domain's secrets and its secrets proxy
   stated.ts, ui/   the state service and the dashboard it serves

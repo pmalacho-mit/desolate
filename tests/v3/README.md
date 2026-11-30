@@ -60,9 +60,8 @@ How the tests are built:
   for a dependency's Action; and a web server standing in for "a host on the internet". No
   test talks to GitHub.
 - **`lib/person.py` plays the person**: it runs a command on a pseudo-terminal and types the
-  answer to a prompt. The tests' stacks use the `terminal` approver, whose prompt is on the
-  host. That approver is the default everywhere; `docs/v3/decisions.md` says what it is
-  for, why it cannot tell this from a real person, and what the opt-in Touch ID one adds.
+  answer to a prompt: the approver's, which is on the host's terminal.
+  `docs/v3/decisions.md` says what it is for, and why it cannot tell this from a real person.
 - **Hostile content is made with plumbing** (`t2/10`): git's own commands refuse to make a
   tree with `.git` in it, so the test builds trees with `git mktree` and commits with
   `git commit-tree`, as an attacker would. Each dangerous object is offered alone, so each

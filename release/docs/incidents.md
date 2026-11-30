@@ -54,8 +54,8 @@ page is about, and because three of them were mistakes in the *tests*.
   was written down as a residual; with an agent harness running on the same Mac it was the
   ordinary case. An approval is now a signature by a key on the host, asked for on the
   host's terminal. (For one pass the Mac's default was a Secure Enclave key behind Touch
-  ID. It is opt-in now: the rule is that untrusted code never runs on the Mac, and under
-  that rule the gate is against work going out unread, which the terminal does.)
+  ID. It was made opt-in, then removed: the rule is that untrusted code never runs on the
+  Mac, and under that rule the gate is against work going out unread, which the terminal does.)
 - **A killed process that still had a pid.** In the fake backend nothing reaps a detached
   child, so a secrets proxy that had been killed still answered `kill -0`, was taken for
   running, and its hosts were refused for ever. "Running" now means "listening".

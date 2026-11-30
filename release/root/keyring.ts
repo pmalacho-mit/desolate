@@ -14,12 +14,12 @@
 //
 // AN APPROVAL IS A SIGNATURE MADE OUTSIDE THIS VM. The keyring issues a challenge naming
 // the repository, branch and commit (shared/approval.ts); the approver on the HOST shows it
-// to the person and signs it (on the host's terminal, or Touch ID if chosen; see host/approver.ts); the keyring files
-// the approval only if that signature verifies against the approver's public key, which
-// root installed at /etc/desolate/approver.pub. Nothing in this VM holds the approver's
-// private key, so nothing in this VM can approve a push: not a script, not a fabricated
-// terminal, not the root's own user. Anyone may ASK (challenge, approve); only the host's
-// approver can answer.
+// to the person and signs it (on the host's terminal or approval page: host/approver.ts);
+// the keyring files the approval only if that signature verifies against the approver's
+// public key, which root installed at /etc/desolate/approver.pub. Nothing in this VM holds
+// the approver's private key, so nothing in this VM can approve a push: not a script, not a
+// fabricated terminal, not the root's own user. Anyone may ASK (challenge, approve); only
+// the host's approver can answer.
 /// <reference types="node" />
 import { execFileSync, spawn } from "node:child_process";
 import { createPublicKey, randomBytes, verify } from "node:crypto";

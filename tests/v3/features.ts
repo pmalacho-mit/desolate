@@ -78,7 +78,6 @@ export const FEATURES: Feature[] = [
       "release/root/keyring-askpass.ts",
       "release/host/push.ts",
       "release/host/approver.ts",
-      "release/host/approver/",
       "release/host/approve-web.ts",
       "release/host/reviewer.ts",
       "release/host/approve-ui/approve.css",

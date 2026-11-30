@@ -337,6 +337,11 @@ commit goes where.
   Linux). It was the macOS default for one pass; it is opt-in now because, under the rule
   above, what it adds over the terminal is small (next paragraph, second point), and an
   unrun Swift file should not stand between a new user and their first bootstrap.
+- **Removed on 2026-11-30:** the `touchid` approver, its Swift file and the `approver.kind`
+  setting. Nobody used it, it had still never been run, and each approval with it ran a
+  child for up to 120 s inside the daemon's one event loop, so every port, link and page
+  stopped while macOS asked. The terminal key, confirmed on the terminal or on the approval
+  page, is the one approver.
 
 **What is left, said plainly.**
 

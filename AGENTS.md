@@ -196,8 +196,6 @@ table, feature by feature.
   - the root's fetch every 15 minutes, of a repository with a push waiting to land, has not
     been watched happen;
   - a merge-commit or rebase merge on a real forge has not been tried.
-- **The Touch ID approver** (`host/approver/touchid.swift`): it has never been compiled or run.
-  The terminal approver and the approval page are what is tested.
 - **A real Claude subscription token** in `recipes/claude.sh`.
 - **A compose service that is not glibc:** it gets no port relay and no editor.
 - **Safari and Firefox:** they cannot say whether the approval page's Approve button is covered,

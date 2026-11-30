@@ -265,7 +265,7 @@ script the host runs.
     `desolate upstream` on the Mac.
   - `vm/lima.ts`: the vz backend (shares, egress, ssh, the VMs' lifecycle); `vm/` also has the
     shares' and streams' plumbing. `approve-ui/`, `git-ui/`: the pages (`approve.js` draws
-    the approval page and arms its buttons). `approver/`: Touch ID, never yet run.
+    the approval page and arms its buttons).
 - `root/`: the root VM. `ops.ts`: every operation the host may ask, a fixed table.
   - `keyring.ts`, `pusher.ts`, `push.ts` (prepare and send), `pushed.ts` (landed or not).
   - `reviewer-account.ts`: what a push would send, worked out from commit ids alone.

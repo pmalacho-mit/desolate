@@ -265,7 +265,7 @@ export const bootstrap = async (
   // The approver is made before anything that could push exists.
   step(
     approver.init((line) => out(`    ${line}`)),
-    `approver (${approver.kind()}): the key that approves pushes, held on this host`,
+    "approver: the key that approves pushes, held on this host",
   );
 
   const info = await b.info(ROOT_VM);
@@ -570,10 +570,8 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
   const pem = approver.publicKey();
   checks.push({
     name: "approver",
-    ok: approver.kind() !== null && pem !== null,
-    detail: pem
-      ? `${approver.kind()}; pushes are approved on this host`
-      : "this stack has no approver key",
+    ok: pem !== null,
+    detail: pem ? "pushes are approved on this host" : "this stack has no approver key",
     fix: "desolate bootstrap",
   });
   if (asked && pem) {

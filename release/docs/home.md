@@ -140,8 +140,7 @@ Only the Mac sees these.
   - `unsaved/<vm>.json`: what the last look at a workspace found uncommitted, untracked or
     stashed, so Delete can tell whether it's safe while the VM is stopped.
 - **`approver/`**: the key that approves pushes (`key`; `approver.pub` is its public half,
-  which the root holds), and `kind`, how you approve (`terminal`, or `touchid` with the
-  Mac's Secure Enclave). A push needs a signature with this key.
+  which the root holds). A push needs a signature with this key.
 - **`logs/daemon.log`**: the host daemon's log. The VMs' services log inside each VM (`lima/<vm>/`
   holds only Lima's own): [developing-desolate.md](developing-desolate.md) says where, and how to
   read each.

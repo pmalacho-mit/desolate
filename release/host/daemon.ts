@@ -45,7 +45,7 @@ import {
   ROOT_UI,
 } from "../shared/names.ts";
 import { handler as approvePage } from "./approve-web.ts";
-import { kind, signClicked } from "./approver.ts";
+import { signClicked } from "./approver.ts";
 import { codeOf, DAEMON_LOCK, LOG, SOCKET } from "./daemon-client.ts";
 import { secretOps } from "./domains.ts";
 import { decide, importEnv } from "./env-import.ts";
@@ -2658,7 +2658,6 @@ const serving = async () => {
         backend: b.kind,
         isolated: b.isolated,
         editorPort: port,
-        approver: kind(),
         rootHostname: ROOT_HOSTNAME,
         gitHostname: GIT_HOSTNAME,
         approveHostname: APPROVE_HOSTNAME,

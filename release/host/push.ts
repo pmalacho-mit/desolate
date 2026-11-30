@@ -3,7 +3,7 @@
 // A push is three steps, and the middle one happens here, outside every VM (P2):
 //   1. the root checks the push and its keyring issues a challenge naming it;
 //   2. the approver on this host shows the challenge to the person and signs it
-//      (approver.ts: on your terminal, or Touch ID if chosen);
+//      (approver.ts: on your terminal, or on the approval page);
 //   3. the root hands the signature to its keyring, which lets the write key sign for
 //      that one push.
 // Nothing in a VM can do step 2, so nothing in a VM can push.
