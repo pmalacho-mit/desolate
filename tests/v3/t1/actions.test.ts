@@ -17,12 +17,13 @@ describe("T1 the dashboard's requests to the host", () => {
       "stop",
       "dev/w1",
     ]);
-    assert.deepEqual(hostArgv("workspace.up", { domain: "dev" }), ["up", "dev"]);
+    assert.deepEqual(hostArgv("workspace.up", { domain: "dev" }), ["up", "dev", "--fetch"]);
     assert.deepEqual(hostArgv("workspace.up", { domain: "dev", workspace: "issue-12" }), [
       "up",
       "dev",
       "--name",
       "issue-12",
+      "--fetch",
     ]);
     assert.deepEqual(hostArgv("repo.fetch", { repo: "acme/widgets" }), ["fetch", "acme/widgets"]);
     assert.deepEqual(hostArgv("domain.create", { domain: "dev", title: "widgets work" }), [

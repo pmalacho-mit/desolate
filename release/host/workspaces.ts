@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EXIT, meant, refuse } from "../shared/exit.ts";
+import { EXIT, meant, Refusal, refuse } from "../shared/exit.ts";
 import {
   devHostname,
   editorHostname,
@@ -47,7 +47,6 @@ import type {
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { Refusal } from "../shared/exit.ts";
 import type { setEnv } from "../.harness/env.ts";
 import type { emptyHome, homeHas, writeInHome } from "../.harness/home.ts";
 import type {
@@ -734,6 +733,75 @@ declare namespace urlsOf {
   >;
 }
 
+/** `up --fetch`: the root fetches each repository first, so the workspace starts from the
+ *  remote as it is now. One it cannot fetch (offline, the remote down or out of reach) stops
+ *  the start before anything is made, naming the other way: never a quiet start from what the
+ *  root already has, which the person asked not to have. */
+const fetchFirst = async (repos: readonly string[], json: boolean) => {
+  for (const repo of repos)
+    await rootctl("repo.fetch", { repo }, { quiet: json }).catch((error: unknown) => {
+      if (!(error instanceof Refusal)) throw error;
+      refuse(
+        error.message,
+        `${error.fix}; or start from what the root already has: the same without --fetch (on the dashboard, untick Fetch first under New workspace)`,
+        error.code,
+      );
+    });
+};
+
+declare namespace fetchFirst {
+  type Fetched = {
+    "repo.fetch": {
+      repo: "acme/app";
+      branches: 1;
+      defaultBranch: "main";
+      lfsObjects: 0;
+      rootClone: "present";
+    };
+  };
+  /** a fetch the root refused stops the start with the root's words and fix, and names the
+   *  start without a fetch (the box on the dashboard); a fetch the root made is no refusal,
+   *  and each repository is fetched */
+  export type Refused = Given<
+    [Invoke<typeof emptyHome>, Mock<"./stack.ts", typeof fakeStack>],
+    [
+      Given<
+        Invoke<typeof rootAnswers, [answers: {}]>,
+        Expect<
+          Invoke<typeof refusalOf, [f: typeof fetchFirst, args: [["acme/app"], false]]>,
+          "=",
+          {
+            message: "the root did not answer 'repo.fetch'";
+            fix: "desolate doctor; or start from what the root already has: the same without --fetch (on the dashboard, untick Fetch first under New workspace)";
+            code: 1;
+          }
+        >
+      >,
+      Given<
+        Invoke<typeof rootAnswers, [answers: Fetched]>,
+        [
+          Expect<
+            Invoke<
+              typeof refusalOf,
+              [f: typeof fetchFirst, args: [["acme/app", "acme/lib"], false]]
+            >,
+            "=",
+            null
+          >,
+          Expect<
+            Invoke<typeof rootAsked>,
+            "=",
+            [
+              { op: "repo.fetch"; args: { repo: "acme/app" } },
+              { op: "repo.fetch"; args: { repo: "acme/lib" } },
+            ]
+          >,
+        ]
+      >,
+    ]
+  >;
+}
+
 export const up = async (
   domain: string | undefined,
   options: {
@@ -817,8 +885,7 @@ export const up = async (
       ],
     };
   }
-  if (options.fetch)
-    for (const repo of view.repos) await rootctl("repo.fetch", { repo }, { quiet: json });
+  if (options.fetch) await fetchFirst(view.repos, json);
   if (options.fetch) phase("mirrors refreshed");
   // The domain's template (section 4.7, C3), before this workspace takes its checkouts:
   // made once per environment, then cloned. Not on the fake backend, whose clone carries no
