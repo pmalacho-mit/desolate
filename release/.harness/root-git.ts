@@ -88,3 +88,42 @@ export const aBundle = (kind: "clean" | "dotgit" | "v3" | "text") => {
   }
   return { copy, gitDir: path.join(clone, ".git") };
 };
+
+type OriginChange =
+  | "nothing"
+  | "a branch moved"
+  | "a branch in a folder moved"
+  | "a branch added"
+  | "a branch deleted"
+  | "refs packed"
+  | "a packed branch deleted"
+  | "a domain's branch moved";
+
+/** Whether `of` (what stated reads of a root clone's origin/*: stated.ts originOf) moves when
+ *  `change` is made to a root clone by git itself, as a fetch from the mirror, a push or an
+ *  import would make it. The clone has origin/main and origin/feature/login, loose, and a
+ *  domain's acme/work, loose (or all packed, for "a packed branch deleted"); "nothing" is
+ *  the control. */
+export const originMoves = async (of: (clone: string) => string, change: OriginChange) => {
+  const dir = fs.mkdtempSync(path.join(process.env.DESOLATE_HOME!, "origin-"));
+  const sh = (...args: string[]) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
+  sh("init", "-q", "-b", "main");
+  const first = sh("commit-tree", sh("mktree"), "-m", "first");
+  const second = sh("commit-tree", sh("mktree"), "-p", first, "-m", "second");
+  for (const ref of ["origin/main", "origin/feature/login", "acme/work"])
+    sh("update-ref", `refs/remotes/${ref}`, first);
+  if (change === "a packed branch deleted") sh("pack-refs", "--all");
+  const before = of(dir);
+  // (A Linux disk's times are a clock tick coarse; the root clones are on the Mac's.)
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (change === "a branch moved") sh("update-ref", "refs/remotes/origin/main", second);
+  if (change === "a branch in a folder moved")
+    sh("update-ref", "refs/remotes/origin/feature/login", second);
+  if (change === "a branch added") sh("update-ref", "refs/remotes/origin/fix", second);
+  if (change === "a branch deleted" || change === "a packed branch deleted")
+    sh("update-ref", "-d", "refs/remotes/origin/main");
+  if (change === "refs packed") sh("pack-refs", "--all");
+  if (change === "a domain's branch moved") sh("update-ref", "refs/remotes/acme/work", second);
+  return of(dir) !== before;
+};

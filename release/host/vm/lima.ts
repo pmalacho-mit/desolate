@@ -38,7 +38,6 @@ import type {
   Call,
   Configure,
   Expect,
-  Given,
   Invoke,
   SkipIfNotFound,
   Table,
@@ -54,7 +53,6 @@ import type {
   lineRan,
   cloneCall,
   confinement,
-  madeWithoutLinkToken,
   sessionOf,
   sharesWaited,
   statusOf,
@@ -82,12 +80,10 @@ const baseStamp = () => {
     return null;
   }
 };
-/** How long Lima waits for a VM it started to be up (its ssh answering, its own checks
- *  passed). Lima must be given a number, and the right one is this Mac's: seconds on Apple's
- *  hypervisor, more on a Mac that is busy, or downloading Lima's image the first time. One
- *  setting where there were three numbers (10, 20 and 30 minutes, for the base started
- *  again, the base's first start and any other VM, none with a reason): thirty, the most
- *  patient of them. */
+/** How long Lima waits for a VM it started to be up (its ssh answering, its own checks passed).
+ *  Lima must be given a number, and the right one is this Mac's: seconds on Apple's hypervisor,
+ *  more on a Mac that is busy, or downloading Lima's image the first time. Thirty minutes by
+ *  default, for every VM alike. */
 export const BOOT_MINUTES = define({
   name: "vm.bootMinutes",
   env: "DESOLATE_VM_BOOT_MINUTES",
@@ -101,7 +97,7 @@ export const BOOT_MINUTES = define({
  *  bound that is meant to end a start (it says what it was waiting for, and leaves the VM
  *  in a state it knows); ten minutes past it, limactl itself is taken to be stuck. Ten,
  *  because Lima's clock starts when the VM does, and before that a first start downloads
- *  Lima's Ubuntu image: the old pairs left five to ten minutes between the two. */
+ *  Lima's Ubuntu image. */
 const boot = () => {
   const minutes = valueOf(BOOT_MINUTES);
   return { flag: `${minutes}m`, timeoutMs: (minutes + 10) * 60_000 };
@@ -642,7 +638,7 @@ declare namespace ownListener {
  *  nothing either, whatever its number: its process died with that boot, and the number may
  *  be anyone's now. Lima tells by a marker holding the boot's id (pkg/store/pidfile.go),
  *  which macOS gives only to `sysctl`; the file's own time, against when this boot began,
- *  says the same without a process. Found on the M1, 2026-11-23: 4 of 28 VM folders still
+ *  says the same without a process. Found on the M1: 4 of 28 VM folders still
  *  held pid files from earlier boots, their numbers then dead. Ten seconds of slack, for
  *  the boot's time in whole seconds and a clock set right just after boot. Bounded: Lima
  *  writes the number and a newline, so a longer file is not one of its pid files. */
@@ -679,7 +675,7 @@ const SOCKET_PATH_MAX = process.platform === "darwin" ? 103 : 107;
  *  closed at once, nothing sent. A refusal (a socket file left by a listener that is gone),
  *  no file, any other error, or no answer within a second is no. A second, against Lima's
  *  3 s for a whole Info round trip: the kernel completes a connect to a local listener with
- *  room in its backlog at once (to a running host agent's socket on the M1, 2026-11-23:
+ *  room in its backlog at once (to a running host agent's socket on the M1:
  *  0.05 ms in the middle of 20, 4 ms the slowest). The verdict waits a turn of the loop after
  *  the timer, so a connect that completed while this process was busy is counted first. A
  *  path longer than a socket's may be is no: nothing could have bound it (Lima binds the real
@@ -708,9 +704,9 @@ const accepts = (socket: string): Promise<boolean> =>
  *  `InspectStatus` of its own): `Inspect` asks the host agent's socket for Info whenever
  *  ha.pid names a live process, and calls it Broken if that fails;
  *  `inspectStatusWithPIDFiles` then says Running for both pids alive, Stopped for neither,
- *  Broken for one alone. Broken is "stopped" here, as it was when `limactl list` was asked.
- *  It was asked once a VM folder each pass of the daemon's loop: about 20 a second with 28
- *  folders, each 50 ms of CPU and 87 MB at its peak (measured on the M1, 2026-11-23).
+ *  Broken for one alone. Broken is "stopped" here. Not `limactl list` itself: asked once a VM
+ *  folder each pass of the daemon's loop, that is about 20 a second with 28 folders, each 50 ms
+ *  of CPU and 87 MB at its peak (measured on the M1).
  *
  *  The socket is asked because pids alone can lie for as long as another process lives: under
  *  vz the driver runs in the host agent, so ha.pid and vz.pid hold one number (the root VM's,
@@ -1033,9 +1029,9 @@ const channelSocket = (dir: string, target: number | string) =>
   );
 
 /** ssh's `-L` for a channel from `local` on this Mac to `target` in the VM: a port on the VM's
- *  own loopback, or a socket by an absolute path of plain names, checked as a dial's target
- *  always was (socatAddress); never anything a VM said. `-L` splits at colons, so a local path
- *  with one is refused (this Mac makes it, under its home). */
+ *  own loopback, or a socket by an absolute path of plain names, checked by socatAddress; never
+ *  anything a VM said. `-L` splits at colons, so a local path with one is refused (this Mac
+ *  makes it, under its home). */
 export const forwardSpec = (local: string, target: number | string) => {
   socatAddress(target);
   if (/[:\s]/.test(local)) throw new Error(`bad local socket path ${printable(local, 120)}`);
@@ -1084,13 +1080,13 @@ declare namespace forwardSpec {
   ];
 }
 
-/** The ssh configuration of desolate's own connection to a VM, written by the Mac from the
- *  few values it takes from Lima's (`shown`: what `ssh -G` makes of Lima's ssh.config for the
- *  VM): where it is, who logs in with which key, and the host key it must present. Nothing
- *  else of Lima's file rides along: ssh reads its configuration again for every `-O forward`
- *  and sends the master every forward named there, and a master carries a forward asked over
- *  its control socket whatever its own ClearAllForwardings (seen with ssh -G, 2026-11-24). A
- *  value not in the form Lima writes is refused. */
+/** The ssh configuration of desolate's own connection to a VM, written by the Mac from the few
+ *  values it takes from Lima's (`shown`: what `ssh -G` makes of Lima's ssh.config for the VM):
+ *  where it is, who logs in with which key, and the host key it must present. Nothing else of
+ *  Lima's file rides along: ssh reads its configuration again for every `-O forward` and sends
+ *  the master every forward named there, and a master carries a forward asked over its control
+ *  socket whatever its own ClearAllForwardings (seen with ssh -G). A value not in the form Lima
+ *  writes is refused. */
 export const channelConfig = (name: string, shown: string) => {
   const value = (key: string) =>
     shown
@@ -1484,13 +1480,13 @@ declare namespace checked {
   >;
 }
 
+/** How many checks running a master may answer not known before it is replaced (channelsIn). */
+const UNKNOWN_MOST = 3;
+
 /** Every VM's connections for channels from this Mac, under the Lima home `lima` (ssh run
  *  with `env`): `dial` a target, `release` what is kept for one, for one VM, or for every VM
  *  (and any an earlier process left), and `exit` a VM's master, as refreshSessions does. The
  *  backend's dial and release are these; a harness makes its own, in a short home. */
-/** How many checks running a master may answer not known before it is replaced (channelsIn). */
-const UNKNOWN_MOST = 3;
-
 export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs = 10_000) => {
   /** Each VM's connection for channels, as this process knows it: the pid its master gave
    *  when it came up, and each target's forward (by its local socket). `closed` once let go
@@ -1535,8 +1531,7 @@ export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs
   /** desolate's connection to `name` for channels, made if this process has none: its
    *  configuration written from Lima's (channelConfig), and its folder emptied first (ssh
    *  leaves a forward's socket behind when it goes, and will not bind over one). ssh -f
-   *  answers once the master listens: about 220 ms into the root VM (measured on the M1,
-   *  2026-11-24). */
+   *  answers once the master listens: about 220 ms into the root VM (measured on the M1). */
   const masterOf = (name: string): Master => {
     const known = masters.get(name);
     if (known) return known;
@@ -1641,7 +1636,7 @@ export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs
    *  master is asked whether it still answers as itself. If not (gone, killed, its control
    *  socket removed), it is ended and another made, once. If it does, a refusal is its listen
    *  queue full (ssh listens with a backlog of 128: a burst of 800 connects at once had 262
-   *  refused on the M1, 2026-11-24, and with 64 at a time none), tried again for up to 2 s;
+   *  refused on the M1, and with 64 at a time none), tried again for up to 2 s;
    *  and a socket that is not there is forwarded again. */
   const channel = async (name: string, target: number | string): Promise<Socket> => {
     let remade = false;
@@ -1754,33 +1749,31 @@ export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs
 
 /** One argument for a remote shell, quoted so that it stays one argument. */
 const quote = (arg: string) => `'${arg.replace(/'/g, "'\\''")}'`;
-/** The one line a session hands the shell sshd starts in the VM: in `cwd` (/ unless said),
- *  with `env` set, `argv` exactly as given (after `sudo`, for root), every word quoted so
- *  that it arrives as the one word it was, whatever it holds. ssh passes a command as one
- *  string, where `limactl shell` took words and quoted them itself. */
+/** The one line a session hands the shell sshd starts in the VM: in `cwd` (/ unless said), with
+ *  `env` set, `argv` exactly as given (after `sudo`, for root), every word quoted so that it
+ *  arrives as the one word it was, whatever it holds. ssh passes a command as one string. */
 const commandLine = (argv: string[], options: ExecOptions, sudo: boolean, totalMs?: number) => {
   const vars = Object.entries(options.env ?? {}).map(([key, value]) => `${key}=${value}`);
   const words = [...(sudo ? ["sudo"] : []), ...bounded(totalMs), "env", ...vars, ...argv];
   return `cd ${quote(options.cwd ?? "/")} && exec ${words.map(quote).join(" ")}`;
 };
-/** A command exec runs with a total (`timeoutMs`, `totalMs` here) is held to it in the VM too: ending the ssh on this
- *  side leaves the program in the VM running (measured on the M1, 2026-11-23, for ssh and
- *  `limactl shell` alike, with no terminal), so a call made on a timer into a VM that is
- *  stuck would pile its programs up there. coreutils' `timeout`, in every VM's image: the
- *  whole second past the Mac's bound, so the Mac's says why first (and a 124 or 137 of its
- *  own reaches no caller then, which none reads apart from any other failure); TERM, then
- *  KILL five seconds on, to the command's process group, which is what it started. As root
- *  it runs under sudo, so that it may end what it runs. Its command reads stdin as before:
- *  it is in a group of its own, which matters only to a terminal, and these have none. A
- *  call with no total (streamed, held, dial's socat, attach) is meant to last as long as it
- *  is wanted; socat ends when its stdin closes. */
+/** A command exec runs with a total (`timeoutMs`, `totalMs` here) is held to it in the VM too:
+ *  ending the ssh on this side leaves the program in the VM running (measured on the M1, with
+ *  no terminal), so a call made on a timer into a VM that is stuck would pile its programs up
+ *  there. coreutils' `timeout`, in every VM's image: the whole second past the Mac's bound, so
+ *  the Mac's says why first (and a 124 or 137 of its own reaches no caller then, which none
+ *  reads apart from any other failure); TERM, then KILL five seconds on, to the command's
+ *  process group, which is what it started. As root it runs under sudo, so that it may end what
+ *  it runs. Its command reads stdin as before: it is in a group of its own, which matters only
+ *  to a terminal, and these have none. A call with no total (streamed, held, attach) is meant
+ *  to last as long as it is wanted. */
 const bounded = (totalMs?: number) =>
   totalMs
     ? ["timeout", "--signal=TERM", "--kill-after=5", String(Math.ceil(totalMs / 1000) + 1)]
     : [];
 /** What a session hands sshd in the VM, which runs it with the login user's shell and `-c`:
- *  commandLine, in a login shell (`exec "$SHELL" -l -c`, as limactl ran every command), since
- *  the VMs' profiles hold what their commands rely on (sessionArgs). */
+ *  commandLine, in a login shell (`exec "$SHELL" -l -c`), since the VMs' profiles hold what
+ *  their commands rely on (sessionArgs). */
 export const sessionLine = (
   argv: string[],
   options: ExecOptions,
@@ -1790,8 +1783,9 @@ export const sessionLine = (
 declare namespace sessionLine {
   /** The line, run by a real `sh` as sshd's `-c` would, with SHELL a stand-in login shell that
    *  refuses anything but `-l` and notes that it was started: each word, each variable and the
-   *  folder arrive as the one each was, and nothing in them is expanded or run. A mistake here
-   *  is a command run in a VM. The first row is the control: a plain word */
+   *  folder arrive as the one each was, and nothing in them is expanded or run (`<100k>` is one
+   *  word of 100 KiB). A mistake here is a command run in a VM. The first row is the control: a
+   *  plain word */
   export type Words = Table<
     typeof lineRan,
     [
@@ -1800,8 +1794,8 @@ declare namespace sessionLine {
         expected: { said: ["plain"]; code: 0; shell: true },
       ],
       [
-        args: [argv: ["printf", "%s\\0", "two words"]],
-        expected: { said: ["two words"]; code: 0; shell: true },
+        args: [argv: ["printf", "%s\\0", "two words", "a\tb"]],
+        expected: { said: ["two words", "a\tb"]; code: 0; shell: true },
       ],
       [
         args: [argv: ["printf", "%s\\0", 'it\'s "quoted"']],
@@ -1824,12 +1818,16 @@ declare namespace sessionLine {
         expected: { said: ["-n", "", "*", "~"]; code: 0; shell: true },
       ],
       [
-        args: [argv: ["printenv", "K"], options: { env: { K: "a'b $(echo injected)" } }],
-        expected: { said: ["a'b $(echo injected)\n"]; code: 0; shell: true },
+        args: [argv: ["printenv", "K"], options: { env: { K: "a=b'c $(echo injected)" } }],
+        expected: { said: ["a=b'c $(echo injected)\n"]; code: 0; shell: true },
       ],
       [
         args: [argv: ["pwd"], options: { cwd: "<home>/it's $(echo x)" }],
         expected: { said: ["<home>/it's $(echo x)\n"]; code: 0; shell: true },
+      ],
+      [
+        args: [argv: ["printf", "%s\\0", "café-日本", "<100k>"]],
+        expected: { said: ["café-日本", "<100k>"]; code: 0; shell: true },
       ],
     ]
   >;
@@ -1898,11 +1896,11 @@ export const limaBackend = (platform: string = process.platform): Backend => {
 
   const yq = (value: unknown) => JSON.stringify(value);
   /** Lima forwards a guest's listeners onto the Mac by itself. Every one is refused, for TCP
-   *  and UDP: on 0.0.0.0 (Lima published a guest's port 80 on *:80, measured in Phase 0) and
-   *  on loopback, which the first rule did not cover: a workspace's 127.0.0.1 and ::1
-   *  listeners appeared on the Mac's 127.0.0.1, around desolate's forwarder, the per-
-   *  workspace hostnames and the editor's gate (measured on the M1, 2026-11-12: the editor
-   *  server's own port, 31580, among them). desolate's forwarder is the only way in. */
+   *  and UDP: on 0.0.0.0 (Lima published a guest's port 80 on *:80, measured) and on loopback:
+   *  a workspace's 127.0.0.1 and ::1 listeners appeared on the Mac's 127.0.0.1, around
+   *  desolate's forwarder, the per-workspace hostnames and the editor's gate (measured on the
+   *  M1: the editor server's own port, 31580, among them). desolate's forwarder is the only way
+   *  in. */
   const NO_FORWARDS = ["0.0.0.0", "127.0.0.1"].flatMap((guestIP) =>
     ["tcp", "udp"].map((proto) => ({ guestIP, guestPortRange: [1, 65535], proto, ignore: true })),
   );
@@ -1971,7 +1969,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
    *  configuring process (Lima's host process) issues for each: what that process may hand
    *  out, a VM gets, with everything under it. The root's user owns the folders workspaces
    *  and the git VM share, and could swap one for a link between desolate's check
-   *  (shares.ts) and that moment. Measured on the M1 (2026-11-20, Lima 2.3.0): a loop
+   *  (shares.ts) and that moment. Measured on the M1 (Lima 2.3.0): a loop
    *  flipping a share won 3 of 4 starts, and one swap just after Lima's own checks won every
    *  time; the VM then read and wrote a folder of the Mac's, or read Lima's private key
    *  (`_config/user`, which opens root in every VM). So the process may issue an extension for
@@ -2081,19 +2079,17 @@ export const limaBackend = (platform: string = process.platform): Backend => {
 
   /** A session in a VM as its login user (root by `sudo`, `options.root`): ssh with the
    *  configuration Lima writes for the VM, on Lima's own control connection (its ssh.config
-   *  names it), where `limactl shell` was a Go program of 87 MB that built the same ssh and
-   *  waited on it (measured on the M1, 2026-11-23, Lima 2.3.0: `limactl shell <vm> true`
-   *  77 ms and 87 MB at its peak; the same command over ssh 8 ms and 1.5 MB).
+   *  names it). Not `limactl shell`, a Go program that builds the same ssh and waits on it
+   *  (measured on the M1, Lima 2.3.0: `limactl shell <vm> true` 77 ms and 87 MB at its peak;
+   *  the same command over ssh 8 ms and 1.5 MB).
    *
-   *  - The command runs in a login shell, `"$SHELL" -l -c`, as limactl ran it: the VMs'
-   *    profiles hold what their commands rely on. The git VM's (git/provision.sh) sets
-   *    GIT_NO_LAZY_FETCH, so that a fetch from a mirror or a root's clone, whose config is
+   *  - The command runs in a login shell, `"$SHELL" -l -c`: the VMs' profiles hold what
+   *    their commands rely on. The git VM's (git/provision.sh) sets GIT_NO_LAZY_FETCH, so
+   *    that a fetch from a mirror or a root's clone, whose config is
    *    the root's user's, fetches nothing further; the root's (root/start.sh) gives its login
    *    user the root's git config. A person's `desolate exec` gets the shell a login gives.
-   *  - `-T`: no terminal, unless `terminal` (a person's, for `attach`). limactl 2.3.0 asked for
-   *    one only when its own stdout was a terminal, which attach never gave it (piped to the
-   *    filter, or not a terminal at all), so a session had none.
-   *  - LogLevel=ERROR, as limactl set it: ssh's own notices are not the command's output.
+   *  - `-T`: no terminal, unless `terminal` (a person's, for `attach`).
+   *  - LogLevel=ERROR: ssh's own notices are not the command's output.
    *  - Nothing of this Mac's environment goes: ssh sends a variable only where SendEnv names
    *    it, which neither this nor Lima's ssh.config does, and with -F no other ssh
    *    configuration is read.
@@ -2123,8 +2119,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   };
   /** Why no session can be had in a VM now, or null: it is not running (`up`), or it is and
    *  Lima's ssh configuration for it is not there. Said as desolate says it, with what to do,
-   *  where limactl said "instance ... is stopped, run `limactl start`" and ssh would say
-   *  only that it could not connect. */
+   *  where ssh would say only that it could not connect. */
   const unreachable = (name: string, up: boolean): string | null => {
     if (!up) {
       const m = meta(name);
@@ -2143,28 +2138,14 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     return null;
   };
 
-  /** Whether a VM's Lima configuration refuses every forward NO_FORWARDS refuses. */
-  const forwardsClosed = (name: string) => {
-    try {
-      const text = fs.readFileSync(path.join(LIMA_HOME, name, "lima.yaml"), "utf8");
-      return (
-        /guestIP: ?"?127\.0\.0\.1"?[\s\S]{0,120}?ignore: true/.test(text) &&
-        /proto: ?"?udp"?/.test(text)
-      );
-    } catch {
-      return false;
-    }
-  };
-
   /** Whether a running vz VM's Lima host process is under today's profile (`profile`, written
    *  by `start` just before it starts the process, which keeps the profile for its whole life).
-   *  A VM started otherwise (by an older desolate: found on the M1 after the upgrade of
-   *  2026-11-20, when the root VM had run since midnight and bootstrap did not restart it; or
-   *  by Lima itself) may be handed any folder its host process can open, until it starts
-   *  again. macOS says whether the process is sandboxed at all (sandbox_check, asked through
-   *  the system's python, which Homebrew's command line tools provide: a file's age alone was
-   *  fooled by a profile an earlier start had left, T4); and the profile is today's if it
-   *  carries today's rule and was written before the process started. Undecided is not ok. */
+   *  A VM started otherwise (by Lima itself) may be handed any folder its host process can
+   *  open, until it starts again. macOS says whether the process is sandboxed at all
+   *  (sandbox_check, asked through the system's python, which Homebrew's command line tools
+   *  provide: a file's age alone was fooled by a profile an earlier start had left); and the
+   *  profile is today's if it carries today's rule and was written before the process started.
+   *  Undecided is not ok. */
   const startedConfined = async (name: string): Promise<boolean | null> => {
     try {
       const file = path.join(LIMA_HOME, name, "confine.sb");
@@ -2192,10 +2173,9 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   /** Wait for every share to be mounted as the spec says; stop the VM and refuse if one
    *  is mounted the wrong way, or is still missing after a minute. One session, which waits
    *  in the VM (sharesWait: a minute of the VM's clock, which does not run while the Mac
-   *  sleeps) and answers once they are there; it was a session every 250 ms. Mounting is the
-   *  guest's own first step after ssh answers (measured on the M1: under a second), so a
-   *  share missing after a minute is not late. A session that fails is tried again within
-   *  the minute. */
+   *  sleeps) and answers once they are there. Mounting is the guest's own first step after
+   *  ssh answers (measured on the M1: under a second), so a share missing after a minute is
+   *  not late. A session that fails is tried again within the minute. */
   const sharesReady = async (name: string, m: Meta) => {
     const guests = m.spec.shares.map((share) => share.guest);
     let last = { missing: guests, wrong: [] as string[] };
@@ -2563,21 +2543,6 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             `the longest is ${Buffer.byteLength(longest)} bytes, over ${SOCKET_PATH_MAX}: ${LIMA_HOME}`),
         fix: "set DESOLATE_HOME to a shorter path (the default, ~/.desolate, fits unless your home's path is very long)",
       });
-      // Every running VM refuses Lima's own forwarding (NO_FORWARDS): one made before the
-      // loopback rules forwarded its 127.0.0.1 listeners onto this Mac.
-      const open: string[] = [];
-      for (const vm of await backend.list())
-        if (vm.status === "running" && !forwardsClosed(vm.name))
-          open.push(vm.labels.title ?? vm.name);
-      checks.push({
-        name: "VMs forward nothing by themselves",
-        ok: open.length === 0,
-        detail:
-          open.length === 0
-            ? "every running VM refuses Lima's own forwarding"
-            : `${open.join(", ")} still forward their loopback listeners onto this Mac`,
-        fix: "restart each: desolate stop <domain>/<workspace> && desolate start <domain>/<workspace> (the root VM: desolate down, then desolate bootstrap)",
-      });
       // Every running vz VM may be handed only its own shares (`profile`): one whose host
       // process started before its profile was written keeps no such limit.
       const loose: string[] = [];
@@ -2781,11 +2746,6 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       const m = meta(name);
       if (!m) throw new Error(`${name} is not a VM desolate made`);
       sharesPlain(m.spec.shares);
-      // A VM made by an older desolate gets today's forwarding rules before it boots.
-      if (!forwardsClosed(name))
-        await limaOk(["edit", "--set", `.portForwards = ${yq(NO_FORWARDS)}`, name], {
-          timeoutMs: 120_000,
-        });
       const args = ["start", "--timeout", boot().flag, name];
       const file = path.join(LIMA_HOME, name, "confine.sb");
       // After sharesPlain: the profile names each share where it must be.
@@ -2899,7 +2859,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     async resize(name, size) {
       const m = meta(name);
       if (!m) throw new Error(`${name} is not a VM desolate made`);
-      // Lima's own edit of a stopped VM (measured on the M1, 2026-11-18: the guest has the new
+      // Lima's own edit of a stopped VM (measured on the M1: the guest has the new
       // memory at its next boot, and its root filesystem grows to a larger disk). A disk
       // never shrinks: Lima refuses, and the caller refuses first.
       const disk = Math.max(m.spec.diskGiB ?? BASE_DISK_GIB, BASE_DISK_GIB);
@@ -3035,9 +2995,9 @@ export const limaBackend = (platform: string = process.platform): Backend => {
 
     dial(name, target) {
       // A channel on desolate's own ssh connection to the VM (channel): sshd opens it itself,
-      // so a connection starts no process in the VM or here, where a session running socat
-      // started an ssh here and 4 processes in the root VM. Refused by the VM's processes
-      // alone, as spawn is: a connection is answered at once.
+      // so a connection starts no process in the VM or here (a session running socat would
+      // start an ssh here and 4 processes in the root VM). Refused by the VM's processes alone,
+      // as spawn is: a connection is answered at once.
       const why = unreachable(named(name), processesUp(path.join(LIMA_HOME, name)));
       if (why) throw new Error(why);
       socatAddress(target);
@@ -3049,12 +3009,9 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     link(name) {
       // The Mac's loopback, where the sandbox allows this VM one port.
       // A loopback port is open to every process on the Mac, so the link opens with a token
-      // that only this host and this VM are given (shared/link.ts). No token, no link.
+      // that only this host and this VM are given (shared/link.ts), which `clone` makes.
       const m = meta(name);
-      if (!m || !/^[0-9a-f]{32}$/.test(m.linkToken ?? ""))
-        throw new Error(
-          `${name} has no link token: it was made by an older desolate. Remove the workspace and make it again.`,
-        );
+      if (!m) throw new Error(`${name} is not a VM desolate made`);
       return {
         guest: `tcp:192.168.5.2:${m.linkPort}#${m.linkToken}`,
         hostPort: m.linkPort,
@@ -3286,12 +3243,13 @@ declare namespace limaBackend {
     '(version 1)\n(allow default)\n(deny file-issue-extension)\n(allow file-issue-extension (require-all (extension-class "com.apple.app-sandbox.read-write") (require-any (literal "<home>/domains"))))\n'
   >;
 
-  /** A session into a VM is ssh with Lima's configuration for it and one command line, in
-   *  which every argument is quoted to arrive as the one word it was: \`ssh\` is the harness's
-   *  stand-in, which writes down its arguments and runs the line in this machine's /bin/sh,
-   *  so each row shows both the exact argv and what the line ran (printf prints each word it
-   *  was given, ended by a NUL). Each row would fail if a word were split, joined, expanded
-   *  or run; the first is the control. */
+  /** A session into a VM is ssh with Lima's configuration for it and one command line
+   *  (sessionLine, whose Words rows show each kind of word arriving whole): \`ssh\` is the
+   *  harness's stand-in, which writes down its arguments and runs the line in this machine's
+   *  /bin/sh, so each row shows both the exact argv and what the line ran (printf prints each
+   *  word it was given, ended by a NUL). A row for each way in: exec as the login user, as
+   *  root by sudo, as root in the root VM, spawn, and attach with and without a terminal; the
+   *  first is the control. */
   export type Sessions = Table<
     typeof sessionOf,
     [
@@ -3318,465 +3276,6 @@ declare namespace limaBackend {
             ],
           ];
           said: ["plain"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a space */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "two words"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''two words'\\'''",
-            ],
-          ];
-          said: ["two words"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a single quote */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "it's"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''it'\\''\\'\\'''\\''s'\\'''",
-            ],
-          ];
-          said: ["it's"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** double quotes */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", 'say "hi"'],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''say \"hi\"'\\'''",
-            ],
-          ];
-          said: ['say "hi"'];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a command substitution */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "$(echo injected)"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''$(echo injected)'\\'''",
-            ],
-          ];
-          said: ["$(echo injected)"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** backticks */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "`echo injected`"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''`echo injected`'\\'''",
-            ],
-          ];
-          said: ["`echo injected`"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a semicolon */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "; echo injected"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''; echo injected'\\'''",
-            ],
-          ];
-          said: ["; echo injected"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** an and */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "&& echo injected"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''&& echo injected'\\'''",
-            ],
-          ];
-          said: ["&& echo injected"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a newline */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "line\necho injected"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''line\necho injected'\\'''",
-            ],
-          ];
-          said: ["line\necho injected"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a tab */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "a\tb"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''a\tb'\\'''",
-            ],
-          ];
-          said: ["a\tb"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a leading dash */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "-n"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''-n'\\'''",
-            ],
-          ];
-          said: ["-n"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** an empty string */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", ""],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\'''\\'''",
-            ],
-          ];
-          said: [""];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a glob */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "*"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''*'\\'''",
-            ],
-          ];
-          said: ["*"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a tilde */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "~"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''~'\\'''",
-            ],
-          ];
-          said: ["~"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a name not in ASCII */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "café-日本"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''café-日本'\\'''",
-            ],
-          ];
-          said: ["café-日本"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** 100 KiB in one argument */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printf", "%s\\0", "<100k>"],
-          options: {},
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''printf'\\'' '\\''%s\\0'\\'' '\\''<100k>'\\'''",
-            ],
-          ];
-          said: ["<100k>"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** a working directory with a space and a quote: the command runs there */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["pwd"],
-          options: { cwd: "<home>/a b'c" },
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''<home>/a b'\\''\\'\\'''\\''c'\\'' && exec '\\''env'\\'' '\\''pwd'\\'''",
-            ],
-          ];
-          said: ["<home>/a b'c\n"];
-          code: 0;
-          stderr: "";
-        },
-      ],
-      /** an environment value holding = and a quote arrives whole */
-      [
-        args: [
-          backend: Vz,
-          call: "exec",
-          name: "dsl-main-w1",
-          argv: ["printenv", "K"],
-          options: { env: { K: "a=b'c" } },
-        ],
-        expected: {
-          ssh: [
-            [
-              "-F",
-              "<home>/lima/dsl-main-w1/ssh.config",
-              "-o",
-              "LogLevel=ERROR",
-              "-T",
-              "lima-dsl-main-w1",
-              "--",
-              "exec \"$SHELL\" -l -c 'cd '\\''/'\\'' && exec '\\''env'\\'' '\\''K=a=b'\\''\\'\\'''\\''c'\\'' '\\''printenv'\\'' '\\''K'\\'''",
-            ],
-          ];
-          said: ["a=b'c\n"];
           code: 0;
           stderr: "";
         },
@@ -4233,12 +3732,9 @@ declare namespace limaBackend {
     Call<Vz, "start", [name: "dsl-main-someone-else"]>,
     "dsl-main-someone-else is not a VM desolate made"
   >;
-  /** a link on the Mac's loopback opens only with a token: a VM made before tokens gets none */
-  export type NoTokenNoLink = Given<
-    Invoke<typeof madeWithoutLinkToken, [name: "dsl-main-old"]>,
-    Throws<
-      Call<Vz, "link", [name: "dsl-main-old"]>,
-      "dsl-main-old has no link token: it was made by an older desolate. Remove the workspace and make it again."
-    >
+  /** nor is a link given for one */
+  export type LinksOnlyItsOwn = Throws<
+    Call<Vz, "link", [name: "dsl-main-someone-else"]>,
+    "dsl-main-someone-else is not a VM desolate made"
   >;
 }

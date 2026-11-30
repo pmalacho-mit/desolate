@@ -86,6 +86,7 @@ import * as repos from "./repos.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { aDomain, emptyRoot, pathIn, writeIn, writeJsonIn } from "../.harness/root-state.ts";
+import type { originMoves } from "../.harness/root-git.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const readToken = (file: string): string | null => {
@@ -567,9 +568,121 @@ declare namespace makingOf {
 }
 
 // Each workspace's commits against the remote (offers.unpushedOf), for the dashboard's Delete:
-// counted in the background, since it runs git, and again when a HEAD moves or every two
-// minutes (the remote moves too).
-const pushedOf = new Map<string, { heads: string; at: number; result: Counted[] }>();
+// counted in the background, since it runs git, and again only when what they were counted
+// from moves (countAgain). Until 2026-11-29 every workspace was counted again every two
+// minutes, each checkout with an import of its domain's branches, whatever had moved: 5.9% of
+// a core in the root VM with every workspace stopped, more than all the rest of it together.
+const pushedOf = new Map<string, { from: unknown[]; result: Counted[] }>();
+
+/** Whether a workspace's commits are counted again. A count is a function of each checkout's
+ *  repository and HEAD (its commit; and its branch, which the answer names and squashOf
+ *  reads) and of origin/* in the root clone (originOf), and nothing else: so it is counted
+ *  again when one of them moves, and while a count is not known (null: its commit not in the
+ *  root clone yet, which rootd imports as the domain writes it out, or a HEAD read half
+ *  written), at each look. */
+const countAgain = (
+  last: { from: unknown[]; result: { count: number | null }[] } | undefined,
+  from: unknown[],
+) =>
+  !last ||
+  JSON.stringify(last.from) !== JSON.stringify(from) ||
+  last.result.some((u) => u.count === null);
+
+declare namespace countAgain {
+  type Main = { repo: "acme/app"; branch: "main"; commit: "c1"; origin: "o1" };
+  type Known = { from: [Main]; result: [{ count: 0 }] };
+  /** nothing moved and every count is known: nothing is counted; a count not known is counted
+   *  again, and so is a workspace never counted */
+  export type Unmoved = Table<
+    typeof countAgain,
+    [
+      [args: [last: Known, from: [Main]], expected: false],
+      [args: [last: { from: [Main]; result: [{ count: null }] }, from: [Main]], expected: true],
+      [args: [last: undefined, from: [Main]], expected: true],
+    ]
+  >;
+  /** each input of the count moved alone: a commit, amend or reset (the commit); a switch to
+   *  another branch at the same commit; a push landing or the remote fetched (origin/*); a
+   *  checkout added or removed; a checkout of another repository in its place */
+  export type EachInput = Table<
+    typeof countAgain,
+    [
+      [
+        args: [
+          last: Known,
+          from: [{ repo: "acme/app"; branch: "main"; commit: "c2"; origin: "o1" }],
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          last: Known,
+          from: [{ repo: "acme/app"; branch: "fix"; commit: "c1"; origin: "o1" }],
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          last: Known,
+          from: [{ repo: "acme/app"; branch: "main"; commit: "c1"; origin: "o2" }],
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          last: Known,
+          from: [Main, { repo: "acme/lib"; branch: "main"; commit: "c3"; origin: "o3" }],
+        ],
+        expected: true,
+      ],
+      [args: [last: Known, from: []], expected: true],
+      [
+        args: [
+          last: Known,
+          from: [{ repo: "acme/fork"; branch: "main"; commit: "c1"; origin: "o1" }],
+        ],
+        expected: true,
+      ],
+    ]
+  >;
+}
+
+/** origin/* in a root clone as its files stand, with no git run (it is read at every look):
+ *  git moves a ref by a rename in its folder, and rewrites packed-refs whole, so the time of
+ *  each folder under refs/remotes/origin, and packed-refs' inode and time, move with every
+ *  ref that does, whoever moved it (repos.ts following the mirror after a fetch or a push,
+ *  ops.ts suede.changed, git in the root's terminal), and with none moved, none do. A
+ *  domain's import moves only <domain>/*. (The clones are on the Mac's disk, whose times are
+ *  to the nanosecond.) */
+const originOf = (clone: string) => {
+  const refs = path.join(clone, ".git", "refs", "remotes", "origin");
+  const folders = fs.existsSync(refs)
+    ? fs.readdirSync(refs, { recursive: true, withFileTypes: true }).filter((e) => e.isDirectory())
+    : [];
+  return [path.join(clone, ".git", "packed-refs"), refs]
+    .concat(folders.map((e) => path.join(e.parentPath, e.name)))
+    .map((at) => fs.statSync(at, { throwIfNoEntry: false }))
+    .map((s) => `${s?.ino}:${s?.mtimeMs}`)
+    .join(" ");
+};
+
+declare namespace originOf {
+  /** it moves when git moves a ref of origin's (a branch, one in a folder, one added or
+   *  deleted, the refs packed), and does not when nothing moved or a domain's branch did */
+  export type Moves = Table<
+    typeof originMoves,
+    [
+      [args: [of: typeof originOf, change: "nothing"], expected: false],
+      [args: [of: typeof originOf, change: "a branch moved"], expected: true],
+      [args: [of: typeof originOf, change: "a branch in a folder moved"], expected: true],
+      [args: [of: typeof originOf, change: "a branch added"], expected: true],
+      [args: [of: typeof originOf, change: "a branch deleted"], expected: true],
+      [args: [of: typeof originOf, change: "refs packed"], expected: true],
+      [args: [of: typeof originOf, change: "a packed branch deleted"], expected: true],
+      [args: [of: typeof originOf, change: "a domain's branch moved"], expected: false],
+    ]
+  >;
+}
 /** A checkout's commits against the remote, and, when the remote's branch is the squash of
  *  one of them (a squashed push), the command that carries the branch on from the squash: it
  *  was "on the remote", which the commits squashed were not (dogfooding, 2026-11-21). */
@@ -629,23 +742,24 @@ const checkPushed = async () => {
           );
         }
         const reposDir = path.join(domainPath(d.slug), "repos");
-        // Counted again when a HEAD moves, and when the remote's side moves: a push fetches as
-        // it lands (push.ts), and the count must not say "2 not on the remote" after it
-        // (dogfooding, 2026-11-18).
-        const fetched = repos.list();
-        const heads = w.checkouts
-          .map(
-            (c) =>
-              `${readHead(reposDir, c)?.commit ?? ""}@${fetched.find((r) => r.repo === c.repo)?.fetchedAt ?? ""}`,
-          )
-          .join(",");
-        const known = pushedOf.get(key);
-        if (known && known.heads === heads && Date.now() - known.at < 120_000) continue;
         try {
-          const counted = await offers.unpushedOf(d.slug, w);
+          // Counted again when a HEAD moves, and when the remote's side moves: a push fetches
+          // as it lands (push.ts), and the count must not say "2 not on the remote" after it
+          // (dogfooding, 2026-11-18).
+          const from = w.checkouts.map((c) => {
+            const repo = parseRepo(c.repo);
+            return {
+              repo: c.repo,
+              ...readHead(reposDir, c),
+              origin: repo && originOf(clonePath(repo)),
+            };
+          });
+          if (!countAgain(pushedOf.get(key), from)) continue;
+          // Not imported here: rootd imports as the domain writes its branches out.
+          const counted = await offers.unpushedOf(d.slug, w, { importFirst: false });
           // (A squash not looked for is a count still shown.)
           const result = await Promise.all(counted.map((u) => squashOf(u).catch(() => u)));
-          pushedOf.set(key, { heads, at: Date.now(), result });
+          pushedOf.set(key, { from, result });
         } catch (error) {
           console.error(`stated: ${key}'s commits could not be counted: ${String(error)}`);
         }
