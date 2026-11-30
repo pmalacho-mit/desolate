@@ -64,6 +64,8 @@ let issuesNow: unknown[] = [];
 let issuesAsked = 0;
 /** The offers as the state the host follows lists them: who offered a push, on its card. */
 let offersListed: unknown[] = [];
+/** What the page's server wrote to the daemon's log. */
+const logged: string[] = [];
 const published: string[] = [];
 const notNow: string[] = [];
 const refused: string[] = [];
@@ -239,7 +241,7 @@ before(async () => {
         },
         github: () => true,
       },
-      () => {},
+      (line) => void logged.push(line),
     ),
   );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1567,6 +1569,98 @@ describe("T1 the approval page", () => {
     } finally {
       offersListed = [];
       approved.length = 0;
+      listed = [{ message, at: "2026-11-12T00:00:00Z" }];
+    }
+  });
+
+  it("a click's body naming offers, as an object, a string, a list or not at all: the very text signed with none, and nothing of it logged", async () => {
+    const forms: [string, unknown][] = [
+      ["an object", { names: ["evil/w9"], more: 7 }],
+      ["a string", "evil/w9"],
+      ["a list", ["evil/w9"]],
+      ["absent", undefined],
+    ];
+    try {
+      for (const [i, [what, from]] of forms.entries()) {
+        const mine = { ...push, branch: `issue/4${i}`, nonce: `4${i}`.repeat(16) };
+        const mineMessage = formatApproval(mine);
+        listed = [{ message: mineMessage, at: "2026-11-12T00:00:00Z" }];
+        offersListed = [
+          {
+            domain: "acme",
+            workspace: "w1",
+            repo: mine.repo,
+            branch: mine.branch,
+            commit: mine.commit,
+            now: mine.commit,
+          },
+        ];
+        approved.length = 0;
+        logged.length = 0;
+        await listedNow();
+        const signs = await approve({
+          nonce: mine.nonce,
+          token: pushToken(approveToken(), mineMessage),
+          commit: mine.commit,
+          ...(from === undefined ? {} : { from }),
+        });
+        assert.equal(signs.status, 200, `${what}: ${signs.body}`);
+        assert.deepEqual(
+          approved,
+          [signedFor(mineMessage, { commit: mine.commit, squashes: null, ...SENDS })],
+          what,
+        );
+        assert.doesNotMatch(logged.join("\n"), /evil|w9|from/, what);
+      }
+    } finally {
+      offersListed = [];
+      approved.length = 0;
+      listed = [{ message, at: "2026-11-12T00:00:00Z" }];
+    }
+  });
+
+  it("an offer the root's user made of anything (a repository nested 8,000 deep) is no offer, and the list is still answered; a list that cannot be read, or one past the most indexed, leaves every line out and nothing else", async () => {
+    const mine = { ...push, branch: "issue/32", nonce: "e".repeat(32) };
+    const mineMessage = formatApproval(mine);
+    const offer = (domain: string, more: Record<string, unknown> = {}) => ({
+      domain,
+      workspace: "w1",
+      repo: mine.repo,
+      branch: mine.branch,
+      commit: mine.commit,
+      now: mine.commit,
+      ...more,
+    });
+    const answerNow = async () => {
+      const answered = await call("GET", "/pending", asPage());
+      const body = JSON.parse(answered.body) as { pending?: { nonce: string; from: unknown }[] };
+      return [answered.status, body.pending?.find((p) => p.nonce === mine.nonce)?.from] as const;
+    };
+    listed = [{ message: mineMessage, at: "2026-11-12T00:00:00Z" }];
+    try {
+      const deep = JSON.parse(`${"[".repeat(8000)}"acme/widgets"${"]".repeat(8000)}`) as unknown;
+      for (const field of ["repo", "branch", "workspace", "commit", "now"]) {
+        offersListed = [offer("deep", { [field]: deep }), offer("good")];
+        assert.deepEqual(await answerNow(), [200, { names: ["good/w1"], more: 0 }], field);
+      }
+      // A list whose every look fails: the list of pushes as ever, no line.
+      offersListed = new Proxy([offer("good")], {
+        get: (target, key) => {
+          if (key === Symbol.iterator) throw new RangeError("Maximum call stack size exceeded");
+          return Reflect.get(target, key);
+        },
+      });
+      assert.deepEqual(await answerNow(), [200, null]);
+      // At the most indexed, this one is named; past it, no card has a line at all.
+      const others = (n: number) =>
+        Array.from({ length: n }, (_, i) => offer("other", { branch: `b/${i}` }));
+      offersListed = [...others(4999), offer("good")];
+      assert.deepEqual(await answerNow(), [200, { names: ["good/w1"], more: 0 }]);
+      // (Named first: a list cut at the most would still name it.)
+      offersListed = [offer("good"), ...others(5000)];
+      assert.deepEqual(await answerNow(), [200, null]);
+    } finally {
+      offersListed = [];
       listed = [{ message, at: "2026-11-12T00:00:00Z" }];
     }
   });

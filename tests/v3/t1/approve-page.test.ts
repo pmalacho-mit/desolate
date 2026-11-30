@@ -38,6 +38,16 @@ class El {
         (on ?? !names().includes(c)) ? set([...names(), c]) : set(names().filter((n) => n !== c)),
     };
   }
+  // Markup written to any element fails the test: the page sets what it shows as text.
+  set innerHTML(_: string) {
+    assert.fail(`markup written to a ${this.tagName}`);
+  }
+  set outerHTML(_: string) {
+    assert.fail(`markup written over a ${this.tagName}`);
+  }
+  insertAdjacentHTML() {
+    assert.fail(`markup put beside a ${this.tagName}`);
+  }
   get textContent(): string {
     return this.children.length ? this.children.map((c) => c.textContent).join("") : this.text;
   }
@@ -212,20 +222,23 @@ type Card = {
   arms: { kind: string; armedAt: number }[];
 };
 
-const push = (from: unknown, review: unknown = { working: { phase: "starting", seconds: 0 } }) => ({
+const push = (
+  from: unknown,
+  review: unknown = { working: { phase: "starting", seconds: 0 } },
+  token = "t".repeat(64),
+) => ({
   nonce: "1".repeat(32),
   repo: "acme/widgets",
   branch: "fix",
   commit: "a".repeat(40),
   onto: null,
   from,
-  token: "t".repeat(64),
+  token,
   review,
 });
 const lineOf = (card: Card) => card.element.querySelector(".from")!;
-const PREFIX = "Offers of this branch at this commit, as the root lists them: ";
-const SUFFIX =
-  " (domain/workspace, the workspace as its domain names it). Not part of what you approve.";
+const PREFIX = "The root's offers of this branch at this commit when this card was drawn: ";
+const SUFFIX = " (each workspace as its domain names it). Not part of what you approve.";
 
 describe("T1 the approval page's line of the root's offers", () => {
   it("says the root's list, one, two, many and a domain alone, as text alone; none, or no list, is no line", () => {
@@ -234,6 +247,7 @@ describe("T1 the approval page's line of the root's offers", () => {
       page.render([push(from)], []);
       const line = lineOf(page.cards.get("t".repeat(64))!);
       assert.deepEqual([...line.attributes], [], "no attribute carries the names");
+      assert.equal(line.className, "from", "nor its class");
       assert.equal((line as unknown as { title?: string }).title, undefined, "nor a title");
       return line.hidden ? null : line.textContent;
     };
@@ -278,6 +292,22 @@ describe("T1 the approval page's line of the root's offers", () => {
       assert.equal(card.arms[0]!.armedAt, 0, "and disarms it");
       assert.deepEqual([lineOf(card).hidden, lineOf(card).textContent], drawn);
     }
+  });
+
+  it("a new card's arrival draws its own line, and no other card's again", () => {
+    const { page, later } = load();
+    page.render([push({ names: ["acme/w1"], more: 0 })], []);
+    const first = page.cards.get("t".repeat(64))!;
+    later(5000);
+    page.render(
+      [
+        push({ names: ["evil/w9"], more: 0 }),
+        push({ names: ["beta/w2"], more: 0 }, undefined, "u".repeat(64)),
+      ],
+      [],
+    );
+    assert.equal(lineOf(first).textContent, `${PREFIX}acme/w1${SUFFIX}`);
+    assert.equal(lineOf(page.cards.get("u".repeat(64))!).textContent, `${PREFIX}beta/w2${SUFFIX}`);
   });
 
   it("an issue's card keeps its own line of who offered it", () => {

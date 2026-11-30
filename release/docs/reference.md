@@ -70,7 +70,7 @@ it builds on the remote's branch or replaces it). A grey line under its names li
 root's offers of that branch still at that commit (`acme/w1`: the domain as the root names
 it, the workspace as that domain says; three, then how many more), as the host knew them when
 the card was drawn. It is never redrawn, so it can be out of date, and with no offer known
-then there is no line. It is not part of what you sign. The page is the host's, not a VM's, and it
+then, or past 5,000 offers in all, there is no line. It is not part of what you sign. The page is the host's, not a VM's, and it
 signs only for a request from its own tab: a cookie only that address gives, and beside it a
 key the page keeps in its own storage (a browser sends a name's cookies to every port of it,
 so a program listening on another port is sent the cookie, but never the key), its own origin

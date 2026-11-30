@@ -346,7 +346,7 @@ describe("T2 journeys through the dashboard", () => {
     // The root's offer of this branch at this commit, named on the card as the root's list.
     assert.match(
       approvalTab!,
-      /Offers of this branch at this commit, as the root lists them: acme--app\/main \(domain\/workspace, the workspace as its domain names it\)\. Not part of what you approve\./,
+      /The root's offers of this branch at this commit when this card was drawn: acme--app\/main \(each workspace as its domain names it\)\. Not part of what you approve\./,
     );
     const approved = stack.person("Type the branch name", "feature/greet", "approve");
     assert.equal(approved.code, 0, approved.stdout);

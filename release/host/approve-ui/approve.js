@@ -482,7 +482,7 @@ const offered = (element, from) => {
   const names = from && Array.isArray(from.names) && from.names.length ? [...from.names, ...(from.more > 0 ? [`${count(from.more)} more`] : [])] : [];
   if (!names.length) return;
   const line = element.querySelector(".from");
-  line.textContent = `Offers of this branch at this commit, as the root lists them: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]} (domain/workspace, the workspace as its domain names it). Not part of what you approve.`;
+  line.textContent = `The root's offers of this branch at this commit when this card was drawn: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]} (each workspace as its domain names it). Not part of what you approve.`;
   line.hidden = false;
 };
 

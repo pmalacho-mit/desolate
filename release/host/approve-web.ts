@@ -41,7 +41,15 @@ import { parseApproval, signedFor } from "../shared/approval.ts";
 import type { PushApproval } from "../shared/approval.ts";
 import { digestOf as issueDigest, draftOf } from "../shared/issues.ts";
 import type { Issue } from "../shared/issues.ts";
-import { APPROVE_HOSTNAME, editorHostPort, GIT_HOSTNAME, isSlug } from "../shared/names.ts";
+import {
+  APPROVE_HOSTNAME,
+  editorHostPort,
+  GIT_HOSTNAME,
+  isBranch,
+  isCommit,
+  isSlug,
+  parseRepo,
+} from "../shared/names.ts";
 import { refusal, sameSecret } from "../shared/gate.ts";
 import { carriesCredential, cookieValue, signedInPage } from "../shared/page-key.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
@@ -50,7 +58,7 @@ import { openedPage } from "./browser.ts";
 import type { SecretOps } from "./domains.ts";
 import { ENV_MAX } from "./env-import.ts";
 import type { Choice } from "./env-import.ts";
-import { over } from "../shared/limits.ts";
+import { NAMES, over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
 import type { Account, AccountLine, AccountRequest, DiffPage } from "../shared/review-account.ts";
 import type { Listed } from "../shared/listed.ts";
@@ -153,15 +161,34 @@ const checkedIssue = (value: unknown): Issue | null => {
 const OFFERS_NAMED = 3;
 /** What a card's line names of the offers the root lists. */
 export type Offered = { names: string[]; more: number };
-/** The root's offers by the branch and commit each is of, as a card's line names them: only
- *  an offer whose branch is still at its commit (`now`); the domain, which the root names, if
- *  it is a slug, with the workspace the domain named, if that is one (the domain alone if not);
- *  each once, in order, the first OFFERS_NAMED of them and how many more. Made once for each
- *  list the host follows (handler, offersNow), so an answer costs a look-up a push. */
+/** The most offers the page's index is made from (offersBy). Past it no index is made, and
+ *  no card has a line: a cut list would name some domains' offers and leave out others' in
+ *  silence. Far more than a person has waiting; the root's user can list any number (133,152
+ *  took 47-66 ms an answer to look through). */
+const OFFERS_INDEXED = 5000;
+/** The root's offers by the branch and commit each is of, as a card's line names them. An offer
+ *  is one only if every field is one desolate carries (a domain that is a slug, a workspace and
+ *  a repository of a name's length, a branch, a commit, and its branch still at it: `now`),
+ *  checked before anything else is done with it: the root's user can send anything (an array
+ *  nested 8,000 deep overflowed the stack). The domain is the root's word; the workspace the
+ *  domain named, if it is a slug (the domain alone if not). Each once, in order, the first
+ *  OFFERS_NAMED and how many more. Made once for each list the host follows (handler,
+ *  offersNow), so an answer costs a look-up a push. */
 const offersBy = (offers: unknown[]): Map<string, Offered> => {
   const names = new Map<string, Set<string>>();
-  for (const o of offers as ({ [key: string]: unknown } | null)[]) {
-    if (!o || !isSlug(o.domain) || typeof o.commit !== "string" || o.now !== o.commit) continue;
+  for (const o of offers.length > OFFERS_INDEXED ? [] : (offers as Record<string, unknown>[])) {
+    if (
+      typeof o !== "object" ||
+      o === null ||
+      !isSlug(o.domain) ||
+      typeof o.workspace !== "string" ||
+      o.workspace.length > NAMES.slug ||
+      !parseRepo(o.repo) ||
+      !isBranch(o.branch) ||
+      !isCommit(o.commit) ||
+      o.now !== o.commit
+    )
+      continue;
     const key = JSON.stringify([o.repo, o.branch, o.commit]);
     if (!names.has(key)) names.set(key, new Set());
     names.get(key)!.add(isSlug(o.workspace) ? `${o.domain}/${o.workspace}` : o.domain);
@@ -291,6 +318,28 @@ declare namespace offeredBy {
     >,
     "=",
     null
+  >;
+  /** a field that is not one desolate carries (a repository that is a list, a branch that
+   *  is a number, a commit that is not an object id, a workspace longer than a name): not an
+   *  offer, beside one that is (the control) */
+  export type NotAnOffer = Expect<
+    Invoke<
+      typeof offeredBy,
+      [
+        by: By<
+          [
+            { domain: "a"; workspace: "w"; repo: ["acme/web"]; branch: "fix"; commit: C; now: C },
+            { domain: "b"; workspace: "w"; repo: "acme/web"; branch: 7; commit: C; now: C },
+            { domain: "c"; workspace: "w"; repo: "acme/web"; branch: "fix"; commit: "c"; now: "c" },
+            O<"d", Repeat<"w", 41>>,
+            O<"e", "w">,
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    { names: ["e/w"]; more: 0 }
   >;
   /** control for the above: the offer of `moved`, at its commit, is named */
   export type NoOneControl = Expect<
@@ -1223,10 +1272,15 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
   };
   /** The followed offers by branch and commit, made again only when the list is another. */
   let offersSeen: { list: unknown[]; by: Map<string, Offered> } | null = null;
-  const offersNow = () => {
-    const list = backend.offersListed();
-    if (offersSeen?.list !== list) offersSeen = { list, by: offersBy(list) };
-    return offersSeen.by;
+  const offersNow = (): Map<string, Offered> => {
+    // The line is display only: whatever goes wrong in it leaves it out, never the list.
+    try {
+      const list = backend.offersListed();
+      if (offersSeen?.list !== list) offersSeen = { list, by: offersBy(list) };
+      return offersSeen.by;
+    } catch {
+      return new Map();
+    }
   };
   /** What the page is told of the pushes the root lists: each push's parsed text, the token
    *  over it, and the reviewer's account. A push the root no longer lists is dropped here. */
