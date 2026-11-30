@@ -322,11 +322,10 @@ if ! bash "$HERE/wall.sh" apply; then
   echo "start.sh: the Mac's loopback could not be walled off here (not a real VM)" >&2
 fi
 # Root's services' logs name every domain's repositories and requests: root's alone (the host
-# reads them as root).
-for log in keyring pusher reviewer; do touch "$SYS/$log.log" && chmod 0640 "$SYS/$log.log"; done
+# reads them as root; kept.sh writes each 0640, and holds it to its bound).
 if ! alive "$RUN/keyring.pid"; then
-  setsid runuser -u desolate-keyring -g "$USER_GROUP" -- \
-    $NODE "$HERE/keyring.ts" >>"$SYS/keyring.log" 2>&1 </dev/null &
+  bash "$HERE/kept.sh" log "$SYS/keyring.log" setsid runuser -u desolate-keyring -g "$USER_GROUP" -- \
+    $NODE "$HERE/keyring.ts" </dev/null &
   echo $! >"$RUN/keyring.pid"
 fi
 # A service is waited for until it listens, for as long as it is still trying to: the wait
@@ -362,13 +361,13 @@ kept_alone() { # kept_alone <user> <home> <script> <socket> <user|session>
   if ! alive "$RUN/$name.pid"; then
     rm -f "$RUN/$name.ended"
     fresh=fresh
-    setsid bash "$HERE/kept.sh" "$name" once "$RUN/$name.ended" \
+    setsid bash "$HERE/kept.sh" log "$SYS/$name.log" bash "$HERE/kept.sh" "$name" once "$RUN/$name.ended" \
       bash -c '[ "$4" = user ] && pkill -KILL -u "$1" 2>/dev/null; sleep 0.2
         setsid runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$2" \
           node --disable-warning=ExperimentalWarning "$3" </dev/null & child=$!
         wait "$child"; code=$?; [ "$4" = session ] && pkill -KILL -s "$child" 2>/dev/null
         [ "$4" = user ] && pkill -KILL -u "$1" 2>/dev/null; rm -f "$5"
-        sleep 0.5; exit "$code"' _ "$user" "$home" "$PROXY_CODE/root/$script" "$kill" "$socket" </dev/null >>"$SYS/$name.log" 2>&1 &
+        sleep 0.5; exit "$code"' _ "$user" "$home" "$PROXY_CODE/root/$script" "$kill" "$socket" </dev/null &
     echo $! >"$RUN/$name.pid"
   fi
   listening "$name" "$socket" "$RUN/$name.pid" "$RUN/$name.ended" $fresh
@@ -380,11 +379,10 @@ ln -sf "$HERE/git-remote-desolate-push" /usr/local/bin/git-remote-desolate-push
 # rootd and the state service are kept running (kept.sh): if one ends, it is started again
 # and its log says so. (The keyring is not: a keyring that has stopped signs nothing, which
 # is the safe way for it to be wrong, and `desolate doctor` says it is down.)
-# Its log is opened by the user, in the user's directory: root opens nothing there.
+# Its log is written by the user, in the user's directory: root opens nothing there.
 kept() { # kept <name> <script>
   setsid runuser -u "$USER_NAME" -- env HOME="$USER_HOME" GIT_CONFIG_GLOBAL="$SYS/gitconfig" \
-    bash -c 'exec >>"$1/$2.log" 2>&1 || exit 1; shift 2; exec bash "$@"' \
-    _ "$STATE" "$1" "$HERE/kept.sh" "$1" always "" $NODE "$HERE/$2" "${@:3}" </dev/null >/dev/null 2>&1 &
+    bash "$HERE/kept.sh" log "$STATE/$1.log" bash "$HERE/kept.sh" "$1" always "" $NODE "$HERE/$2" "${@:3}" </dev/null >/dev/null 2>&1 &
   echo $! >"$RUN/$1.pid"
 }
 alive "$RUN/rootd.pid" || kept rootd rootd.ts

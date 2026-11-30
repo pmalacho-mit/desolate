@@ -1152,11 +1152,38 @@ const doing = (h: Held, now: string) => {
   }
 };
 
+/** A domain's refusals in a row (a run, ended by an answer that is not one, or by rootd's
+ *  end): the first of each kind (its words) is said, and those like the one before are
+ *  counted, the count said when the kind changes or the run ends. Past RUN_KINDS kinds in a
+ *  run, every refusal is counted. So a workspace that writes junk requests costs the log a
+ *  few lines, not one each (it was one each: 1.4 to 5 GB a day from one workspace), and
+ *  whoever reads the log still has each kind's first, its count, and the domain's next answer
+ *  that was not a refusal. */
+const runs = new Map<string, { kind: string; kinds: number; more: number }>();
+const RUN_KINDS = 4;
+const counted = (domain: string) => {
+  const run = runs.get(domain);
+  const like = run && run.kinds < RUN_KINDS ? "like it" : "refused, of these kinds or others";
+  if (run?.more) log(`${domain}: and ${run.more} more ${like}`);
+};
+/** What a run not yet ended has not said: at rootd's end. */
+export const runsEnded = () => {
+  [...runs.keys()].forEach(counted);
+  runs.clear();
+};
+
 const answered = (h: Held, reply: Record<string, unknown>) => {
   held.delete(`${h.domain}/${h.name}`);
-  log(
-    `${h.domain} ${h.op} ${h.what} -> ${reply.ok === true ? "ok" : `refused: ${printable(reply.error)}`}`,
-  );
+  const refusal = reply.ok === true ? null : `refused: ${printable(reply.error)}`;
+  const run = runs.get(h.domain);
+  if (refusal && run && (run.kind === refusal || run.kinds >= RUN_KINDS)) {
+    run.more++;
+  } else {
+    counted(h.domain);
+    if (refusal) runs.set(h.domain, { kind: refusal, kinds: (run?.kinds ?? 0) + 1, more: 0 });
+    else runs.delete(h.domain);
+    log(`${h.domain} ${h.op} ${h.what} -> ${refusal ?? "ok"}`);
+  }
   try {
     writeJson(replyFile(h, ".json"), reply);
     fs.rmSync(replyFile(h, ".taken"), { force: true });
@@ -1178,7 +1205,7 @@ const importing = new Set<string>();
 
 /** One request, just taken from a domain's outbox: said to be taken, then worked on in the
  *  domain's lane, or beside it for a fetch, and answered. */
-const taken = (domain: string, repoList: string[], name: string, request: unknown) => {
+export const taken = (domain: string, repoList: string[], name: string, request: unknown) => {
   // A name the domain used again while its request of that name is still held: dropped,
   // unanswered (its first is answered under that name). Else a name written again each pass
   // would be held again each pass, past MOST_HELD, which counts what is held by name.
@@ -1291,6 +1318,10 @@ const startBeat = (): Worker => {
 
 const main = async () => {
   log("up");
+  // start.sh stops rootd with SIGTERM to its group when the code changes: its counts are
+  // said then too (node's own end on SIGTERM runs no exit handler).
+  process.on("exit", runsEnded);
+  process.on("SIGTERM", () => process.exit(143));
   const landedEveryMs = valueOf(LANDED_CHECK) * 60_000;
   const beat = startBeat();
   let beating = "";
