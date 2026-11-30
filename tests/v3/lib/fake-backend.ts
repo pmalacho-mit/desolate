@@ -173,7 +173,7 @@ export const fakeBackend = (): Backend => {
         return;
       }
       throw new Error(
-        `the base image ${IMAGE} is missing. Build it: sudo release/image/build.sh --out <dir>, then set DESOLATE_IMAGE_DIR=<dir> and run bootstrap again.`,
+        `the base image ${IMAGE} is missing. Build it from the checkout: docker build -t ${IMAGE} -f release/image/Dockerfile release, and run bootstrap again.`,
       );
     },
 
