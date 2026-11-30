@@ -4,10 +4,17 @@ import { forTerminal } from "../shared/text.ts";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { EXIT, Refusal, refuse } from "../shared/exit.ts";
+import { EXIT, meant, Refusal, refuse } from "../shared/exit.ts";
 import { parseRepo } from "../shared/names.ts";
 import { openInBrowser } from "./browser.ts";
-import type { Expect, Invoke, Table, Throws } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Table,
+  Throws,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { emptyHome, writeState } from "../.harness/home.ts";
 import type { printed } from "../.harness/host-cli.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
@@ -102,6 +109,8 @@ Suede dependencies:
 The stack itself:
   desolate bootstrap [--forge github]                            from nothing to a working stack
   desolate doctor [--json]                                       check it; every failure names its fix
+  desolate version                                               which desolate this is: its commit, and whether it
+                                                                 has local changes
   desolate down                                                  stop every VM and the daemon; remove nothing
   desolate destroy [--all]                                       remove the VMs (--all: and ~/.desolate)
   desolate settings [--json] | set <name> <value> | unset <name>
@@ -118,7 +127,8 @@ Recipes (scripts of these commands, for tasks you do often: an agent on a task, 
 
 <command> --help shows that command's lines of this text, and runs nothing.
 Every command that reads takes --json. Exit codes: 0 ok, 1 failed, 64 usage, 75 busy,
-77 default branch refused, 78 no person confirmed the push, 79 --expect did not match.`;
+78 no person confirmed the push, 79 --expect did not match. (On the dashboard, an action
+that ended 77 is a workspace's spawn or close the host refused.)`;
 
 // Every line the CLI prints passes here: text another wrote (a branch, a path in a commit, a
 // VM's error) never reaches the terminal as something it would act on (shared/text.ts).
@@ -213,15 +223,22 @@ declare namespace askedForHelp {
   >;
 }
 
+/** The verbs a help line names. A line may name several: `  desolate stop | start | rm <w>`. */
+const named = (line: string): string[] =>
+  /^  desolate ((?:[\w-]+ \| )*[\w-]+)/.exec(line)?.[1]!.split(" | ") ?? [];
+
+/** The verbs the help names: the only ones there are. Another is refused against them, and
+ *  T1 holds tab completion to the same list (tests/v3/t1/cli-flags.test.ts). */
+const VERBS = new Set(HELP.split("\n").flatMap(named));
+
 /** The help's lines for one verb (each `  desolate <verb> ...` line and the lines that carry it
- *  on), or none: the caller then prints the whole help. */
+ *  on), or none. */
 const helpFor = (help: string, verb: string): string[] => {
   const lines: string[] = [];
   let taking = false;
   for (const line of help.split("\n")) {
-    // A line may name several verbs: `  desolate stop | start | rm <domain>/<workspace>`.
-    const named = /^  desolate ((?:[\w-]+ \| )*[\w-]+)/.exec(line);
-    if (named) taking = named[1]!.split(" | ").includes(verb);
+    const verbs = named(line);
+    if (verbs.length) taking = verbs.includes(verb);
     else if (!/^ {4,}\S/.test(line)) taking = false;
     if (taking) lines.push(line);
   }
@@ -263,16 +280,42 @@ declare namespace helpFor {
 }
 
 const main = async (argv: string[]): Promise<number> => {
-  const [verb, ...rest] = argv;
+  const [first, ...rest] = argv;
+  const verb = first === "--version" ? "version" : first;
   if (!verb || verb === "help" || verb === "--help" || verb === "-h") {
     out(HELP);
     return verb ? EXIT.ok : EXIT.usage;
   }
+  if (verb === "task" || verb === "factory")
+    // Recipes now: scripts of ordinary desolate commands, to read, run and change.
+    refuse(
+      `'desolate ${verb}' is a recipe now`,
+      verb === "task"
+        ? 'release/recipes/claude.sh <domain> "<what to do>"   (or agent.sh, for any other program; see release/recipes/README.md)'
+        : "release/recipes/issues.sh or release/recipes/suede.sh   (see release/recipes/README.md)",
+      EXIT.usage,
+    );
+  if (!VERBS.has(verb))
+    refuse(`desolate has no command '${verb}'${meant(verb, VERBS)}`, "desolate help", EXIT.usage);
   if (askedForHelp(rest)) {
-    const lines = helpFor(HELP, verb);
-    for (const line of lines.length ? lines : HELP.split("\n")) out(line);
+    for (const line of helpFor(HELP, verb)) out(line);
     return EXIT.ok;
   }
+  if (verb === "version") {
+    flags(rest, {});
+    out((await import("./bootstrap.ts")).versionOf());
+    return EXIT.ok;
+  }
+  // Never bootstrapped: no stack to ask, and each command would say the root did not answer.
+  // Bootstrap writes the config (stack.ts); a stack only stopped (down, a restart) has it.
+  if (
+    !["bootstrap", "doctor", "destroy", "settings", "completion"].includes(verb) &&
+    (await import("./stack.ts")).config() === null
+  )
+    refuse(
+      "desolate is not set up on this Mac yet: it was never bootstrapped here",
+      "desolate bootstrap   (5 to 10 minutes the first time)",
+    );
   if (verb === "bootstrap") {
     const { values } = flags(rest, {
       forge: { type: "string" },
@@ -499,7 +542,6 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "push") {
     flags(rest, {
       expect: { type: "string" },
-      "allow-default": { type: "boolean" },
       squash: { type: "boolean" },
       replace: { type: "boolean" },
     });
@@ -666,6 +708,7 @@ const main = async (argv: string[]): Promise<number> => {
       (line) => process.stdout.write(`${forTerminal(line)}\n`),
       (resume) => process.stdout.once("drain", resume),
     );
+    return EXIT.ok;
   }
   if (verb === "issues" || verb === "issue") {
     const { values, positionals } = flags(rest, {});
@@ -731,16 +774,6 @@ const main = async (argv: string[]): Promise<number> => {
       );
     return EXIT.ok;
   }
-  if (verb === "task" || verb === "factory") {
-    // Recipes now: scripts of ordinary desolate commands, to read, run and change.
-    refuse(
-      `'desolate ${verb}' is a recipe now`,
-      verb === "task"
-        ? 'release/recipes/claude.sh <domain> "<what to do>"   (or agent.sh, for any other program; see release/recipes/README.md)'
-        : "release/recipes/issues.sh or release/recipes/suede.sh   (see release/recipes/README.md)",
-      EXIT.usage,
-    );
-  }
   if (verb === "suede" && rest[0] === "changed") {
     const { values, positionals } = flags(rest.slice(1), { from: { type: "string" } });
     const { rootctl } = await import("./stack.ts");
@@ -792,6 +825,12 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "host-key") {
     const { positionals } = flags(rest, {});
+    if (!positionals[0])
+      refuse(
+        "which VM?",
+        "desolate host-key <vm>   (desolate doctor names each VM whose key is not right)",
+        EXIT.usage,
+      );
     const { backend } = await import("./stack.ts");
     const b = backend();
     const vm = (await b.list()).find(
@@ -831,8 +870,11 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "ports") {
     const { values, positionals } = flags(rest, {});
+    const [only] = positionals;
     const { ports } = await import("./daemon-client.ts");
-    const view = (await ports()).filter((w) => !positionals[0] || w.workspace === positionals[0]);
+    const view = (await ports()).filter((w) => !only || w.workspace === only);
+    if (only && !view.length)
+      refuse(`no running workspace is named '${only}'`, "desolate ports   (each running one)");
     if (values.json === true) out(JSON.stringify(view));
     else if (view.length === 0) out("no workspace is running.");
     else
@@ -861,7 +903,8 @@ const main = async (argv: string[]): Promise<number> => {
       vm: values.vm === true,
     });
   }
-  throw new Refusal(`desolate has no command '${verb}'`, "desolate help", EXIT.usage);
+  // A verb the help names, with a subcommand it does not (`desolate net frob`).
+  refuse(`'desolate ${argv.join(" ")}' is not understood`, `desolate ${verb} --help`, EXIT.usage);
 };
 
 declare namespace main {
@@ -875,92 +918,156 @@ declare namespace main {
     >,
     Expect<Invoke<typeof printed, [run: typeof main, args: [argv: []]]>["value"], "=", 64>,
   ];
-  /** what is refused before anything is asked of a VM or the root: each a usage error (exit 64)
-   *  that names the spelling that works */
-  export type Refuses = Table<
-    typeof refusalOf,
+  /** what is refused before anything is asked of a VM or the root, on a stack bootstrapped
+   *  once: each a usage error (exit 64) that names the spelling that works */
+  export type Refuses = Given<
+    [Invoke<typeof writeState, [name: "config.json", text: "{}"]>],
     [
-      [
-        args: [f: typeof main, args: [argv: ["nosuchverb"]]],
-        expected: {
-          message: "desolate has no command 'nosuchverb'";
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["nosuchverb"]]]>,
+        "=",
+        { message: "desolate has no command 'nosuchverb'"; fix: "desolate help"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["ls", "--help"]]]>,
+        "=",
+        {
+          message: "desolate has no command 'ls': did you mean list?";
           fix: "desolate help";
           code: 64;
-        },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["list", "--frobnicate"]]],
-        condition: "matches",
-        expected: { fix: "desolate help"; code: 64 },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["push", "acme", "acme/web", "main", "--force"]]],
-        condition: "matches",
-        expected: { fix: "desolate help"; code: 64 },
-      ],
-      [
-        args: [
-          f: typeof main,
-          args: [argv: ["clone", "acme/web", "--domain", "web", "--no-domain"]],
-        ],
-        expected: {
+        }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["host-key"]]]>,
+        "=",
+        {
+          message: "which VM?";
+          fix: "desolate host-key <vm>   (desolate doctor names each VM whose key is not right)";
+          code: 64;
+        }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["net", "frob"]]]>,
+        "=",
+        { message: "'desolate net frob' is not understood"; fix: "desolate net --help"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list", "--frobnicate"]]]>,
+        "matches",
+        { fix: "desolate help"; code: 64 }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof main, args: [argv: ["push", "acme", "acme/web", "main", "--force"]]]
+        >,
+        "matches",
+        { fix: "desolate help"; code: 64 }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof main, args: [argv: ["clone", "acme/web", "--domain", "web", "--no-domain"]]]
+        >,
+        "=",
+        {
           message: "--domain and --no-domain say opposite things";
           fix: "give one of them";
           code: 64;
-        },
-      ],
-      [
-        args: [
-          f: typeof main,
-          args: [argv: ["review", "acme", "acme/web", "main", "--against", "upstream"]],
-        ],
-        condition: "matches",
-        expected: { message: "--against 'upstream' is not understood"; code: 64 },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["git", "../etc"]]],
-        expected: {
-          message: "'../etc' is not a repository";
-          fix: "desolate git <owner/repo>";
-          code: 64;
-        },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["offers", "dismiss", "acme"]]],
-        condition: "matches",
-        expected: { message: "dismiss which offer?"; code: 64 },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["down", "now"]]],
-        condition: "matches",
-        expected: {
+        }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            f: typeof main,
+            args: [argv: ["review", "acme", "acme/web", "main", "--against", "upstream"]],
+          ]
+        >,
+        "matches",
+        { message: "--against 'upstream' is not understood"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["git", "../etc"]]]>,
+        "=",
+        { message: "'../etc' is not a repository"; fix: "desolate git <owner/repo>"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["offers", "dismiss", "acme"]]]>,
+        "matches",
+        { message: "dismiss which offer?"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["down", "now"]]]>,
+        "matches",
+        {
           message: "desolate down takes no arguments: it stops every VM (and removes nothing)";
           code: 64;
-        },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["events", "--replay=lots"]]],
-        expected: {
-          message: "--replay takes a number";
-          fix: "desolate events --replay 20";
-          code: 64;
-        },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["up", "acme", "--memory", "lots"]]],
-        condition: "matches",
-        expected: { message: "--memory 'lots' is not an amount"; code: 64 },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["issue", "frob"]]],
-        condition: "matches",
-        expected: { message: "desolate issue what?"; code: 64 },
-      ],
-      [
-        args: [f: typeof main, args: [argv: ["task"]]],
-        condition: "matches",
-        expected: { message: "'desolate task' is a recipe now"; code: 64 },
-      ],
+        }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["events", "--replay=lots"]]]>,
+        "=",
+        { message: "--replay takes a number"; fix: "desolate events --replay 20"; code: 64 }
+      >,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof main, args: [argv: ["up", "acme", "--memory", "lots"]]]
+        >,
+        "matches",
+        { message: "--memory 'lots' is not an amount"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["issue", "frob"]]]>,
+        "matches",
+        { message: "desolate issue what?"; code: 64 }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["task"]]]>,
+        "matches",
+        { message: "'desolate task' is a recipe now"; code: 64 }
+      >,
+    ]
+  >;
+  /** never bootstrapped (no config: a home alone is not enough, the daemon makes one): every
+   *  command that needs the stack says to bootstrap; help and version still answer. The
+   *  control: the same command on a stack bootstrapped once goes on past this check */
+  export type BeforeBootstrap = Given<
+    [Invoke<typeof emptyHome>],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list"]]]>,
+        "=",
+        {
+          message: "desolate is not set up on this Mac yet: it was never bootstrapped here";
+          fix: "desolate bootstrap   (5 to 10 minutes the first time)";
+          code: 1;
+        }
+      >,
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list", "--frobnicate"]]]>,
+        "matches",
+        { message: "desolate is not set up on this Mac yet: it was never bootstrapped here" }
+      >,
+      Expect<
+        Invoke<typeof printed, [run: typeof main, args: [argv: ["list", "--help"]]]>["value"],
+        "=",
+        0
+      >,
+      Expect<
+        Invoke<typeof printed, [run: typeof main, args: [argv: ["--version"]]]>["stdout"],
+        "startsWith",
+        "desolate "
+      >,
+      Given<
+        [Invoke<typeof writeState, [name: "config.json", text: "{}"]>],
+        Expect<
+          Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["list", "--frobnicate"]]]>,
+          "matches",
+          { fix: "desolate help"; code: 64 }
+        >
+      >,
     ]
   >;
   /** after `--`, the words are the agent's command, not desolate's flags */

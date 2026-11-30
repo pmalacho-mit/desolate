@@ -13,6 +13,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
   dashboard    http://desolate.localhost:31591/?tkn=<token>   (and: desolate ui)
   workspaces   <size> each by default (this Mac: <cores> cores, <memory> GB); per domain: desolate domain <d> size, per workspace: desolate up --cpus --memory --disk
 bootstrap: 7 step(s) done.
+desolate <id> (<time>) from <repo>/release
   ok   home: <home>
   ok   the install folder holds no credential: <repo>/release, shared read-only into every VM
   ok   backend gives isolation: fake: containers stand in for VMs. NOTHING here is isolated (allowed: DESOLATE_TEST_RUN=1)
@@ -333,17 +334,12 @@ pushed acme/widgets issue/12 at <commit> (1 commit(s)).
 
 $ desolate branches dev
   dev  acme/consumer  main  <id>
-    review: desolate review dev acme/consumer main
   dev  acme/consumer  tweak  <id>  offered  checked out in w1
-    review: desolate review dev acme/consumer tweak
   dev  acme/widgets  experiment  <id>
-    review: desolate review dev acme/widgets experiment
   dev  acme/widgets  issue/12  <id>  merged into main  checked out in w1
-    review: desolate review dev acme/widgets issue/12
   dev  acme/widgets  main  <id>
-    review: desolate review dev acme/widgets main
   dev  acme/widgets  squash-me  <id>
-    review: desolate review dev acme/widgets squash-me
+review one: desolate review dev <owner/repo> <branch>
 [exit 0]
 
 ## git fetch and git push in a workspace

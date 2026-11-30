@@ -1,4 +1,5 @@
 // bootstrap, doctor, destroy (section 13.1).
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:net";
@@ -27,7 +28,7 @@ import {
 import type { Config, ForgeConfig } from "./stack.ts";
 import { provisionStep } from "./vm/lima.ts";
 import type { Check } from "./vm/types.ts";
-import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Invoke, Table, TempDir } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 import { remakeForPageKeys } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
@@ -187,12 +188,13 @@ const installApprover = async (): Promise<boolean> => {
   );
   for (const result of [key, ui])
     if (result.code !== 0)
-      throw new Error(
+      refuse(
         because(
           "the host's keys were not installed in the root",
           "root-keys",
           result.stderr || result.stdout,
         ),
+        "desolate bootstrap again; desolate doctor",
       );
   // Only now, with the root holding it, is a dashboard token made after a retiring served.
   (await import("./retired.ts")).dashboardMade();
@@ -385,8 +387,13 @@ export const bootstrap = async (
   // the host knows.
   await ensureDaemon();
   const { reconnectRunning } = await import("./workspaces.ts");
-  const reconnected = await reconnectRunning();
-  if (reconnected > 0) out(`  = running workspaces: ${reconnected}, each with its proxy and link`);
+  const { count, wereUp } = await reconnectRunning();
+  if (count > 0) out(`  = running workspaces: ${count}, each with its proxy and link`);
+  // Named, not started: starting each would take its memory on this Mac unasked.
+  if (wereUp.length > 0)
+    out(
+      `  these were running before, and are stopped now: ${wereUp.join(", ")}. Start them with: ${wereUp.map((w) => `desolate start ${w}`).join("; ")}`,
+    );
   out(`  dashboard    ${(await ui()).dashboard}   (and: desolate ui)`);
   {
     // What a new workspace gets, from this Mac (shared/size.ts): said, so it is never hidden.
@@ -451,14 +458,45 @@ declare namespace recordsCheck {
   >;
 }
 
+/** Which desolate this is: the commit of the checkout `dir` is in, and whether `dir` has
+ *  changes not committed. For a person, `dir` is a checkout of the `release` branch; for a
+ *  developer, the `release/` folder of the repository, whose other folders are not counted.
+ *  Read from the disk by git (desolate's own checkout, not a domain's: P4 is about those). */
+export const versionOf = (dir = RELEASE_DIR): string => {
+  const git = (...args: string[]) =>
+    spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  const [commit, date] = (git("log", "-1", "--format=%H %cI").stdout ?? "").trim().split(" ");
+  if (!commit) return `desolate, from ${dir}: not a git checkout, so which commit is not known`;
+  const { status, stdout } = git("status", "--porcelain", "--", ".");
+  const changes = status
+    ? ", its local changes not known,"
+    : stdout.trim() && ", with local changes,";
+  return `desolate ${commit.slice(0, 12)} (${date})${changes} from ${dir}`;
+};
+
+declare namespace versionOf {
+  /** a folder that is not a checkout says so: no commit is made up (a checkout's is in T1,
+   *  tests/v3/t1/cli-flags.test.ts) */
+  export type NotACheckout = Expect<
+    Invoke<typeof versionOf, [dir: TempDir<{ "x.ts": "" }>]>,
+    "endsWith",
+    ": not a git checkout, so which commit is not known"
+  >;
+}
+
 export const doctor = async (out: Out, json = false): Promise<number> => {
   const checks: Check[] = [];
   const kind = backendKind();
   const b = backend();
+  const version = versionOf();
+  // What bootstrap writes once it has a backend (cli.ts refuses other commands without it).
   checks.push({
     name: "home",
-    ok: fs.existsSync(paths.state),
-    detail: paths.home,
+    ok: config() !== null,
+    detail: config() !== null ? paths.home : `${paths.home}: desolate was never bootstrapped here`,
     fix: "desolate bootstrap",
   });
   const shared = sharedFolderRefusal();
@@ -503,23 +541,6 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
       fix: "desolate bootstrap",
     });
   }
-  // What only the root can say. If it cannot be asked, each of these is a failure: a probe
-  // that did not run is not a probe that found nothing (P6).
-  const rootChecks = [
-    "root: keyring answers",
-    "root: the write agent's askpass socket is closed to the root's own user",
-    "root: private keys are unreadable to the root's own user",
-    "root: the root's own user cannot become root",
-    "root: the programs root runs are root's",
-    "root: each domain's proxies run as that domain's own user",
-    "root: secret values are unreadable to the root's own user",
-    "root: git's settings are root's",
-    "root: approver key installed",
-    "root: forge configured",
-    "root: only the pusher reaches the write agent",
-    "root: the reviewer answers",
-    "root: the pusher answers",
-  ];
   let asked: Check[] | null = null;
   if (rootUp)
     try {
@@ -547,15 +568,16 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
         fix: "desolate bootstrap",
       });
   }
+  // What only the root can say. If it cannot be asked, that is a failure, said once: a probe
+  // that did not run is not a probe that found nothing (P6).
   if (asked) checks.push(...asked);
   else
-    for (const name of rootChecks)
-      checks.push({
-        name,
-        ok: false,
-        detail: "could not be asked: the root does not answer",
-        fix: "desolate bootstrap",
-      });
+    checks.push({
+      name: "root: its own checks (the keyring, the keys, the pusher, the reviewer, ...)",
+      ok: false,
+      detail: "not run: the root does not answer",
+      fix: "desolate bootstrap",
+    });
   // The root's records this Mac does not take (replies.ts): each named, as it may be printed.
   if (rootUp) {
     const listed = await rootctlBrief("domain.list").catch(() => null);
@@ -672,6 +694,7 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
       JSON.stringify(
         {
           ok: failed.length === 0,
+          version,
           backend: kind,
           isolated: b.isolated,
           checks,
@@ -684,6 +707,7 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
       ),
     );
   else {
+    out(version);
     for (const check of checks)
       out(
         `  ${check.ok ? "ok  " : "FAIL"} ${printable(check.name, Infinity)}: ${printable(check.detail, Infinity)}${check.ok || !check.fix ? "" : `\n         fix: ${printable(check.fix, Infinity)}`}`,

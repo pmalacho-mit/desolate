@@ -117,7 +117,7 @@ says how the work is going. See [`AGENTS.md`](AGENTS.md), which is what an
 agent in a workspace should read.
 
 Everything up to a push can be scripted (`--json` on what a harness reads; exit codes 75 busy,
-77 default branch, 78 no person confirmed, 79 `--expect` did not match). The one step a script
+78 no person confirmed, 79 `--expect` did not match). The one step a script
 cannot take is approving a push, so a script's work ends at an offer.
 
 ## More

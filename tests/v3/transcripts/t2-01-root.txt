@@ -15,6 +15,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
   dashboard    http://desolate.localhost:31591/?tkn=<token>   (and: desolate ui)
   workspaces   <size> each by default (this Mac: <cores> cores, <memory> GB); per domain: desolate domain <d> size, per workspace: desolate up --cpus --memory --disk
 bootstrap: 7 step(s) done.
+desolate <id> (<time>) from <repo>/release
   ok   home: <home>
   ok   the install folder holds no credential: <repo>/release, shared read-only into every VM
   ok   backend gives isolation: fake: containers stand in for VMs. NOTHING here is isolated (allowed: DESOLATE_TEST_RUN=1)
@@ -57,6 +58,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
   dashboard    http://desolate.localhost:31591/?tkn=<token>   (and: desolate ui)
   workspaces   <size> each by default (this Mac: <cores> cores, <memory> GB); per domain: desolate domain <d> size, per workspace: desolate up --cpus --memory --disk
 bootstrap: nothing changed; the stack was already up.
+desolate <id> (<time>) from <repo>/release
   ok   home: <home>
   ok   the install folder holds no credential: <repo>/release, shared read-only into every VM
   ok   backend gives isolation: fake: containers stand in for VMs. NOTHING here is isolated (allowed: DESOLATE_TEST_RUN=1)
@@ -86,6 +88,7 @@ doctor: all checks passed.
 ## doctor, outside a test run
 
 $ desolate doctor
+desolate <id> (<time>) from <repo>/release
   ok   home: <home>
   ok   the install folder holds no credential: <repo>/release, shared read-only into every VM
   FAIL backend gives isolation: fake: containers stand in for VMs. NOTHING here is isolated
@@ -169,6 +172,7 @@ desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; 
   dashboard    http://desolate.localhost:31591/?tkn=<token>   (and: desolate ui)
   workspaces   <size> each by default (this Mac: <cores> cores, <memory> GB); per domain: desolate domain <d> size, per workspace: desolate up --cpus --memory --disk
 bootstrap: nothing changed; the stack was already up.
+desolate <id> (<time>) from <repo>/release
   ok   home: <home>
   ok   the install folder holds no credential: <repo>/release, shared read-only into every VM
   ok   backend gives isolation: fake: containers stand in for VMs. NOTHING here is isolated (allowed: DESOLATE_TEST_RUN=1)
