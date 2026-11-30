@@ -57,7 +57,11 @@ const listedNow = async () => {
 // What the root's user lists: a test can change it under the page, as a compromised one could.
 let listed = [{ message, at: "2026-11-12T00:00:00Z" }];
 const approved: string[] = [];
+// The issues as the state the host follows lists them (the page's list), and as the root
+// lists them when asked (the click's read), with how many times it was asked.
 let issuesListed: unknown[] = [];
+let issuesNow: unknown[] = [];
+let issuesAsked = 0;
 const published: string[] = [];
 const notNow: string[] = [];
 const refused: string[] = [];
@@ -216,7 +220,8 @@ before(async () => {
           everSigned.push(m);
         },
         refuse: async (m) => void refused.push(m),
-        issues: async () => issuesListed,
+        issues: async () => ((issuesAsked += 1), issuesNow),
+        issuesListed: () => issuesListed,
         publishIssue: async (issue) => {
           published.push(issue.title);
           return `https://github.com/${issue.repo}/issues/7`;
@@ -1468,7 +1473,7 @@ describe("T1 the approval page", () => {
     assert.equal(fromFrame.status, 200, "control: the framed page's own click signs");
   });
 
-  it("an issue is published only as the page showed it: another word in it by the time of the click, and nothing is", async () => {
+  it("an issue is listed from the state the host follows, asking the root nothing, and published only as the page showed it: another word in it at the root by the time of the click, and nothing is", async () => {
     const issue = {
       id: "mh0abc12-0123abcd",
       domain: "dev",
@@ -1485,8 +1490,11 @@ describe("T1 the approval page", () => {
       { ...issue, id: "bad", title: "an id that is not one" },
       { ...issue, id: "mh0abc12-0123abce", title: "hidden \u202e text" },
     ];
+    // A minute of an open page's asks (one a second): none is a call into the root.
+    for (let i = 0; i < 59; i++) await call("GET", "/issues", asPage());
     const listed = await call("GET", "/issues", asPage());
     assert.equal(listed.status, 200);
+    assert.equal(issuesAsked, 0, "the list asked the root");
     const shown = (
       JSON.parse(listed.body) as { issues: { id: string; token: string; title: string }[] }
     ).issues;
@@ -1503,9 +1511,13 @@ describe("T1 the approval page", () => {
         { ...asPage(), origin: ORIGIN, "content-type": "application/json" },
         JSON.stringify(body),
       );
-    // The root lists another body under the same id after the page showed it: refused.
-    issuesListed = [{ ...issue, body: "a different body" }];
-    assert.equal((await ask({ id: issue.id, token: shown[0]!.token, do: "publish" })).status, 409);
+    // The root lists another body under the same id after the page showed it (the state the
+    // list came from has not caught up): the click reads the root, once, and is refused.
+    issuesNow = [{ ...issue, body: "a different body" }];
+    const changed = await ask({ id: issue.id, token: shown[0]!.token, do: "publish" });
+    assert.equal(changed.status, 409);
+    assert.match(changed.body, /it changed/);
+    assert.equal(issuesAsked, 1, "control: a click asks the root, and is counted");
     assert.deepEqual(published, []);
     assert.equal(
       (
@@ -1524,7 +1536,7 @@ describe("T1 the approval page", () => {
       "another origin",
     );
     // Control: the very issue shown, published.
-    issuesListed = [issue];
+    issuesNow = [issue];
     const done = await ask({
       id: issue.id,
       token: issueToken(approveToken(), issue as never),

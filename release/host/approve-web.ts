@@ -250,8 +250,11 @@ export type Backend = {
   /** Take a waiting push off the list: the push that asked is refused. */
   refuse: (message: string) => Promise<void>;
   /** Issues the person chose to publish on the dashboard, waiting here (the root's word:
-   *  each is checked, and shown as it is). */
+   *  each is checked, and shown as it is), read from the root now: what a click publishes. */
   issues: () => Promise<unknown[]>;
+  /** The same, as the root's state the host follows last listed them: what the page lists,
+   *  asked of nothing (it asks every second). */
+  issuesListed: () => unknown[];
   /** Create it on GitHub, as the person, with the host's own gh: returns its page. */
   publishIssue: (issue: Issue) => Promise<string>;
   /** Not now: back to a draft on the dashboard. */
@@ -1359,7 +1362,8 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
       }
     }
     if (req.method === "GET" && url.pathname === "/issues") {
-      const listed = (await backend.issues().catch(() => [] as unknown[]))
+      const listed = backend
+        .issuesListed()
         .map(checkedIssue)
         .filter((i): i is Issue => i !== null);
       return json(res, 200, {
@@ -1377,8 +1381,8 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
       const given = String(asked.token ?? "");
       if (!/^[0-9a-f]{64}$/.test(given))
         return json(res, 403, { error: "not an issue this page showed" });
-      // The issue as the root lists it now; published only if it is the very text the page
-      // showed (the token is over it).
+      // The issue as the root lists it now, not as the state the page was listed from had it;
+      // published only if it is the very text the page showed (the token is over it).
       const issue =
         (await backend.issues()).map(checkedIssue).find((i) => i !== null && i.id === asked.id) ??
         null;

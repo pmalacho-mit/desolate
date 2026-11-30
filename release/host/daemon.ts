@@ -108,7 +108,8 @@ import type {
   opened,
   pipeEnds,
   proxyStops,
-  pusherLogSession,
+  pusherLogLong,
+  pusherLogRotated,
   pusherSessions,
   refusedAs,
   saidOf,
@@ -800,6 +801,9 @@ declare namespace carrying {
   >;
 }
 
+/** What the daemon keeps of the root's state it follows (followState): the issues waiting, for
+ *  the approval page's list. */
+const followed: { issues: NonNullable<Answer<"stated.state">["state"]["issues"]> } = { issues: [] };
 /** `desolate events` (events.ts): every event the daemon learns of, for whoever listens. */
 const events = hub();
 /** A listener on the hub; the pusher's log is followed while any listens (pusherFollower). */
@@ -862,6 +866,7 @@ const approvalBackend = (): ApprovalBackend => {
       (await rootctlBrief("issue.list", { waiting: true })).kept.filter(
         (i) => i.state === "approving",
       ),
+    issuesListed: () => followed.issues.filter((i) => i.state === "approving"),
     publishIssue: async (issue) => {
       const url = await (await import("./issues.ts")).publish(issue);
       events.publish(events.host("issue-published", { repo: issue.repo, id: issue.id, url }));
@@ -1495,17 +1500,13 @@ declare namespace proxyGone {
 
 /** The pusher's log in the root VM: its output, which root/start.sh keeps there. */
 const PUSHER_LOG = "/var/lib/desolate-root/pusher.log";
-/** The most of the pusher's log one look reads (base64 of it is what the look answers). A
- *  look comes each time the log changes, and a push's line is a few hundred bytes. */
-const PUSHER_LOOK_BYTES = 1024 * 1024;
+/** The longest line of the pusher's log that is read: a push's line is a few hundred bytes. A
+ *  longer one is skipped to its end, once said (one once stopped every later event). */
+const PUSHER_LINE_BYTES = 1024 * 1024;
 
-/** Where the pusher's log was read to (its file's identity, and an offset), and what one look
- *  read (`<inode> <size>`, then up to `most` bytes of what is new, as base64). The whole
- *  lines it read, and where the next look starts. A new file (rotated, recreated), or one cut
- *  shorter: from its start. The first look: from where it is now. A line not yet ended
- *  waits for the next look; a line longer than a whole look is skipped to its end (once,
- *  `skipped`), where it once stopped every later event: the offset never moved past it. */
-type LogAt = { inode: string; offset: number; skipping?: true } | null;
+/** Where the pusher's log was read to: an offset, which means something only in the file it
+ *  belongs to, named by its inode. */
+type LogAt = { inode: string; offset: number } | null;
 /** Set by the daemon once it runs. `mark`: where the pusher's log ends now, read from the root
  *  as root, which the approval page marks before it signs (approve-web.ts, Backend.pusherMark).
  *  `listened`: told when a listener comes or goes (listen), so the log is followed while any
@@ -1514,162 +1515,70 @@ const pusherLog = {
   mark: async (): Promise<{ inode: string; offset: number } | null> => null,
   listened: () => {},
 };
-const pusherLogRead = (
-  where: LogAt,
-  stdout: string,
-  most = PUSHER_LOOK_BYTES,
-): { where: LogAt; lines: string[]; skipped?: true } => {
-  const [head = "", body = ""] = stdout.split("\n");
-  const [inode = "", sizeText = ""] = head.split(" ");
-  const size = Number(sizeText);
-  if (!/^\d+$/.test(inode) || !Number.isInteger(size)) return { where, lines: [] };
-  if (!where) return { where: { inode, offset: size }, lines: [] };
-  if (where.inode !== inode || size < where.offset)
-    return { where: { inode, offset: 0 }, lines: [] };
-  const look = Buffer.from(body, "base64");
-  let bytes = look;
-  let offset = where.offset;
-  if (where.skipping) {
-    const ends = bytes.indexOf(10);
-    if (ends < 0)
-      return { where: { inode, offset: offset + bytes.length, skipping: true }, lines: [] };
-    offset += ends + 1;
-    bytes = bytes.subarray(ends + 1);
-  }
-  const end = bytes.lastIndexOf(10);
-  if (end < 0)
-    return look.length >= most && bytes === look
-      ? {
-          where: { inode, offset: offset + bytes.length, skipping: true },
-          lines: [],
-          skipped: true,
-        }
-      : { where: { inode, offset }, lines: [] };
-  return {
-    where: { inode, offset: offset + end + 1 },
-    lines: bytes.subarray(0, end).toString("utf8").split("\n"),
-  };
-};
 
-declare namespace pusherLogRead {
-  /** the first look starts where the log is now: what was pushed before is not news */
-  export type First = Expect<
-    Invoke<typeof pusherLogRead, [where: null, stdout: "1234 500\n"]>,
-    "=",
-    { where: { inode: "1234"; offset: 500 }; lines: [] }
-  >;
-  /** the whole lines read; a line not yet ended is read next time */
-  export type Lines = Expect<
-    Invoke<
-      typeof pusherLogRead,
-      [where: { inode: "1234"; offset: 500 }, stdout: "1234 522\nbGluZSBvbmUKbGluZSB0d28KcGFydA=="]
-    >,
-    "=",
-    { where: { inode: "1234"; offset: 518 }; lines: ["line one", "line two"] }
-  >;
-  export type NoWholeLine = Expect<
-    Invoke<
-      typeof pusherLogRead,
-      [where: { inode: "1234"; offset: 518 }, stdout: "1234 522\ncGFydA=="]
-    >,
-    "=",
-    { where: { inode: "1234"; offset: 518 }; lines: [] }
-  >;
-  /** a new file, or one cut shorter: read from its start */
-  export type Rotated = [
-    Expect<
-      Invoke<typeof pusherLogRead, [where: { inode: "1234"; offset: 518 }, stdout: "5678 40\n"]>,
-      "=",
-      { where: { inode: "5678"; offset: 0 }; lines: [] }
-    >,
-    Expect<
-      Invoke<typeof pusherLogRead, [where: { inode: "1234"; offset: 518 }, stdout: "1234 40\n"]>,
-      "=",
-      { where: { inode: "1234"; offset: 0 }; lines: [] }
-    >,
-  ];
-  /** a line longer than a whole look is skipped to its end, and said once; the lines after
-   *  it are read (here a look is 8 bytes) */
-  export type OverLong = [
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [where: { inode: "1234"; offset: 518 }, stdout: "1234 2000\nYWFhYWFhYWE=", most: 8]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 526; skipping: true }; lines: []; skipped: true }
-    >,
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [where: { inode: "1234"; offset: 526; skipping: true }, stdout: "1234 2000\nYWFh", most: 8]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 529; skipping: true }; lines: [] }
-    >,
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [
-          where: { inode: "1234"; offset: 526; skipping: true },
-          stdout: "1234 2000\nYWFhCmxpbmUKcGE=",
-          most: 8,
-        ]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 535 }; lines: ["line"] }
-    >,
-  ];
-  /** a look that did not say where the file stands changes nothing */
-  export type Unread = Expect<
-    Invoke<
-      typeof pusherLogRead,
-      [
-        where: { inode: "1234"; offset: 518 },
-        stdout: "stat: cannot statx '/var/lib/desolate-root/pusher.log'\n",
-      ]
-    >,
-    "=",
-    { where: { inode: "1234"; offset: 518 }; lines: [] }
-  >;
-}
-
-/** What the root's end of the pusher's log runs, as root, with node (pusherFollower). Each line
- *  it reads is where the Mac has read the log to, `{"inode": "<inode>", "from": <offset, or -1
- *  for none>}`, answered with one look, `{"look": "<inode> <size>\n<base64 of up to <most>
- *  bytes from <from>>"}` (pusherLogRead), once there is something whole past it: a line ended,
- *  a whole look, another file, one cut shorter (the first, at once). Woken by its folder's
- *  changes (inotify, on the root's own disk), never by a clock. It ends when the Mac's end
- *  does. */
+/** What the root's end of the pusher's log runs, as root, with node (pusherFollower), given the
+ *  log, its rotated name and the longest line. Told where to start, `{"n", "inode", "from"}` (a
+ *  `from` of -1: where the log ends now, said as `{"n", "inode", "end"}`), it says each whole
+ *  line as it is written, `{"n", "line", "inode", "end"}`: `end` is where the line ends in the
+ *  file of that inode. Woken by its folder's changes (inotify, on the root's own disk), never by
+ *  a clock; it ends when the Mac's end does. A log renamed aside (the root's log writer renames
+ *  it to `.1` and begins another) is read to its end there first, a line it cut joined to the
+ *  rest of it in the new file, then the new one from its start: no word lost or said twice. A
+ *  log cut shorter, or one whose file is gone from both names: from the start of what is
+ *  there. A line past the longest is skipped to its end, said once (`skipped`). */
 export const PUSHER_WATCH = `const fs = require("fs"), path = require("path");
-const [, file, most] = process.argv;
-let want = null;
-const answer = () => {
-  if (!want) return;
-  let at;
-  try { at = fs.statSync(file); } catch { return; }
-  let bytes = Buffer.alloc(0);
-  if (want.from >= 0 && want.from < at.size) {
-    const fd = fs.openSync(file, "r");
-    try {
-      bytes = Buffer.alloc(Math.min(at.size - want.from, Number(most)));
-      bytes = bytes.subarray(0, fs.readSync(fd, bytes, 0, bytes.length, want.from));
-    } finally { fs.closeSync(fd); }
+const [, file, rotated, most] = process.argv;
+let n = 0, inode = "", offset = 0, carry = Buffer.alloc(0), skipping = false;
+const say = (said) => process.stdout.write(JSON.stringify({ n, ...said }) + "\\n");
+const stat = (name) => { try { return fs.statSync(name); } catch { return null; } };
+const take = (bytes) => {
+  let start = 0;
+  for (let nl = bytes.indexOf(10); nl >= 0; start = nl + 1, nl = bytes.indexOf(10, start)) {
+    const line = Buffer.concat([carry, bytes.subarray(start, nl)]);
+    carry = Buffer.alloc(0);
+    if (skipping) skipping = false;
+    else if (line.length > Number(most)) say({ skipped: true });
+    else say({ line: line.toString("utf8"), inode, end: offset + nl + 1 });
   }
-  const same = String(at.ino) === want.inode && want.from <= at.size;
-  if (want.from >= 0 && same && bytes.length < Number(most) && !bytes.includes(10)) return;
-  want = null;
-  process.stdout.write(JSON.stringify({ look: at.ino + " " + at.size + "\\n" + bytes.toString("base64") }) + "\\n");
+  if (!skipping) carry = Buffer.concat([carry, bytes.subarray(start)]);
+  if (carry.length > Number(most)) { carry = Buffer.alloc(0); skipping = true; say({ skipped: true }); }
+  offset += bytes.length;
 };
-fs.watch(path.dirname(file), (_, name) => (!name || name === path.basename(file)) && answer());
+const drain = (name, size) => {
+  const fd = fs.openSync(name, "r");
+  try {
+    while (offset < size) {
+      const bytes = Buffer.alloc(Math.min(size - offset, 1048576));
+      const got = fs.readSync(fd, bytes, 0, bytes.length, offset);
+      if (got === 0) break;
+      take(bytes.subarray(0, got));
+    }
+  } finally { fs.closeSync(fd); }
+};
+const follow = () => {
+  const now = stat(file);
+  if (inode && (!now || String(now.ino) !== inode)) {
+    const old = stat(rotated);
+    if (old && String(old.ino) === inode && old.size > offset) drain(rotated, old.size);
+    if (!now) return;
+    inode = String(now.ino);
+    offset = 0;
+  }
+  if (!now) return;
+  if (!inode) return say({ inode: (inode = String(now.ino)), end: (offset = now.size) });
+  if (now.size < offset) [offset, carry, skipping] = [0, Buffer.alloc(0), false];
+  if (now.size > offset) drain(file, now.size);
+};
+fs.watch(path.dirname(file), (_, name) => (!name || name === path.basename(file) || name === path.basename(rotated)) && follow());
 let rest = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   rest += chunk;
   for (let end = rest.indexOf("\\n"); end >= 0; end = rest.indexOf("\\n")) {
-    want = JSON.parse(rest.slice(0, end));
+    const start = JSON.parse(rest.slice(0, end));
     rest = rest.slice(end + 1);
-    answer();
+    [n, inode, offset, carry, skipping] = [start.n, start.from < 0 ? "" : start.inode, start.from, Buffer.alloc(0), false];
+    follow();
   }
 });
 process.stdin.on("end", () => process.exit(0));
@@ -1677,17 +1586,30 @@ process.stdout.on("error", () => process.exit(0));
 `;
 
 declare namespace PUSHER_WATCH {
-  /** run on a log here: the first look at once; a line not yet ended is not answered (the
-   *  control: no answer in that time), and is once it ends; a log replaced, from the new file;
-   *  and it ends with its input */
-  export type Follows = Expect<
-    Invoke<typeof pusherLogSession, [program: typeof PUSHER_WATCH]>,
+  /** run on a log here: where it ends at once; each whole line once, in order, with its file
+   *  and where it ends; a line cut by a rotation joined whole; a line written and the log
+   *  rotated again before it was read, read from `.1` (the control: without `.1` to read, the
+   *  cut part and that line are lost); and it ends with its input */
+  export type Rotations = Expect<
+    Invoke<typeof pusherLogRotated, [program: typeof PUSHER_WATCH]>,
     "=",
     {
-      looks: ["A 4\n", "A 12\nRVZFTlQgeAo=", "B 4\n"];
-      quietWhilePartial: true;
+      lines: [
+        { inode: "A"; end: 4 },
+        { line: "one"; inode: "A"; end: 8 },
+        { line: "two"; inode: "B"; end: 2 },
+        { line: "three"; inode: "B"; end: 8 },
+        { line: "four"; inode: "C"; end: 5 },
+      ];
+      withoutRotated: ["one", "o", "four"];
       ended: 0;
     }
+  >;
+  /** a line past the longest is skipped to its end, said once; the next is read */
+  export type OverLong = Expect<
+    Invoke<typeof pusherLogLong, [program: typeof PUSHER_WATCH, most: 8]>,
+    "=",
+    [{ skipped: true }, { line: "next"; end: 22 }]
   >;
 }
 
@@ -1702,9 +1624,10 @@ const PUSHER_KEPT_MS = 60_000;
  *  forgotten. A mark (`marked`: where the log ends, which the approval page takes before it
  *  signs) sets the place when none is kept or the log is another file, so the word of that
  *  push is read however late the session starts (one that started at the log's end lost one:
- *  T2 04, twice under load). Each word says where its line ends, which binds it to an approval
- *  (approve-web.ts, endedBy), never the root's clock. (It was a command as root every 2 s
- *  while anyone listened: an ssh on the Mac and seven processes in the root VM each time.) */
+ *  T2 04, twice under load); what the session said before it was told the mark is passed over
+ *  (`n`). Each word says where its line ends, in the file of its inode, which binds it to an
+ *  approval (approve-web.ts, endedBy), never the root's clock. (It was a command as root every
+ *  2 s while anyone listened: an ssh on the Mac and seven processes in the root VM each time.) */
 export const pusherFollower = (
   open: () => Duplex,
   publish: (event: Event & { log: { inode: string; end: number } }) => void,
@@ -1712,51 +1635,32 @@ export const pusherFollower = (
   keptMs = PUSHER_KEPT_MS,
 ) => {
   let where: LogAt = null;
-  let asked: LogAt = null;
+  let n = 0;
   let held: ReturnType<typeof holdWatch> | null = null;
   let leaving: NodeJS.Timeout | null = null;
   let openedAt = 0;
   const said = failuresSaid(log, "the pusher's log");
-  const ask = () => {
-    asked = where;
-    return `${JSON.stringify({ inode: where?.inode ?? "", from: where ? where.offset : -1 })}\n`;
-  };
-  const heard = (look: string) => {
-    said.answered();
-    // (A mark made meanwhile moved the place: this look is from before it. Asked again at once.)
-    if (where !== asked) return;
-    const step = pusherLogRead(asked, look);
-    where = step.where;
-    if (step.skipped)
-      log(
-        `the pusher's log has a line longer than ${formatBytes(PUSHER_LOOK_BYTES)}: skipped to its end (if it was a push's, \`desolate events\` does not have it)`,
-      );
-    // Where each line ends, back from where the look ended.
-    let end = where?.offset ?? 0;
-    const ends = step.lines
-      .slice()
-      .reverse()
-      .map((line) => {
-        const at = end;
-        end -= Buffer.byteLength(line) + 1;
-        return at;
-      })
-      .reverse();
-    for (const [i, line] of step.lines.entries()) {
-      const e = pusherEvent(line);
-      if (e && where) publish({ ...e, log: { inode: where.inode, end: ends[i]! } });
-    }
-  };
+  const start = () =>
+    `${JSON.stringify({ n: ++n, inode: where?.inode ?? "", from: where ? where.offset : -1 })}\n`;
   const follow = () =>
     holdWatch({
       who: "the root's end of the pusher's log",
-      // A look, as base64 (4/3 of it), with its words.
-      most: 2 * PUSHER_LOOK_BYTES,
+      // A line, as JSON, which may write a byte as six.
+      most: 6 * PUSHER_LINE_BYTES + 1024,
       open: () => ((openedAt = Date.now()), open()),
-      first: ask,
+      first: start,
       line: async (reply) => {
-        heard(typeof reply.look === "string" ? reply.look : "");
-        held?.write(ask());
+        said.answered();
+        if (reply.n !== n) return;
+        if (reply.skipped === true)
+          return log(
+            `the pusher's log has a line longer than ${formatBytes(PUSHER_LINE_BYTES)}: skipped to its end (if it was a push's, \`desolate events\` does not have it)`,
+          );
+        const { inode, end, line } = reply;
+        if (typeof inode !== "string" || !/^\d+$/.test(inode) || !Number.isSafeInteger(end)) return;
+        where = { inode, offset: end as number };
+        const e = typeof line === "string" ? pusherEvent(line) : null;
+        if (e) publish({ ...e, log: { inode, end: end as number } });
       },
       missed: (error) =>
         said.failed(error instanceof Error ? error.message : String(error), Date.now() - openedAt),
@@ -1776,18 +1680,24 @@ export const pusherFollower = (
           where = null;
         }, keptMs);
     },
+    /** `stat -c '%i %s'` of the log: where it ends now, or null when that is not what it said. */
     marked: (stdout: string) => {
-      const at = pusherLogRead(null, stdout).where;
-      if (at && (!where || where.inode !== at.inode)) where = at;
-      return at && { inode: at.inode, offset: at.offset };
+      const [inode = "", size = ""] = stdout.trim().split(" ");
+      if (!/^\d+$/.test(inode) || !/^\d+$/.test(size)) return null;
+      const at = { inode, offset: Number(size) };
+      if (!where || where.inode !== inode) {
+        where = at;
+        held?.write(start());
+      }
+      return at;
     },
   };
 };
 
 declare namespace pusherFollower {
-  /** one session for as long as anything listens, however often the log changes: each change
-   *  one look on it, each word with where its line ends; the session closed once nobody has
-   *  listened for its time, and the place forgotten (the next session starts at the log's end) */
+  /** one session for as long as anything listens, however often the log changes, each word
+   *  with where its line ends; closed once nobody has listened for its time, and the place
+   *  forgotten (the next session starts at the log's end) */
   export type OneSession = Expect<
     Invoke<
       typeof pusherSessions,
@@ -1805,14 +1715,7 @@ declare namespace pusherFollower {
     {
       opened: 2;
       closed: 1;
-      asked: [
-        '{"inode":"","from":-1}',
-        '{"inode":"7","from":100}',
-        '{"inode":"7","from":262}',
-        '{"inode":"7","from":289}',
-        '{"inode":"","from":-1}',
-        '{"inode":"7","from":289}',
-      ];
+      asked: ['{"n":1,"inode":"","from":-1}', '{"n":2,"inode":"","from":-1}'];
       heard: [{ type: "pushed"; log: { inode: "7"; end: 262 } }];
     }
   >;
@@ -2814,6 +2717,7 @@ const serving = async () => {
         if (before && state.lookAsked !== before.lookAsked)
           for (const entry of entries.values()) entry.watch?.write(watchLine(entry));
         before = state;
+        followed.issues = state.issues ?? [];
         tag = next;
         // At most four looks a second, whatever the root's user's service answers.
         await sleep(250);
@@ -2829,9 +2733,11 @@ const serving = async () => {
   const pusher = pusherFollower(
     () =>
       duplexOf(
-        b.spawn(ROOT_VM, ["node", "-e", PUSHER_WATCH, PUSHER_LOG, String(PUSHER_LOOK_BYTES)], {
-          root: true,
-        }),
+        b.spawn(
+          ROOT_VM,
+          ["node", "-e", PUSHER_WATCH, PUSHER_LOG, `${PUSHER_LOG}.1`, String(PUSHER_LINE_BYTES)],
+          { root: true },
+        ),
       ),
     (e) => events.publish(e),
     log,

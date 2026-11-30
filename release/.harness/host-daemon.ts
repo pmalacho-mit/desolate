@@ -575,77 +575,112 @@ export const proxyStops = (
 };
 
 // ------------------------------------------------------------------ the pusher's log
-/** Runs the root's end of the pusher's log (daemon.ts, PUSHER_WATCH) with this node, on a log
- *  of "old\n" in this test file's home, and asks: the first look; one past it (then appends
- *  "EVENT", waits to see that nothing comes, and ends the line: " x\n"); one past that (then
- *  puts another file in its place). The looks, each file's inode written A, then B; and how it
- *  ended once its input did. */
-export const pusherLogSession = async (program: string) => {
+/** The root's end of the pusher's log (daemon.ts, PUSHER_WATCH), run with this node on a log
+ *  in this test file's home (`rotated`: the name it reads a rotated log from), told to start
+ *  where the log ends. What it says, each as it comes; `stop` and `go` pause and resume it,
+ *  so that what is written meanwhile is found all at once. */
+const pusherLogRun = async (program: string, rotatedName = "pusher.log.1", most = "1048576") => {
   const { spawn } = await import("node:child_process");
   const dir = fs.mkdtempSync(path.join(process.env.DESOLATE_HOME!, "pusher-"));
   const file = path.join(dir, "pusher.log");
+  // Where the log is rotated to (the root's log writer's `.1`), and where the program reads it.
+  const rotated = path.join(dir, "pusher.log.1");
   fs.writeFileSync(file, "old\n");
-  const child = spawn(process.execPath, ["-e", program, file, "1048576"], {
+  const child = spawn(process.execPath, ["-e", program, file, path.join(dir, rotatedName), most], {
     stdio: ["pipe", "pipe", "inherit"],
   });
-  onTestFinished(() => void child.kill());
-  const lines: string[] = [];
-  let woken = () => {};
+  onTestFinished(() => void child.kill("SIGKILL"));
+  const said: Record<string, unknown>[] = [];
   let rest = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
     rest += chunk;
     for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
-      lines.push((JSON.parse(rest.slice(0, end)) as { look: string }).look);
+      said.push(JSON.parse(rest.slice(0, end)) as Record<string, unknown>);
       rest = rest.slice(end + 1);
-      woken();
     }
   });
-  const next = (ms = 5000) =>
-    new Promise<string | null>((resolve) => {
-      if (lines.length > 0) return resolve(lines.shift()!);
-      const timer = setTimeout(() => resolve(null), ms);
-      woken = () => {
-        clearTimeout(timer);
-        woken = () => {};
-        resolve(lines.shift()!);
-      };
-    });
-  const headOf = (look: string | null) => String(look).split("\n")[0]!;
-  const ask = (from: number, look: string | null) =>
-    child.stdin.write(`${JSON.stringify({ inode: headOf(look).split(" ")[0], from })}\n`);
-  ask(-1, "");
-  const first = await next();
-  ask(4, first);
-  fs.appendFileSync(file, "EVENT");
-  const quiet = await next(300);
-  fs.appendFileSync(file, " x\n");
-  const appended = await next();
-  ask(12, appended);
-  fs.writeFileSync(path.join(dir, "new"), "new\n");
-  fs.renameSync(path.join(dir, "new"), file);
-  const replaced = await next();
-  const ended = new Promise((resolve) => child.once("close", resolve));
-  child.stdin.end();
-  const inodes = [headOf(first), headOf(replaced)].map((head) => head.split(" ")[0]!);
-  return {
-    looks: [first, appended, replaced].map((look) =>
-      String(look).replace(/^\d+/, (inode) =>
-        inode === inodes[0] ? "A" : inode === inodes[1] ? "B" : "?",
-      ),
-    ),
-    quietWhilePartial: quiet === null,
-    ended: await ended,
+  /** Until it has said `count` in all, or 5 s. */
+  const until = async (count: number) => {
+    for (let waited = 0; said.length < count && waited < 5000; waited += 20)
+      await new Promise((resolve) => setTimeout(resolve, 20));
   };
+  child.stdin.write(`${JSON.stringify({ n: 1, inode: "", from: -1 })}\n`);
+  await until(1);
+  const rotate = (rest: string) => {
+    fs.renameSync(file, rotated);
+    fs.writeFileSync(file, rest, { mode: 0o640 });
+  };
+  return {
+    file,
+    rotated,
+    said,
+    until,
+    rotate,
+    stop: () => child.kill("SIGSTOP"),
+    go: () => child.kill("SIGCONT"),
+    end: () => {
+      const ended = new Promise((resolve) => child.once("close", resolve));
+      child.stdin.end();
+      return ended;
+    },
+  };
+};
+
+/** Lines written to the log, and the log rotated while the program is paused: once mid-line
+ *  ("tw", rotated, "o\n"), once after a line it had not read ("three\n", rotated, "four\n").
+ *  What it said, without `n`, each file's inode written A, B, C in the order they came; the
+ *  lines it said when it had no rotated log to read; and how it ended once its input did. */
+export const pusherLogRotated = async (program: string) => {
+  // (Each waits for as many as it should then have said: one fewer at the end without `.1`.)
+  const lines = async (last: number, rotatedName?: string) => {
+    const run = await pusherLogRun(program, rotatedName);
+    fs.appendFileSync(run.file, "one\n");
+    await run.until(2);
+    run.stop();
+    fs.appendFileSync(run.file, "tw");
+    run.rotate("o\n");
+    run.go();
+    await run.until(3);
+    run.stop();
+    // (Kept, so that the next file is not given its inode again.)
+    fs.renameSync(run.rotated, `${run.rotated}.kept`);
+    fs.appendFileSync(run.file, "three\n");
+    run.rotate("four\n");
+    run.go();
+    await run.until(last);
+    const ended = await run.end();
+    return { said: run.said, ended };
+  };
+  const { said, ended } = await lines(5);
+  const inodes: string[] = [];
+  const letter = (inode: string) =>
+    "ABC"[inodes.includes(inode) ? inodes.indexOf(inode) : inodes.push(inode) - 1];
+  const without = await lines(4, "not-there");
+  return {
+    lines: said.map(({ n: _, ...rest }) => ({ ...rest, inode: letter(String(rest.inode)) })),
+    withoutRotated: without.said.flatMap((s) => (typeof s.line === "string" ? [s.line] : [])),
+    ended,
+  };
+};
+
+/** A line longer than `most`, then another, written to the log: what was said of them. */
+export const pusherLogLong = async (program: string, most: number) => {
+  const run = await pusherLogRun(program, undefined, String(most));
+  fs.appendFileSync(run.file, `${"a".repeat(most * 2)}\nnext\n`);
+  await run.until(3);
+  await run.end();
+  return run.said
+    .slice(1)
+    .map((s) => (s.skipped ? { skipped: true } : { line: s.line, end: Number(s.end) - 4 }));
 };
 
 /** Stands in for the root's end of the pusher's log (daemon.ts, PUSHER_WATCH) for a follower
  *  (pusherFollower, its place kept 100 ms after the last listener): a log of 100 bytes, file
- *  "7", which an ask with nothing whole past it finds changed by the next of `appends` (when
- *  none is left, the ask waits, as the root's end waits for a change); the first is answered
- *  at once. `wants` are told the follower in turn, `pauseMs` apart. Each
- *  line asked, each word heard (its type and where its line ends), how many sessions were
- *  opened and how many closed. */
+ *  "7". Told to start, it says where the log ends, then each of `appends` not yet said, as a
+ *  line written. `wants` are told the follower in turn, `pauseMs` apart. Each start it was
+ *  told, each word heard (its type and where its line ends), how many sessions were opened and
+ *  how many closed. */
 export const pusherSessions = async (
   follower: (
     open: () => Duplex,
@@ -657,7 +692,7 @@ export const pusherSessions = async (
   wants: boolean[],
   pauseMs: number,
 ) => {
-  let log = Buffer.from("x".repeat(99) + "\n");
+  let size = 100;
   const left = [...appends];
   const asked: string[] = [];
   const heard: unknown[] = [];
@@ -671,16 +706,15 @@ export const pusherSessions = async (
         write(chunk, _encoding, done) {
           for (const line of String(chunk).split("\n").filter(Boolean)) {
             asked.push(line);
-            const { from } = JSON.parse(line) as { from: number };
-            if (from >= 0 && !log.subarray(from).includes(10)) {
-              const more = left.shift();
-              if (more === undefined) continue;
-              log = Buffer.concat([log, Buffer.from(more)]);
+            const { n } = JSON.parse(line) as { n: number };
+            const said = [{ n, inode: "7", end: size }];
+            for (let more = left.shift(); more !== undefined; more = left.shift()) {
+              size += Buffer.byteLength(more);
+              said.push({ n, line: more.replace(/\n$/, ""), inode: "7", end: size } as never);
             }
-            const bytes = from < 0 ? "" : log.subarray(from).toString("base64");
-            setImmediate(() =>
-              stream.push(`${JSON.stringify({ look: `7 ${log.length}\n${bytes}` })}\n`),
-            );
+            setImmediate(() => {
+              for (const s of said) stream.push(`${JSON.stringify(s)}\n`);
+            });
           }
           done();
         },
