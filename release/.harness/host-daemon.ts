@@ -1,8 +1,9 @@
-// Harness for the in-source tests of release/host/daemon.ts.
+// Harness for the in-source tests of release/host/daemon.ts and daemon-client.ts.
 import * as fs from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect, createServer } from "node:net";
-import type { Socket } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import * as path from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import { onTestFinished } from "./vitest.ts";
@@ -67,6 +68,29 @@ export const answers = async (_req: IncomingMessage, res: ServerResponse) => {
   res.end("ok");
 };
 
+/** A page with a bug on one path (`/boom`), answering every other. */
+export const failsOnBoom = async (req: IncomingMessage, res: ServerResponse) => {
+  if (req.url === "/boom") throw new ReferenceError("same is not defined");
+  res.end("fine");
+};
+/** What a real HTTP server on 127.0.0.1 serving `handler` answers a request for each of
+ *  `paths` in turn, and what was logged meanwhile. */
+export const servedInTurn = async (
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  paths: string[],
+) => {
+  const server = createHttpServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => void (server.close(), server.closeAllConnections()));
+  const { port } = server.address() as AddressInfo;
+  const answers: { status: number; body: string }[] = [];
+  for (const at of paths) {
+    const res = await fetch(`http://127.0.0.1:${port}${at}`);
+    answers.push({ status: res.status, body: await res.text() });
+  }
+  return { answers, logged };
+};
+
 /** What a request handler sent, as a browser would see it, and what was logged meanwhile.
  *  The request and the response are stand-ins with the few members a page uses. */
 export const answerOf = async (handler: (req: IncomingMessage, res: ServerResponse) => void) => {
@@ -107,7 +131,7 @@ const SUFFIX = HOSTNAME_SUFFIX.replace(/\./g, "\\.");
 const named = (text: string) =>
   text.replace(
     /([a-z0-9]+)-([a-z0-9]+)-(editor-)?HEX\.localhost|\.localhost\b/g,
-    (whole, domain?: string, workspace?: string, editor?: string) =>
+    (_, domain?: string, workspace?: string, editor?: string) =>
       domain === undefined
         ? `.${HOSTNAME_SUFFIX}`
         : (editor ? editorHostname : devHostname)(INSTANCE, domain, workspace!),
