@@ -285,6 +285,13 @@ describe("T2: what a hostile domain sends, the root takes as data", () => {
       !fs.existsSync(path.join(outbox, "sync/acme/widgets/zz-v3.bundle")),
       "and it is gone from the outbox",
     );
+    // When it is the root's own import that takes such a bundle (the test does not fetch
+    // here), the root's log says so: a service's log is where a refused bundle is on record.
+    // (It was said nowhere while it was asked whether a service's stderr is a file: it is a
+    // pipe to the writer that bounds its log.)
+    const saidByRoot = outboxSaid(stack);
+    inWs("git bundle create --version=3 -q /desolate/outbox/sync/acme/widgets/zz-v3b.bundle after");
+    assert.match(saidByRoot({ code: 0, stdout: "", stderr: "", ms: 0 }, refused), refused);
     // That refusal is on record until the domain is whole again, which it is: everything it
     // lists is in the root. The next look clears it.
     inRootClone("git fetch dev 2>&1");

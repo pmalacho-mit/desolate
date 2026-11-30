@@ -162,18 +162,18 @@ const lfsStore = (dir: string, oid: string) =>
  *  What the helper said (a bundle it dropped or refused) goes in the log of the service that
  *  fetched: rootd's import, the state service's count of a workspace's commits, an offer. The
  *  first fetch after a domain writes takes what it wrote, so whichever fetch that is says so;
- *  given back to the caller, it was said only when rootd fetched. Only to a log (a file): a
+ *  given back to the caller, it was said only when rootd fetched. Only to a log: a service
+ *  says, as it starts, that its stderr is one (`fetchesLogged`: rootd, the state service); a
  *  command's stderr is a person's terminal or an answer (push.ts, a one-shot rootctl), which
- *  did not say it before either. A failure said already (a refused list stays refused until
- *  the domain writes it again) is not said again at every count. */
+ *  did not say it before either. (What stderr is cannot tell them apart: a service's is a
+ *  pipe to the writer that bounds its log, as a command's is a pipe to its caller; while it
+ *  was asked whether stderr is a file, a bundle rootd refused was said nowhere.) A failure
+ *  said already (a refused list stays refused until the domain writes it again) is not said
+ *  again at every count. */
 const failedLast = new Map<string, string>();
-const toLog = () => {
-  try {
-    return fs.fstatSync(2).isFile();
-  } catch {
-    return false;
-  }
-};
+let toLog = false;
+/** This process's stderr is its log: what the helper says at a fetch is written there. */
+export const fetchesLogged = (): void => void (toLog = true);
 /** The fetch of each domain running in each clone in this process. A domain's branches come
  *  in by a forced refspec, so of two fetches of one domain at once the one that read the
  *  domain first could write last and set a branch back (a review read 249 of a branch's 250
@@ -220,7 +220,7 @@ const fetchDomainNow = async (domain: string, repo: Repo): Promise<void> => {
   const lines = [...new Set(said.split("\n").filter(Boolean))];
   if (result.code !== 0 && !lines.length) lines.push(`git fetch ended with ${result.code}`);
   const text = lines.join("\n");
-  if (text && toLog() && !(result.code !== 0 && failedLast.get(id) === text)) {
+  if (text && toLog && !(result.code !== 0 && failedLast.get(id) === text)) {
     const who = path.basename(process.argv[1] ?? "root", ".ts");
     for (const line of lines)
       fs.writeSync(2, `${new Date().toISOString()} ${who}: ${id}: ${printable(line)}\n`);
