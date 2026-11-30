@@ -15,6 +15,7 @@
 //     pages, and the root sees only D, its own page's code, after A and G were spent.
 // The cookies are still the browser's session's: quitting the browser signs it out of all three.
 import { createHash, randomBytes } from "node:crypto";
+import { APPROVE_HOSTNAME, GIT_HOSTNAME, ROOT_HOSTNAME } from "../shared/names.ts";
 import { SIGNIN } from "../shared/signin.ts";
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
@@ -52,6 +53,73 @@ export const codes = () => {
 export const signins = codes();
 /** A code of the daemon's, for that page (`code` only for a test). */
 export const mint = (page: Page, next: string, code?: string) => signins.mint(page, next, code);
+
+/** The first link of a chain: all three pages for `ui --open`, ending on the dashboard by its
+ *  code (`dashboard`, which the root was given); or one that stops on the approval page
+ *  (`approve --web --open`) or on the git terminal at `gitPage` (`git --open`). A code is made
+ *  only for a page the browser will be sent to: one left unspent would wait a minute for
+ *  whoever came by it. */
+export const chain = (
+  stop: "approvals" | "git" | null,
+  gitPage: string,
+  dashboard: string,
+  port: number,
+  set: Pick<ReturnType<typeof codes>, "mint"> = signins,
+) => {
+  const git =
+    stop === "approvals"
+      ? ""
+      : set.mint(
+          "git",
+          stop === "git" ? gitPage : `http://${ROOT_HOSTNAME}:${port}/?signin=${dashboard}`,
+        );
+  const approve = set.mint("approve", git ? `http://${GIT_HOSTNAME}:${port}/?signin=${git}` : "/");
+  return `http://${APPROVE_HOSTNAME}:${port}/?signin=${approve}`;
+};
+
+/** A chain followed as a browser follows it: how many codes were made, and where each page
+ *  sends the browser on (the codes in it written as `<code>`). */
+export const walked = (stop: "approvals" | "git" | null) => {
+  const set = codes();
+  let made = 0;
+  const counting = { mint: (page: Page, next: string) => (made++, set.mint(page, next)) };
+  let at: string | undefined = chain(stop, "/?repo=acme%2Fweb", "d".repeat(48), 31581, counting);
+  const went: string[] = [];
+  for (const page of ["approve", "git"] as const) {
+    const code = at && /[?&]signin=([0-9a-f]{48})$/.exec(at)?.[1];
+    if (!code || !at!.includes(page === "approve" ? APPROVE_HOSTNAME : GIT_HOSTNAME)) break;
+    at = set.take(page, code);
+    went.push(String(at).replace(/[0-9a-f]{48}/, "<code>"));
+  }
+  return { made, went };
+};
+
+declare namespace walked {
+  /** `ui --open`: two codes of the host's, and on to the dashboard with the root's */
+  export type All = Expect<
+    Invoke<typeof walked, [stop: null]>,
+    "=",
+    {
+      made: 2;
+      went: [
+        "http://desolate-git.localhost:31581/?signin=<code>",
+        "http://desolate.localhost:31581/?signin=<code>",
+      ];
+    }
+  >;
+  /** `approve --web --open`: one code, and the approval page itself */
+  export type Approvals = Expect<
+    Invoke<typeof walked, [stop: "approvals"]>,
+    "=",
+    { made: 1; went: ["/"] }
+  >;
+  /** `git --open`: two, and the git terminal on its repository; no dashboard's */
+  export type Git = Expect<
+    Invoke<typeof walked, [stop: "git"]>,
+    "=",
+    { made: 2; went: ["http://desolate-git.localhost:31581/?signin=<code>", "/?repo=acme%2Fweb"] }
+  >;
+}
 
 /** One code, minted then given back, to the page it is for (or another, or later). */
 export const tryCode = (

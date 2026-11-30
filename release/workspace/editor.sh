@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start this workspace's editor (P1: the editor is inside the boundary). Run as the
 # workspace's user, by start.sh, on every start. Idempotent.
-#   editor.sh <this workspace's editor hostname> [<ms since the epoch>]
+#   editor.sh <this workspace's editor hostname> [<ms since the epoch>] [new]
 #
 # With a time: the host's last retiring of the tokens (host/retired.ts; a reloaded tab may
 # have sent the old one's cookie to another program). A token not made since is made again,
@@ -15,8 +15,10 @@
 #   editor-gate.ts  in front of it, port 31581, always in the VM: the only one the host's
 #                   forwarder reaches
 set -euo pipefail
-NAME=${1:?usage: editor.sh <editor hostname> [<ms since the epoch>]}
+NAME=${1:?usage: editor.sh <editor hostname> [<ms since the epoch>] [new]}
 RETIRED=${2:-0}
+# `new`: the VM was just started (host/workspaces.ts), and its token is made new.
+NEW=${3:-}
 case "$RETIRED" in *[!0-9]*) echo "editor.sh: not a time: $RETIRED" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRV=/opt/desolate/editor/bin/codium-server
@@ -33,7 +35,7 @@ mkdir -p "$DATA/extensions" "$DATA/data/Machine"
 EPOCH=$(cat "$DATA/token.epoch" 2>/dev/null || true)
 case "$EPOCH" in ''|*[!0-9]*) EPOCH=0 ;; esac
 RENEW=0
-if [ -s "$DATA/token" ] && [ "$EPOCH" -lt "$RETIRED" ]; then
+if [ -s "$DATA/token" ] && { [ "$EPOCH" -lt "$RETIRED" ] || [ "$NEW" = new ]; }; then
   rm -f "$DATA/token"
   RENEW=1
 fi

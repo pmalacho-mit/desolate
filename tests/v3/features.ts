@@ -46,7 +46,7 @@ export const FEATURES: Feature[] = [
   {
     id: "signin",
     what: "one sign-in for the browser (desolate ui --open): the approval page, the git terminal and the dashboard, a code each",
-    code: ["release/host/signin.ts"],
+    code: ["release/host/signin.ts", "release/host/browser.ts"],
     tests: ["t2/09-ui", "t2/19-journeys"],
     docs: [
       "release/docs/getting-started.md: 2. Bootstrap the stack",
@@ -356,7 +356,6 @@ export const FEATURES: Feature[] = [
       "release/host/daemon.ts",
       "release/host/daemon-client.ts",
       "release/host/cli.ts",
-      "release/host/browser.ts",
       "release/host/settings.ts",
       "release/host/paths.ts",
       "release/host/carry.ts",

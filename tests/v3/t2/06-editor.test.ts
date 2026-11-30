@@ -491,19 +491,36 @@ describe("T2 P1: a workspace's editor, inside its VM, by its own hostname", () =
     assert.equal(stack.quiet("editor", "defaults", "reset").code, 0);
   });
 
-  it("the editor comes back with the workspace, and a stopped workspace's name answers nothing", async () => {
-    stack.step("stop and start");
+  it("a bootstrap leaves a running editor as it is: its token, its server; a start of its VM makes the token new", async () => {
+    stack.step("bootstrap, then stop and start");
+    // Each run of editor.sh writes the editor's machine settings anew (editor-settings.ts, by a
+    // rename): their file's inode says whether it ran.
+    const ran = () =>
+      stack.inVm(vmOf("web/one"), [
+        "bash",
+        "-c",
+        "stat -c %i ~/.desolate-editor/data/Machine/settings.json; cat ~/.desolate-editor/server.pid",
+      ]).stdout;
+    const was = ran();
+    assert.equal(bootstrap(stack).code, 0);
+    assert.equal(editorOf("web/one").token, editors.one!.token, "the token, after a bootstrap");
+    assert.equal(ran(), was, "editor.sh was not run, and its server is the same");
+    assert.equal(
+      status(await get(editors.one!, "/", [`Cookie: vscode-tkn=${editors.one!.token}`])),
+      200,
+    );
     assert.equal(stack.quiet("stop", "web/one").code, 0);
     const down = await get(editors.one!, "/", [`Cookie: vscode-tkn=${editors.one!.token}`]);
     assert.equal(status(down), 421, "a stopped workspace's editor name is no workspace's");
     assert.equal(stack.quiet("start", "web/one").code, 0);
     const again = editorOf("web/one");
-    assert.equal(
-      again.token,
-      editors.one!.token,
-      "the token is the VM's own and survives a restart",
-    );
+    assert.notEqual(ran(), was, "control: a start runs editor.sh");
+    assert.notEqual(again.token, editors.one!.token, "a start of the VM makes its token new");
+    assert.equal(status(await get(again, "/", [`Cookie: vscode-tkn=${editors.one!.token}`])), 403);
     assert.equal(status(await get(again, "/", [`Cookie: vscode-tkn=${again.token}`])), 200);
+    // Control: `start` of a workspace already running keeps it (its VM was not started).
+    assert.equal(stack.quiet("start", "web/one").code, 0);
+    assert.equal(editorOf("web/one").token, again.token);
   });
 
   it("the transcript reads as reviewed", () => {

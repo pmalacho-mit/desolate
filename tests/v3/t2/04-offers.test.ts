@@ -2096,7 +2096,7 @@ echo "=====waits"; cat /tmp/waits.lines`,
         inRootClone(
           `setsid nohup git push origin ${commit}:refs/heads/${branch} >/tmp/${branch}.log 2>&1 </dev/null & sleep 0.5`,
         );
-      // (Signed in by the page's own address first, as `desolate approve --web --open` does.)
+      // (Signed in by the address `desolate approve --web` prints.)
       const page = await browser.tab(address);
       await page.until(
         ["web-a", "web-b"]

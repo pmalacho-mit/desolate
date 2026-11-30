@@ -5,10 +5,12 @@
 // as in 09-ui). The owner means the dashboard to be where people work (2026-11-18): these are
 // the checks that its workflows keep working as desolate changes.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { bootstrap, git, newStack } from "../lib/harness.ts";
+import { pathToFileURL } from "node:url";
+import { bootstrap, git, newStack, REPO_ROOT } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 import { findChrome, openBrowser } from "../lib/browser.ts";
 
@@ -76,6 +78,31 @@ const namesIn = (selector: string) =>
   );
 let port = "";
 let link = "";
+let opened: { args: string[]; file: string } = { args: [], file: "" };
+/** `desolate ui --open` with a stand-in for macOS's `open` first on PATH (a test run calls it
+ *  through PATH) and a browser that is a folder of the person's own: what `open` was given
+ *  (host/browser.ts gives it a file's path), and the address in that file. */
+const uiOpen = () => {
+  const bin = fs.mkdtempSync(path.join(stack.work, "open-"));
+  fs.mkdirSync(path.join(bin, "Stand-in.app"), { mode: 0o755 });
+  const said = path.join(bin, "said");
+  fs.writeFileSync(path.join(bin, "open"), `#!/bin/bash\nprintf '%s\\n' "$@" >'${said}'\n`, {
+    mode: 0o755,
+  });
+  const done = spawnSync(path.join(REPO_ROOT, "release", "cli.sh"), ["ui", "--open"], {
+    env: {
+      ...stack.env,
+      PATH: `${bin}:${stack.env.PATH}`,
+      DESOLATE_BROWSER: path.join(bin, "Stand-in.app"),
+    },
+    encoding: "utf8",
+  });
+  assert.equal(done.status, 0, done.stderr);
+  const args = fs.readFileSync(said, "utf8").trimEnd().split("\n");
+  const file = args.at(-1)!;
+  const to = /content="0;url=([^"]+)"/.exec(fs.readFileSync(file, "utf8"))?.[1] ?? "";
+  return { args, file, link: to.replace(/&amp;/g, "&") };
+};
 let before_: { approve: number; git: number } = { approve: 0, git: 0 };
 /** What the approval page and the git terminal answer this browser, each from a tab of its
  *  own: what its own script asks first (200 signed in, 401 not). */
@@ -119,8 +146,10 @@ describe("T2 journeys through the dashboard", () => {
       (JSON.parse(stack.quiet("ui", "--json").stdout) as { dashboard: string }).dashboard,
     ).port;
     before_ = await signedIn();
-    link = stack.quiet("ui", "--link").stdout.trim();
-    page = await browser.tab(link);
+    // Through the file `--open` leaves, as the person's browser is: a navigation from a file:
+    // page, which Chrome marks as another site's.
+    ({ link, ...opened } = uiOpen());
+    page = await browser.tab(pathToFileURL(opened.file).href);
     await page.until(
       `location.href === "http://desolate.localhost:${port}/" && document.readyState === "complete" && document.querySelector("#review")`,
       "the dashboard, after the sign-in link",
@@ -141,6 +170,13 @@ describe("T2 journeys through the dashboard", () => {
     assert.deepEqual(before_, { approve: 401, git: 401 }, "the control: not signed in before");
     assert.deepEqual(await signedIn(), { approve: 200, git: 200 }, "signed in to both after");
     assert.match(link, /^http:\/\/desolate-approve\.localhost:\d+\/\?signin=[0-9a-f]{48}$/);
+    // `open` was given the browser and the file, and nothing of the address; the file went
+    // when its code was spent.
+    assert.equal(opened.args[0], "-a");
+    assert.match(opened.args[1]!, /\/Stand-in\.app$/);
+    assert.ok(!opened.args.join(" ").includes(new URL(link).searchParams.get("signin")!));
+    assert.doesNotMatch(opened.args.join(" "), /signin|\?/);
+    assert.equal(fs.existsSync(opened.file), false, "the file, once its code was spent");
     const again = await browser.tab(link);
     try {
       await again.until(

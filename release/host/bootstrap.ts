@@ -10,7 +10,14 @@ import { formatBytes } from "../shared/limits.ts";
 import { waitFor } from "../shared/run.ts";
 import { printable } from "../shared/text.ts";
 import * as approver from "./approver.ts";
-import { editorPortError, ensureDaemon, stateRoom, stopForwarder, ui } from "./daemon-client.ts";
+import {
+  editorPortError,
+  ensureDaemon,
+  signedOut,
+  stateRoom,
+  stopForwarder,
+  ui,
+} from "./daemon-client.ts";
 import { because, lastFailure } from "./failures.ts";
 import { INSTANCE, paths, RELEASE_DIR, guest } from "./paths.ts";
 import {
@@ -30,7 +37,7 @@ import { provisionStep } from "./vm/lima.ts";
 import type { Check } from "./vm/types.ts";
 import type { Expect, Invoke, Table, TempDir } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
-import { remakeForPageKeys } from "./retired.ts";
+import { remakePages } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
 
 type Out = (line: string) => void;
@@ -159,46 +166,45 @@ const startRootServices = async () => {
 
 /** Give the root the approver's PUBLIC key, and the dashboard's credential, both as root:
  *  files the root VM's ordinary users cannot replace (the credential is theirs to read: the
- *  state service runs as one). Returns whether either changed. */
+ *  state service runs as one). Returns whether the key changed. */
 const installApprover = async (): Promise<boolean> => {
   const pem = approver.publicKey();
   if (!pem) refuse("this stack has no approver key", "desolate bootstrap");
-  const made = (name: string) => {
-    const file = path.join(paths.state, name);
-    if (!fs.existsSync(file))
-      fs.writeFileSync(file, randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
-    return fs.readFileSync(file, "utf8").trim();
-  };
-  // The dashboard's credential: the person's browser gets it from `desolate ui`'s address.
-  const uiToken = made("ui-token");
+  // The dashboard's credential (the person's browser gets it from `desolate ui`'s address),
+  // new at every bootstrap (retired.ts): given to the root first, and kept on the Mac only
+  // once the root has it, so a failure leaves the old one in both places, and taken.
+  const uiToken = randomBytes(24).toString("hex");
   // The host's token for the state service is retired (it asks on its own socket): removed.
   fs.rmSync(path.join(paths.state, "host-token"), { force: true });
   const put =
     'put() { new=$(cat); if [ "$new" = "$(cat "$1" 2>/dev/null)" ]; then echo same; else printf "%s\\n" "$new" >"$1.new" && chown "root:$3" "$1.new" && chmod "$2" "$1.new" && mv "$1.new" "$1" && echo changed; fi; }; install -d -m 0755 -o root -g root /etc/desolate; ';
   const group = `$(id -gn "$(getent passwd ${process.getuid!()} | cut -d: -f1)")`;
-  const key = await backend().exec(
-    ROOT_VM,
-    ["bash", "-c", `${put}put /etc/desolate/approver.pub 0644 root`],
-    { root: true, input: pem!.trim(), timeoutMs: 60_000 },
-  );
-  const ui = await backend().exec(
-    ROOT_VM,
-    ["bash", "-c", `${put}put /etc/desolate/ui-token 0640 ${group}`],
-    { root: true, input: uiToken, timeoutMs: 60_000 },
-  );
-  for (const result of [key, ui])
+  const installed = async (file: string, mode: string, input: string) => {
+    const result = await backend().exec(ROOT_VM, ["bash", "-c", `${put}put ${file} ${mode}`], {
+      root: true,
+      input,
+      timeoutMs: 60_000,
+    });
     if (result.code !== 0)
       refuse(
         because(
-          "the host's keys were not installed in the root",
+          "the host's keys were not installed in the root, and the pages' tokens were not made new: the old ones are still the ones taken",
           "root-keys",
           result.stderr || result.stdout,
         ),
         "desolate bootstrap again; desolate doctor",
       );
+    return result.stdout.trim() === "changed";
+  };
+  const key = await installed("/etc/desolate/approver.pub", "0644 root", pem!.trim());
+  await installed("/etc/desolate/ui-token", `0640 ${group}`, uiToken);
+  const file = path.join(paths.state, "ui-token");
+  fs.writeFileSync(`${file}.new`, `${uiToken}\n`, { mode: 0o600 });
+  fs.renameSync(`${file}.new`, file);
   // Only now, with the root holding it, is a dashboard token made after a retiring served.
   (await import("./retired.ts")).dashboardMade();
-  return [key, ui].some((result) => result.stdout.trim() === "changed");
+  // The dashboard's credential is new at every bootstrap: only the key is a change.
+  return key;
 };
 
 /** From a clean machine to a working stack. Idempotent: run twice, the second run changes
@@ -379,13 +385,21 @@ export const bootstrap = async (
   if (configChanged || !wasUp) await rootctl("forge.set", { forge }, { quiet: true });
   // Every time: the pusher's copy is root's, and the host's word (stack.ts, pinForge).
   await pinForge(forge);
-  // Once, on a stack made before page keys: its page tokens made again (retired.ts says why).
-  if (remakeForPageKeys())
-    step(true, "the pages' tokens made again for page keys: sign in again, `desolate ui --open`");
+  // Every time: the pages' tokens made new (retired.ts says why), never an editor's. The
+  // dashboard's on the root, then on the Mac (installApprover), then the approval page's and
+  // the git terminal's; what a browser holds open on them is ended; and only then is it said.
+  // Not a step: it is done at every bootstrap, and the stack is otherwise as it was.
   step(await installApprover(), "root: the approver's public key and the dashboard's credential");
+  remakePages();
   // The host daemon carries the dashboard, and tells the root's state service what only
   // the host knows.
   await ensureDaemon();
+  await signedOut();
+  // (Said on every bootstrap but a stack's first, when no browser can have signed in yet.)
+  if (!fresh)
+    out(
+      "  = the pages' tokens are made new at every bootstrap, which signs your browsers out of them: desolate ui --open (or approve --web --open, git --open); a running workspace's editor keeps its sign-in until the workspace is next started",
+    );
   const { reconnectRunning } = await import("./workspaces.ts");
   const { count, wereUp } = await reconnectRunning();
   if (count > 0) out(`  = running workspaces: ${count}, each with its proxy and link`);

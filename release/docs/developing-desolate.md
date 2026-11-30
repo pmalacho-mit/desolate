@@ -167,7 +167,9 @@ release/cli.sh bootstrap
 release/cli.sh ui        # http://desolate.<this workspace's dev name>:32581/?tkn=...
 ```
 
-Open what `ui` prints in Chrome or Firefox on the Mac. The outer stack forwards the port and
+`DESOLATE_TEST_RUN=1` also makes `--open` call whatever `open` comes first on PATH (the tests put
+a stand-in there), so set it only in a shell for tests or an inner stack, never in the shell you
+use desolate from. Open what `ui` prints in Chrome or Firefox on the Mac. The outer stack forwards the port and
 routes every name under the workspace's dev name to it, so the inner stack's dashboard,
 approval page and editors each keep a name of their own. `DESOLATE_DEV_HOSTNAME` is set in
 every devcontainer. After changing the code: `release/cli.sh bootstrap` again (inner) and

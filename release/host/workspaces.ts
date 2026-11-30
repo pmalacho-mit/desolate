@@ -37,7 +37,7 @@ import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
 import { backend, ensureProxyUser, rootctl } from "./stack.ts";
-import type { VmSpec } from "./vm/types.ts";
+import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
   Caught,
   Expect,
@@ -390,6 +390,21 @@ const rawWatcher = (): Shown => {
   };
 };
 
+/** start.sh, as root in the VM. The link goes on its stdin: on Lima it carries the link's token,
+ *  its whole credential, and a VM exec's arguments are those of the Mac's ssh, which every
+ *  macOS user reads (`ps`). `docker`: its docker step. */
+export const startScript = (
+  b: Pick<Backend, "exec" | "link">,
+  vm: string,
+  timeoutMs: number,
+  ...docker: ["docker"] | []
+) =>
+  b.exec(
+    vm,
+    ["bash", `${guest.release}/workspace/start.sh`, String(process.getuid!()), ...docker],
+    { root: true, timeoutMs, input: `${b.link(vm).guest}\n` },
+  );
+
 /** Run a step of a start in the workspace's VM (init.ts, devcontainer.ts) for as long as it
  *  runs: it has no deadline (docs/v3/limits.md, R4: the person waiting owns that, and can
  *  Ctrl-C). It says what it is doing, and that it still is, a line at a time on stderr; each
@@ -530,7 +545,33 @@ declare namespace refusedInVm {
 /** What `up` and `start` add for an editor that was not listening yet when they went on. */
 const STILL_STARTING = "   (still starting: it opens once it listens)";
 
-export const startServices = async (plan: WorkspacePlan) => {
+/** editor.sh's line for a workspace: with the host's last retiring, and `new` when its VM was
+ *  just started, which makes its token new. */
+export const editorLine = (w: { domain: string; workspace: string }, booted: boolean) =>
+  `bash ${guest.release}/workspace/editor.sh ${editorHostname(INSTANCE, w.domain, w.workspace)} ${retiredAt()}${booted ? " new" : ""}`;
+
+declare namespace editorLine {
+  /** a start that booted the VM asks for a new token; one of a running VM, and bootstrap's
+   *  reconnect after a retiring, do not */
+  export type New = Given<
+    Invoke<typeof emptyHome>,
+    [
+      Expect<
+        Invoke<typeof editorLine, [w: { domain: "acme"; workspace: "w1" }, booted: true]>,
+        "matches",
+        "/workspace/editor\\.sh acme-w1-editor-[0-9a-f]+\\.localhost 0 new$"
+      >,
+      Expect<
+        Invoke<typeof editorLine, [w: { domain: "acme"; workspace: "w1" }, booted: false]>,
+        "matches",
+        "\\.localhost 0$"
+      >,
+    ]
+  >;
+}
+
+/** `booted`: its VM was started for this (false: `desolate start` of one already running). */
+export const startServices = async (plan: WorkspacePlan, booted = true) => {
   const b = backend();
   const shown = watcher();
   // Each step's time, for whoever is watching (DESOLATE_PROGRESS): where a start goes.
@@ -555,16 +596,7 @@ export const startServices = async (plan: WorkspacePlan) => {
   await (await import("./settings.ts")).passInward(plan.vm, "workspace");
   // start.sh (and its docker step, below) start the VM's own services: a few seconds, and
   // five minutes is the bound on a VM that is not answering (they say nothing as they go).
-  const services = await b.exec(
-    plan.vm,
-    [
-      "bash",
-      `${guest.release}/workspace/start.sh`,
-      String(process.getuid!()),
-      b.link(plan.vm).guest,
-    ],
-    { root: true, timeoutMs: 300_000 },
-  );
+  const services = await startScript(b, plan.vm, 300_000);
   step("its services (start.sh)");
   if (services.code !== 0)
     refusedInVm(plan, "services", "the workspace's services did not start", services);
@@ -582,17 +614,7 @@ export const startServices = async (plan: WorkspacePlan) => {
     refusedInVm(plan, "checkouts", "the workspace could not make its checkouts", init);
   // A docker daemon only where one is wanted: a checkout with a spec (start.sh says how).
   if (plan.checkouts.some((c) => locateSpec(paths.domainRepos(plan.domain), c)))
-    await b.exec(
-      plan.vm,
-      [
-        "bash",
-        `${guest.release}/workspace/start.sh`,
-        String(process.getuid!()),
-        b.link(plan.vm).guest,
-        "docker",
-      ],
-      { root: true, timeoutMs: 300_000 },
-    );
+    await startScript(b, plan.vm, 300_000, "docker");
   // The project's devcontainer, then the editor (which runs in it when it can). Neither
   // fails the workspace: without them it is the VM itself, and `up` says which it is.
   step("docker");
@@ -609,17 +631,15 @@ export const startServices = async (plan: WorkspacePlan) => {
     ? printable(line)
     : `FAILED: ${fromVm(plan, "devcontainer", dev.stderr || dev.stdout, 2).replace(/\n/g, " ") || "it said nothing"}`;
   // (With the time the host last retired the tokens: a token older than that is made again.)
+  // The editor's token is made new at each start of its VM, as the link's is: its server
+  // starts then anyway, so nothing running is lost. Bootstrap leaves it alone, since making it
+  // new under a running editor would end its terminals: so a token an older desolate put on a
+  // command line (`editor --open`) stays good until that workspace next starts.
   // editor.sh waits a minute at most for the editor to listen, and then says it is still
   // starting; five minutes is the bound on a VM that is not answering.
-  const editor = await b.exec(
-    plan.vm,
-    [
-      "bash",
-      "-lc",
-      `bash ${guest.release}/workspace/editor.sh ${editorHostname(INSTANCE, plan.domain, plan.workspace)} ${retiredAt()}`,
-    ],
-    { timeoutMs: 300_000 },
-  );
+  const editor = await b.exec(plan.vm, ["bash", "-lc", editorLine(plan, booted)], {
+    timeoutMs: 300_000,
+  });
   // The person's default editor settings: its lowest layer (editor-defaults.ts). Never fails
   // the start.
   if (editor.code === 0) await (await import("./editor-defaults.ts")).applyTo(plan.vm);
@@ -1140,27 +1160,10 @@ export const reconnectRunning = async (): Promise<{ count: number; wereUp: strin
       // And its services (start.sh, idempotent), which restart its relay and its daemon if
       // desolate's code changed: the link's handshake is in one, the host's requests in the
       // other.
-      await b.exec(
-        w.vm,
-        [
-          "bash",
-          `${guest.release}/workspace/start.sh`,
-          String(process.getuid!()),
-          b.link(w.vm).guest,
-        ],
-        { root: true, timeoutMs: 120_000 },
-      );
+      await startScript(b, w.vm, 120_000);
       // And its editor's token, made again if the host retired the tokens since it was made.
       if (await editorTokenStale(w.vm))
-        await b.exec(
-          w.vm,
-          [
-            "bash",
-            "-lc",
-            `bash ${guest.release}/workspace/editor.sh ${editorHostname(INSTANCE, w.domain, w.workspace)} ${retiredAt()}`,
-          ],
-          { timeoutMs: 300_000 },
-        );
+        await b.exec(w.vm, ["bash", "-lc", editorLine(w, false)], { timeoutMs: 300_000 });
       // And the person's default editor settings (editor-defaults.ts), as they are now.
       await (await import("./editor-defaults.ts")).applyTo(w.vm);
       count += 1;
@@ -1435,8 +1438,16 @@ export const start = async (target: string | undefined, out: Out) => {
       false,
     );
   }
-  if (info.status !== "running") await b.start(w.vm);
-  const { devcontainer, editorDown, editorStarting } = await startServices(w);
+  if (info.status !== "running") {
+    // Its link's connections from its last run end before the start makes its link token
+    // new (lima.ts): one proved with the old token carries nothing past it.
+    await disconnectWorkspace(w.vm);
+    await b.start(w.vm);
+  }
+  const { devcontainer, editorDown, editorStarting } = await startServices(
+    w,
+    info.status !== "running",
+  );
   await rootctl(
     "workspace.state",
     { domain: w.domain, name: w.workspace, state: "up" },

@@ -311,7 +311,8 @@ export const handler = (
     const token = gitToken();
     const name = cookieName(token);
     // The second page of `desolate ui --open`'s chain (signin.ts), sent here by the approval
-    // page: a code of its own, spent once, for this page's cookie, and on to the dashboard's.
+    // page: a code of its own, spent once, for this page's cookie, and on to the dashboard's
+    // (or, for `desolate git --open`, to this page, on its repository).
     const code = url.searchParams.get("signin");
     if (req.method === "GET" && url.pathname === "/" && code !== null) {
       const next = signins.take("git", code);
