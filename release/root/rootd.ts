@@ -32,7 +32,7 @@ import { define, valueOf, whole } from "../shared/settings.ts";
 import { printable } from "../shared/text.ts";
 import { domain as domainOf, domains, workspaces } from "./domains.ts";
 import { HOST_QUEUE } from "./layout.ts";
-import { fetchDomain, take } from "./offers.ts";
+import { fetchDomain, fetchesLogged, take } from "./offers.ts";
 import { drain, inbox, outbox, refusalsOf, REQUEST_NAMES_READ } from "./outbox.ts";
 import { waiting } from "./pushed.ts";
 import * as issues from "./issues.ts";
@@ -1317,6 +1317,7 @@ const startBeat = (): Worker => {
 };
 
 const main = async () => {
+  fetchesLogged();
   log("up");
   // start.sh stops rootd with SIGTERM to its group when the code changes: its counts are
   // said then too (node's own end on SIGTERM runs no exit handler).

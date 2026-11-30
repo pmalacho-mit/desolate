@@ -2083,6 +2083,7 @@ const serveHost = () => {
 };
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  offers.fetchesLogged();
   createServer((req, res) => {
     handle(req, res).catch((error: Error) => {
       if (!res.headersSent) json(res, 500, { error: error.message });
