@@ -207,8 +207,8 @@ export const pushed = async (
   for (const o of allOffers())
     if (o.repo === name && o.branch === branch && (await contained(o.commit))) moot.push(o);
   const base = moot[0]?.base ?? repos.registry().repos[name]?.defaultBranch ?? null;
-  // Recorded first: a push recorded for a base and not yet landed is fetched now and then by
-  // rootd (pushed.ts, `waiting`), so a fetch below that fails is made again there.
+  // Recorded first: a push whose commit the mirror has not been seen to hold is fetched again
+  // at rootd's landed check (pushed.ts, `waiting`), so a fetch below that fails is made again.
   const link = afterPush({ repo: name, branch, commit: sent, base }, say);
   for (const o of moot)
     await withdraw(o.domain, name, branch, o.commit).catch((error: Error) =>

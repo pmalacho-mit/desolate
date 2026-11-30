@@ -30,6 +30,9 @@ export type Pushed = {
   at: string;
   /** When the mirror first showed the commit's changes in `base`. */
   landed?: string;
+  /** Set while the mirror has not been seen to hold the commit: the fetch after the push
+   *  failed, or has not run yet. Absent (every record before it, too) is fetched. */
+  fetched?: false;
 };
 
 const FILE = () => path.join(ROOT.state, "pushed.json");
@@ -83,6 +86,7 @@ export const recordPushed = (entry: {
       commit: entry.commit,
       base,
       at: new Date().toISOString(),
+      fetched: false,
     });
     writeJson(FILE(), list.slice(-KEEP));
   });
@@ -454,24 +458,36 @@ declare namespace landedIn {
 export const settle = async (repo: string, git: Git): Promise<number> => {
   const list = pushedList();
   let found = 0;
+  let fetched = 0;
   for (const p of list) {
-    if (p.repo !== repo || p.landed || !p.base) continue;
+    if (p.repo !== repo) continue;
+    // Fetched once the mirror holds the commit (it never drops an object it fetched): not on
+    // any fetch that ended, which may have begun before the push landed.
+    if (
+      p.fetched === false &&
+      isCommit(p.commit) &&
+      (await git(["cat-file", "-e", `${p.commit}^{commit}`])).code === 0
+    ) {
+      delete p.fetched;
+      fetched++;
+    }
+    if (p.landed || !p.base) continue;
     if (await landedIn(git, p.commit, p.base)) {
       p.landed = new Date().toISOString();
       found++;
     }
   }
-  if (found > 0)
+  if (found > 0 || fetched > 0)
     changing(() => {
       // Written over what is there now, so a push recorded meanwhile is kept.
       const now = pushedList();
-      for (const p of list)
-        if (p.landed) {
-          const same = now.find(
-            (e) => e.repo === p.repo && e.branch === p.branch && e.commit === p.commit,
-          );
-          if (same && !same.landed) same.landed = p.landed;
-        }
+      for (const p of list) {
+        const same = now.find(
+          (e) => e.repo === p.repo && e.branch === p.branch && e.commit === p.commit,
+        );
+        if (same && p.landed && !same.landed) same.landed = p.landed;
+        if (same && p.fetched === undefined) delete same.fetched;
+      }
       writeJson(FILE(), now);
     });
   return found;
@@ -522,15 +538,17 @@ declare namespace settle {
   >;
 }
 
-/** Repositories with a push still waiting to land, pushed in the last 30 days: the root
- *  fetches these now and then, so a pull request merged on the forge shows without anyone
- *  asking. */
+/** Repositories with a push still waiting to land, or whose mirror has not been seen to hold
+ *  it (the fetch after the push failed: then the next push of the branch is refused as
+ *  "moved"), pushed in the last 30 days: the root fetches these at its landed check (rootd.ts),
+ *  so a pull request merged on the forge shows, and the mirror catches up, without anyone
+ *  asking. A push of the default branch has no base, and only the second reason. */
 export const waiting = (): string[] => {
   const since = Date.now() - 30 * 24 * 3600_000;
   return [
     ...new Set(
       pushedList()
-        .filter((p) => !p.landed && p.base && Date.parse(p.at) > since)
+        .filter((p) => !p.landed && (p.base || p.fetched === false) && Date.parse(p.at) > since)
         .map((p) => p.repo),
     ),
   ];
@@ -538,6 +556,7 @@ export const waiting = (): string[] => {
 
 declare namespace waiting {
   type Fresh = Invoke<typeof emptyRoot>;
+  type Repo = Invoke<typeof aRepoWhere, [story: "not-merged"]>;
   /** the repositories the root fetches now and then: a push not yet landed, for a base, this
    *  month; not one that landed, one with no base, or one from long ago */
   export type Repos = Given<
@@ -598,5 +617,47 @@ declare namespace waiting {
       >,
     ],
     Expect<Invoke<typeof waiting>, "=", ["acme/app"]>
+  >;
+  /** a push of the default branch (no base) whose fetch after it failed is fetched again,
+   *  until a fetch brings the commit. The control, before: only a push for a base waited, and
+   *  the next push of main was refused as "moved". (A record from before, with no mark, is
+   *  fetched: Repos.) */
+  export type Unfetched = Given<
+    [
+      Fresh,
+      Repo,
+      Invoke<
+        typeof recordPushed,
+        [entry: { repo: "acme/app"; branch: "main"; commit: Repo["commit"]; base: "main" }]
+      >,
+    ],
+    [
+      Expect<Invoke<typeof waiting>, "=", ["acme/app"]>,
+      Expect<Invoke<typeof settle, [repo: "acme/app", git: Repo["git"]]>, "=", 0>,
+      Expect<Invoke<typeof waiting>, "=", []>,
+    ]
+  >;
+  /** a fetch that did not bring the commit (one that began before the push landed) leaves it
+   *  waiting */
+  export type NotBrought = Given<
+    [
+      Fresh,
+      Repo,
+      Invoke<
+        typeof recordPushed,
+        [
+          entry: {
+            repo: "acme/app";
+            branch: "main";
+            commit: "0123456789abcdef0123456789abcdef01234567";
+            base: "main";
+          },
+        ]
+      >,
+    ],
+    [
+      Expect<Invoke<typeof settle, [repo: "acme/app", git: Repo["git"]]>, "=", 0>,
+      Expect<Invoke<typeof waiting>, "=", ["acme/app"]>,
+    ]
   >;
 }
