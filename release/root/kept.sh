@@ -24,22 +24,25 @@
 # long did not fail to start; and what kept one from starting (a full disk, a share not there
 # yet) is found mended within a minute.
 #
-# A log is held to twice MOST by what writes it: past MOST bytes, <file> becomes <file>.1 (the
-# one before goes) and a new <file> is begun. What a service is made to say is a domain's to
-# drive (a workspace that wrote junk requests had rootd write a line for each: 1.4 to 5 GB a
-# day into the disk every domain's pushes and imports need), and no reader of a log needs
-# more than its last few MiB. The writer is this shell and dd, about 4 MB beside the
-# service; a node one would be 36 MB for each log. Each dd is one read of what the service
-# has written, at most what still fits under MOST, written to the file at once: nothing
-# holds a byte between the service and its log, the bound is exact, and the move to
-# <file>.1 falls between two writes. (head -c holds its output while it runs, GNU's as BSD's:
-# the pusher's "pushed" sat unwritten while the Mac waited for it.) A dd for each read costs
-# a process: 40 MiB at once took 2 s on an M1, and a line as it comes is one. The writer is
+# A log is held to its bound by what writes it: once it has MOST bytes, <file> becomes
+# <file>.1 (the one before goes) and a new <file> is begun. What a service is made to say is a
+# domain's to drive (a workspace that wrote junk requests had rootd write a line for each: 1.4
+# to 5 GB a day into the disk every domain's pushes and imports need), and no reader of a log
+# needs more than its last few MiB. The writer is this shell and dd, about 4 MB beside the
+# service; a node one would be 36 MB for each log. dd (GNU's, the root VM's, given bs=)
+# writes each read of the service's output to the file as it reads it: nothing holds a byte
+# between the service and its log. (BSD dd gathers short reads until its count ends.)
+# (head -c holds its output while it runs, GNU's as BSD's: the pusher's "pushed" sat
+# unwritten while the Mac waited for it.) One dd serves READS reads, of at most 64 KiB each,
+# and the size is checked before each dd: so a file is at most MOST + READS x 64 KiB
+# (20 MiB) before it is moved, both files 40 MiB, and the move falls between two writes.
+# Processes: 1,000 lines written 3 ms apart started 16 dd, where a dd for each read started
+# 967; 40 MiB at once took about 1 s on an M1. The writer is
 # given no terminal's hang-up, and nothing of the caller's output, and lives through the
 # TERM start.sh sends the service's whole group: it ends when the log has no writer left,
 # so what the service says as it ends (rootd's counts) is written.
 set -u
-MOST=16777216
+MOST=16777216 READS=64
 if [ "$1" = log ]; then
   file=$2
   shift 2
@@ -52,11 +55,13 @@ if [ "$1" = log ]; then
     size=$(wc -c <"$file") || size=0
     while :; do
       [ "$size" -lt "$MOST" ] || { mv -f "$file" "$file.1"; size=0; }
-      said=$(dd bs=$((MOST - size < 65536 ? MOST - size : 65536)) count=1 2>&1 >>"$file")
-      # "0+0 records in": the input has ended (GNU's and BSD's dd say it alike). A write
-      # that failed (a full disk) read something, and the writer goes on.
-      [[ $said =~ ([0-9]+)\+([0-9]+)\ records\ in ]] && [ "${BASH_REMATCH[*]:1}" != "0 0" ] || exit 0
+      said=$(dd bs=65536 count=$READS 2>&1 >>"$file")
       [[ $said =~ ([0-9]+)\ bytes ]] && size=$((size + BASH_REMATCH[1]))
+      # "<whole>+<short> records in", GNU's and BSD's dd alike: fewer than READS reads, and
+      # the input has ended. (A write that failed, on a full disk, still counts its read: the
+      # writer goes on.)
+      [[ $said =~ ([0-9]+)\+([0-9]+)\ records\ in ]] || exit 0
+      [ $((BASH_REMATCH[1] + BASH_REMATCH[2])) -eq "$READS" ] || exit 0
     done
   }
   exec > >(writes) 2>&1

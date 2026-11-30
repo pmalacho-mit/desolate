@@ -111,11 +111,13 @@ describe("T1 kept.sh log: every log on the root VM's disk is held to its bound",
     };
   };
 
-  it("40 MiB into it keeps at most twice 16 MiB: the newest, and the file before it", async () => {
-    const { input, now, before, mode } = await flood(40 * 1024 * 1024);
-    assert.ok(input.length > 2 * MOST);
-    assert.ok(now <= MOST && before <= MOST, `${now} and ${before}`);
-    assert.ok(now > 0 && before === MOST);
+  // The size is checked between two runs of one dd, each at most 64 reads of 64 KiB.
+  const BOUND = MOST + 64 * 65536;
+  it("50 MiB into it keeps at most twice 20 MiB: the newest, and the file before it", async () => {
+    const { input, now, before, mode } = await flood(50 * 1024 * 1024);
+    assert.ok(input.length > 2 * BOUND);
+    assert.ok(now <= BOUND && before <= BOUND, `${now} and ${before}`);
+    assert.ok(now > 0 && before >= MOST);
     // Read by root only, and by the group it was made in (start.sh's root logs: 0640).
     assert.equal(mode, 0o640);
   });
@@ -140,7 +142,14 @@ describe("T1 kept.sh log: every log on the root VM's disk is held to its bound",
     return seen;
   };
 
-  it("each line is in the log as soon as the service wrote it, before its next", async () => {
+  // GNU dd (the root VM's) copies each read as soon as it is read when bs= is given; BSD dd
+  // (macOS's) gathers short reads into one block until its count of reads ends. So this runs
+  // only where dd is GNU's, and says it was skipped elsewhere: T2 01-root runs the same
+  // check on the root VM's own dd.
+  const gnuDd = spawnSync("dd", ["--version"]).status === 0;
+  it("each line is in the log as soon as the service wrote it, before its next", async (t) => {
+    if (!gnuDd)
+      return t.skip("this dd is not GNU's: BSD dd holds short reads (T2 01-root checks it)");
     const log = path.join(work, "as-it-comes.log");
     assert.deepEqual(await asItComes(log, `| bash ${KEPT} log "$1" cat`), ["one\n", "one\ntwo\n"]);
   });
