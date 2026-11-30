@@ -32,6 +32,7 @@ import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
 import { terminalFilter } from "./terminal-filter.ts";
 import { BEAT_MS, elapsed } from "../shared/step.ts";
+import { connectWorkspace, disconnectWorkspace, editorPort } from "./daemon-client.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
@@ -480,7 +481,6 @@ export const startServices = async (plan: WorkspacePlan) => {
     { vm: plan.vm, domain: plan.domain, workspace: plan.workspace },
     { quiet: true },
   );
-  const { connectWorkspace } = await import("./daemon.ts");
   step("its proxy");
   await connectWorkspace({ ...plan, proxy: proxy.socket });
   step("its link");
@@ -590,7 +590,6 @@ export const editorUrl = async (w: Workspace): Promise<{ url: string } | { error
       error:
         "its token was retired (another program held [::1] on the editors' port), and has not been made again: desolate bootstrap, or restart the workspace",
     };
-  const { editorPort } = await import("./daemon.ts");
   const { port, error } = await editorPort();
   if (error)
     return {
@@ -818,7 +817,6 @@ export const up = async (
     phase("services, checkouts, devcontainer and editor");
   } catch (error) {
     // A workspace that did not come up holds no checkout, and leaves no proxy or link.
-    const { disconnectWorkspace } = await import("./daemon.ts");
     await disconnectWorkspace(plan.vm).catch(() => {});
     await rootctl("proxy.stop", { vm: plan.vm }, { quiet: true }).catch(() => {});
     // Only a VM this run made (one that appeared between the check above and the create is
@@ -970,7 +968,6 @@ export const reconnectRunning = async (): Promise<number> => {
   const running = new Set(
     (await b.list()).filter((vm) => vm.status === "running").map((vm) => vm.name),
   );
-  const { connectWorkspace } = await import("./daemon.ts");
   let count = 0;
   for (const d of (await rootctl("domain.list", {}, { quiet: true })).domains)
     for (const w of d.workspaces) {
@@ -1160,7 +1157,6 @@ const find = async (target: string | undefined) => {
 export const stop = async (target: string | undefined, out: Out) => {
   const w = await find(target);
   const b = backend();
-  const { disconnectWorkspace } = await import("./daemon.ts");
   // The VM first: its link's port is let go only once nothing in a VM can still dial it (a
   // freed port is anyone's on this machine to take; shared/link.ts).
   if ((await b.info(w.vm)).status === "running") {
@@ -1440,7 +1436,6 @@ export const remove = async (
         EXIT.busy,
       );
   }
-  const { disconnectWorkspace } = await import("./daemon.ts");
   await backend().destroy(w.vm);
   await disconnectWorkspace(w.vm);
   await rootctl("proxy.stop", { vm: w.vm }, { quiet: true }).catch(() => {});
