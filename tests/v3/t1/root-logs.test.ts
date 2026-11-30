@@ -125,6 +125,36 @@ describe("T1 kept.sh log: every log on the root VM's disk is held to its bound",
     assert.equal(before, 0);
     assert.ok(fs.readFileSync(log).equals(input));
   });
+
+  /** What is in the log half a second after the service wrote its first line, and after its
+   *  second, a second later: `writer` is the shell words its output goes through. */
+  const asItComes = async (log: string, writer: string) => {
+    const service = "echo one; sleep 1; echo two; sleep 1";
+    const run = spawn("bash", ["-c", `{ ${service}; } ${writer}`, "_", log], { stdio: "ignore" });
+    const at = (ms: number) =>
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : ""), ms),
+      );
+    const seen = [await at(500), await at(1000)];
+    await new Promise((resolve) => run.on("exit", resolve));
+    return seen;
+  };
+
+  it("each line is in the log as soon as the service wrote it, before its next", async () => {
+    const log = path.join(work, "as-it-comes.log");
+    assert.deepEqual(await asItComes(log, `| bash ${KEPT} log "$1" cat`), ["one\n", "one\ntwo\n"]);
+  });
+
+  it("the control: through head -c (the writer before), a line waits for head to end", async () => {
+    // BSD head (this Mac's) holds its output as GNU head (the root VM's) does, so this shows
+    // the test would see a writer that holds a line; it cannot show GNU dd's own behaviour,
+    // which T2 01-root does.
+    const log = path.join(work, "held.log");
+    assert.deepEqual(
+      await asItComes(log, `| { head -c 16777216 | tee -a "$1" | wc -c >/dev/null; }`),
+      ["", ""],
+    );
+  });
 });
 
 describe("T1 a workspace's proxy: one per record, and none without one", () => {

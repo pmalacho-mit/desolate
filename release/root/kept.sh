@@ -28,11 +28,16 @@
 # one before goes) and a new <file> is begun. What a service is made to say is a domain's to
 # drive (a workspace that wrote junk requests had rootd write a line for each: 1.4 to 5 GB a
 # day into the disk every domain's pushes and imports need), and no reader of a log needs
-# more than its last few MiB. The writer is this shell and head, about 4 MB beside the
-# service; a node one would be 36 MB for each log. It is given no terminal's hang-up, and
-# nothing of the caller's output, and lives through the TERM start.sh sends the service's
-# whole group: it ends when the log has no writer left, so what the service says as it ends
-# (rootd's counts) is written.
+# more than its last few MiB. The writer is this shell and dd, about 4 MB beside the
+# service; a node one would be 36 MB for each log. Each dd is one read of what the service
+# has written, at most what still fits under MOST, written to the file at once: nothing
+# holds a byte between the service and its log, the bound is exact, and the move to
+# <file>.1 falls between two writes. (head -c holds its output while it runs, GNU's as BSD's:
+# the pusher's "pushed" sat unwritten while the Mac waited for it.) A dd for each read costs
+# a process: 40 MiB at once took 2 s on an M1, and a line as it comes is one. The writer is
+# given no terminal's hang-up, and nothing of the caller's output, and lives through the
+# TERM start.sh sends the service's whole group: it ends when the log has no writer left,
+# so what the service says as it ends (rootd's counts) is written.
 set -u
 MOST=16777216
 if [ "$1" = log ]; then
@@ -42,12 +47,16 @@ if [ "$1" = log ]; then
     exec >/dev/null 2>&1
     trap '' HUP TERM
     umask 027
+    export LC_ALL=C
+    : >>"$file"
+    size=$(wc -c <"$file") || size=0
     while :; do
-      size=$(wc -c <"$file") || size=0
       [ "$size" -lt "$MOST" ] || { mv -f "$file" "$file.1"; size=0; }
-      room=$((MOST - size))
-      # head stops at room bytes or at the end of the input: fewer is the end.
-      [ "$(head -c "$room" | tee -a "$file" | wc -c)" -eq "$room" ] || exit 0
+      said=$(dd bs=$((MOST - size < 65536 ? MOST - size : 65536)) count=1 2>&1 >>"$file")
+      # "0+0 records in": the input has ended (GNU's and BSD's dd say it alike). A write
+      # that failed (a full disk) read something, and the writer goes on.
+      [[ $said =~ ([0-9]+)\+([0-9]+)\ records\ in ]] && [ "${BASH_REMATCH[*]:1}" != "0 0" ] || exit 0
+      [[ $said =~ ([0-9]+)\ bytes ]] && size=$((size + BASH_REMATCH[1]))
     done
   }
   exec > >(writes) 2>&1
