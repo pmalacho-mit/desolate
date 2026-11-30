@@ -333,8 +333,8 @@ work with no credential, private repositories included. Only the `.git` spelling
   outside: none of it can be reached from a workspace. Fetch what needs those on the Mac or
   in the root, or serve it on 443.
 - **Any named host, until you list them.** A domain starts open: its workspaces reach every
-  host by its name, never by an address alone, and none that resolves to an internal address
-  (unless that one address was allowed for the domain). `desolate domain <d> net allow
+  host by its name, never by an address alone, and none that resolves to an internal address.
+  `desolate domain <d> net allow
   <host>...` lists hosts, `net enforce` limits the domain to them, `net open` lifts that, and
   `net show` says which it is. Enforced, a connection must be to a listed name, and must name
   it again in its first bytes: the TLS server name, or plain HTTP's Host. That is all the

@@ -72,7 +72,7 @@ const DOMAIN_DIR = `${ROOT.proxies}/domains/${domain}`;
 export type Policy = {
   mode: "open" | "enforce";
   hosts: string[];
-  internal?: string[];
+  internal?: unknown;
   heldMiB?: number;
 };
 const policy = (): Policy => ({
@@ -226,9 +226,15 @@ export const allowlistRefusal = (
     : null;
 
 /** Where the name resolved, outside the workspace: never an internal address, unless the
- *  rules name that one. */
+ *  rules name that one. `internal` is written by hand, so it is read only as a list of
+ *  strings: anything else names no address (a string would match by its substrings). */
 export const addressRefusal = (rules: Policy, host: string, address: string): string | null =>
-  isInternal(address) && !rules.internal?.includes(address)
+  isInternal(address) &&
+  !(
+    Array.isArray(rules.internal) &&
+    rules.internal.every((named) => typeof named === "string") &&
+    rules.internal.includes(address)
+  )
     ? `${host} resolves to an internal address (${address}), which a workspace is not carried to`
     : null;
 
@@ -339,8 +345,8 @@ declare namespace allowlistRefusal {
 }
 
 declare namespace addressRefusal {
-  /** a public address; an internal one only when the rules name that very one, and none
-   *  when they name none */
+  /** a public address; an internal one only when the rules' list names that very one, and
+   *  none when they name none or give a string, which contains it */
   export type Addresses = Table<
     typeof addressRefusal,
     [
@@ -363,6 +369,14 @@ declare namespace addressRefusal {
           address: "10.0.0.6",
         ],
         expected: "rebind.example resolves to an internal address (10.0.0.6), which a workspace is not carried to",
+      ],
+      [
+        args: [
+          rules: { mode: "open"; hosts: []; internal: "10.0.0.50" },
+          host: "db.lan",
+          address: "10.0.0.5",
+        ],
+        expected: "db.lan resolves to an internal address (10.0.0.5), which a workspace is not carried to",
       ],
       [
         args: [
