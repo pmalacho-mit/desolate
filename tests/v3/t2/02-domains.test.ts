@@ -437,6 +437,9 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     assert.equal(hold(600).code, 0);
     const frozen = up("frozen");
     // Its init is stopped as soon as it runs (it is then waiting for the lock, or about to).
+    // The pattern is init's own process and nothing else: start.sh names every file of the
+    // workspace's code on one cat's command line, and that cat stopped instead left start.sh
+    // silent to its own limit of 300 s (seen once in some ten whole runs).
     // (The pattern's brackets: so that pkill does not match the shell that runs it.)
     for (let i = 0; i < 600; i++) {
       let vm = "";
@@ -446,7 +449,9 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
         /* not planned yet */
       }
       const stopped = vm
-        ? stack.inVm(vm, ["bash", "-c", "pkill -STOP -f '[w]orkspace/init.ts'"], { root: true })
+        ? stack.inVm(vm, ["bash", "-c", "pkill -STOP -f '^node .*/workspace/[i]nit[.]ts( |$)'"], {
+            root: true,
+          })
         : { code: 1 };
       if (stopped.code === 0) break;
       await new Promise((r) => setTimeout(r, 200));
