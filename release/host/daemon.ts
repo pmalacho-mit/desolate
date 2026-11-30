@@ -115,6 +115,7 @@ import type {
   pipeEnds,
   proxyStops,
   endedAcross,
+  pusherDies,
   pusherLogCut,
   pusherLogLong,
   pusherLogRotated,
@@ -1653,7 +1654,7 @@ const PUSHER_KEPT_MS = 60_000;
  *  (It was a command as root every 2 s while anyone listened: an ssh on the Mac and seven
  *  processes in the root VM each time.) */
 export const pusherFollower = (
-  open: () => Duplex,
+  open: () => Duplex & { said?: () => string },
   publish: (event: Event & { log: LogEnd }) => void,
   log: (line: string) => void,
   keptMs = PUSHER_KEPT_MS,
@@ -1663,6 +1664,7 @@ export const pusherFollower = (
   let held: ReturnType<typeof holdWatch> | null = null;
   let leaving: NodeJS.Timeout | null = null;
   let openedAt = 0;
+  let opened: ReturnType<typeof open> | null = null;
   let marks = 0;
   const marking = new Map<number, (mark: LogMark | null) => void>();
   const unmarked = () => {
@@ -1676,7 +1678,7 @@ export const pusherFollower = (
       who: "the root's end of the pusher's log",
       // A line, as JSON, which may write a byte as six.
       most: 6 * PUSHER_LINE_BYTES + 1024,
-      open: () => ((openedAt = Date.now()), open()),
+      open: () => ((openedAt = Date.now()), (opened = open())),
       first: () =>
         `${JSON.stringify({ gen: where?.gen ?? 0, inode: where?.inode ?? "", from: where?.offset ?? -1 })}\n`,
       line: async (reply) => {
@@ -1696,9 +1698,16 @@ export const pusherFollower = (
         const e = typeof line === "string" ? pusherEvent(line) : null;
         if (e) publish({ ...e, log: { watcher, gen, end } });
       },
+      // Said in the daemon's log, with what the program said of itself (its stderr): a session
+      // that cannot start, or ends, is never silent. (One that took a log made after it started
+      // to begin at its end lost the first push's word, and said nothing.)
       missed: (error) => {
         unmarked();
-        said.failed(error instanceof Error ? error.message : String(error), Date.now() - openedAt);
+        const words = opened?.said?.().trim();
+        said.failed(
+          `${error instanceof Error ? error.message : String(error)}${words ? ` (it said: ${printable(words, 300)})` : ""}`,
+          Date.now() - openedAt,
+        );
       },
       delay: (previous, livedMs) => reopenAfter(previous, livedMs, Infinity),
     });
@@ -1762,6 +1771,13 @@ declare namespace pusherFollower {
     >,
     "matches",
     { opened: 1; closed: 0 }
+  >;
+  /** a session that ends says so in the daemon's log, with what its program said, once for
+   *  each kind however often it is opened again */
+  export type Dies = Expect<
+    Invoke<typeof pusherDies, [follower: typeof pusherFollower]>,
+    "=",
+    ["the pusher's log: its watch closed (it said: node: not found) (after …)"]
   >;
   /** with the real program and the approval page's rule (endedBy): a word written before a
    *  rotation and read late from `.1`, after a mark taken in the new file, ends nothing (the
@@ -2786,14 +2802,17 @@ const serving = async () => {
   // The pusher's word on each push, while anything listens: one session as root in the root
   // VM, through the host's own way in (pusherFollower).
   const pusher = pusherFollower(
-    () =>
-      duplexOf(
-        b.spawn(
-          ROOT_VM,
-          ["node", "-e", PUSHER_WATCH, PUSHER_LOG, `${PUSHER_LOG}.1`, String(PUSHER_LINE_BYTES)],
-          { root: true },
-        ),
-      ),
+    () => {
+      const child = b.spawn(
+        ROOT_VM,
+        ["node", "-e", PUSHER_WATCH, PUSHER_LOG, `${PUSHER_LOG}.1`, String(PUSHER_LINE_BYTES)],
+        { root: true },
+      );
+      // The end of what it says of itself, for the log if it ends.
+      let words = "";
+      child.stderr?.on("data", (chunk: Buffer) => (words = `${words}${chunk}`.slice(-2000)));
+      return Object.assign(duplexOf(child), { said: () => words });
+    },
     (e) => events.publish(e),
     log,
   );

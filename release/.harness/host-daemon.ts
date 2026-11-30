@@ -865,3 +865,31 @@ export const endedAcross = async (
     lastWatcherMarkedSince: ends(nextWatcher, words[2]),
   };
 };
+
+/** A follower (pusherFollower) whose root's end ends at once each time it is opened, having
+ *  said "node: not found" of itself: what the daemon's log said in the second it was tried
+ *  (each line's time written "…"). */
+export const pusherDies = async (
+  follower: (
+    open: () => Duplex & { said?: () => string },
+    publish: (event: unknown) => void,
+    log: (line: string) => void,
+    keptMs: number,
+  ) => { want: (yes: boolean) => void },
+) => {
+  const logged: string[] = [];
+  const follows = follower(
+    () => {
+      const stream = new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() });
+      setImmediate(() => stream.push(null));
+      return Object.assign(stream, { said: () => "node: not found\n" });
+    },
+    () => {},
+    (line) => logged.push(line.replace(/\(after [\d.]+ s\)/, "(after …)")),
+    100,
+  );
+  follows.want(true);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  follows.want(false);
+  return logged;
+};
