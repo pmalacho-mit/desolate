@@ -106,6 +106,7 @@ export const waiting = (messages: string[], says?: AccountLine[]): Backend => {
     approve: async (message) => void decided.approved.push(message),
     refuse: async (message) => void decided.refused.push(message),
     issues: async () => [],
+    issuesListed: () => [],
     publishIssue: async () => "",
     refuseIssue: async () => {},
     pusherMark: async () => null,

@@ -52,8 +52,16 @@ import { decide, importEnv } from "./env-import.ts";
 import { handler as gitPage } from "./git-web.ts";
 import { mint } from "./signin.ts";
 import { hub, pusherEvent, stateEvents } from "./events.ts";
+import type { Event } from "./events.ts";
+import { duplexOf } from "./vm/stream.ts";
 import { checkoutOffered, ensureGitClone, ensureGitVm, GIT_VM, watchGitOut } from "./git-vm.ts";
-import type { Backend as ApprovalBackend, PusherSaid } from "./approve-web.ts";
+import type {
+  Backend as ApprovalBackend,
+  endedBy,
+  LogEnd,
+  LogMark,
+  PusherSaid,
+} from "./approve-web.ts";
 import { statusDir } from "../shared/status.ts";
 import { lostIn } from "../shared/plan.ts";
 import { sleep } from "../shared/run.ts";
@@ -105,7 +113,15 @@ import type {
   numbered,
   opened,
   pipeEnds,
+  proxyStops,
+  endedAcross,
+  pusherDies,
+  pusherLogCut,
+  pusherLogLong,
+  pusherLogRotated,
+  pusherSessions,
   refusedAs,
+  saidOf,
   servedInTurn,
   setOf,
   silentClients,
@@ -197,8 +213,12 @@ declare namespace lineReader {
   ];
 }
 
-/** A line of a workspace daemon's, as JSON: an object, or an Error saying it was none. */
-const wsdReply = (line: string): Record<string, unknown> | Error => {
+/** A line of a workspace daemon's (or of `who`), as JSON: an object, or an Error saying it was
+ *  none. */
+const wsdReply = (
+  line: string,
+  who = "the workspace's daemon",
+): Record<string, unknown> | Error => {
   try {
     const value: unknown = JSON.parse(line);
     if (value !== null && typeof value === "object" && !Array.isArray(value))
@@ -206,7 +226,7 @@ const wsdReply = (line: string): Record<string, unknown> | Error => {
   } catch {
     /* said below */
   }
-  return new Error("the workspace's daemon answered something that is not an answer");
+  return new Error(`${who} answered something that is not an answer`);
 };
 
 /** How long to wait before a workspace's watch that ended is opened again: a second, doubling
@@ -242,8 +262,11 @@ declare namespace reopenAfter {
  *  JSON, goes to `line`, one after another. A stream that ends or fails, sends a line past the
  *  bound, or whose line `line` refuses, goes to `missed`, and another is opened after
  *  `delay(previous, livedMs)` ms. So until `close`, there is always a stream, or one about to
- *  be opened: no path out of a stream's end leaves none. `write` sends on the open one, if any (the next one is sent `first()` again). */
+ *  be opened: no path out of a stream's end leaves none. `write` sends on the open one, if any (the next one is sent `first()` again). `who` and `most`: whose
+ *  stream it is, and its longest line (lineReader's). */
 export const holdWatch = (watch: {
+  who?: string;
+  most?: number;
   open: () => Duplex;
   first: () => string;
   line: (reply: Record<string, unknown>) => Promise<void>;
@@ -259,7 +282,7 @@ export const holdWatch = (watch: {
     if (closed) return;
     const held = watch.open();
     const opened = Date.now();
-    const read = lineReader();
+    const read = lineReader(watch.most, watch.who);
     let applying = Promise.resolve();
     stream = held;
     const end = (error: unknown) => {
@@ -275,7 +298,7 @@ export const holdWatch = (watch: {
       const lines = read(chunk);
       if (lines instanceof Error) return end(lines);
       for (const line of lines) {
-        const reply = wsdReply(line);
+        const reply = wsdReply(line, watch.who);
         if (reply instanceof Error) return end(reply);
         // Kept though its stream ends just after (what it said, it said), not once closed.
         applying = applying.then(() => (closed ? undefined : watch.line(reply))).catch(end);
@@ -787,8 +810,20 @@ declare namespace carrying {
   >;
 }
 
+/** What the daemon keeps of the root's state it follows (followState): the issues waiting, for
+ *  the approval page's list. */
+const followed: { issues: NonNullable<Answer<"stated.state">["state"]["issues"]> } = { issues: [] };
 /** `desolate events` (events.ts): every event the daemon learns of, for whoever listens. */
 const events = hub();
+/** A listener on the hub; the pusher's log is followed while any listens (pusherFollower). */
+const listen = (replay: number, heard: (line: string) => void) => {
+  const stop = events.listen(replay, heard);
+  pusherLog.listened();
+  return () => {
+    stop();
+    pusherLog.listened();
+  };
+};
 /** A push approved, on the approval page or (`more.via`) at a terminal. */
 const approved = ({ repo, branch, commit, onto }: PushApproval, more: Record<string, unknown>) =>
   events.publish(events.host("approved", { repo, branch, commit, onto, ...more }));
@@ -840,6 +875,7 @@ const approvalBackend = (): ApprovalBackend => {
       (await rootctlBrief("issue.list", { waiting: true })).kept.filter(
         (i) => i.state === "approving",
       ),
+    issuesListed: () => followed.issues.filter((i) => i.state === "approving"),
     publishIssue: async (issue) => {
       const url = await (await import("./issues.ts")).publish(issue);
       events.publish(events.host("issue-published", { repo: issue.repo, id: issue.id, url }));
@@ -848,7 +884,7 @@ const approvalBackend = (): ApprovalBackend => {
     refuseIssue: async (issue) => (await import("./issues.ts")).refuseIssue(issue),
     pusherMark: () => pusherLog.mark(),
     pushes: (heard) =>
-      events.listen(0, (line) => {
+      listen(0, (line) => {
         const e = JSON.parse(line) as PusherSaid & { source: string };
         if (e.source === "pusher") heard(e);
       }),
@@ -1144,7 +1180,11 @@ export const heldAsker = (open: () => Duplex, ended = () => {}, most = STATE_ANS
       new Promise((resolve, reject) => {
         const held = (stream ??= start());
         const timer = setTimeout(
-          () => end(held, new Error("the root's state service did not answer")),
+          () =>
+            end(
+              held,
+              new Error(`the root's state service did not answer '${op}' in ${timeoutMs / 1000} s`),
+            ),
           timeoutMs,
         );
         waiting.set(++n, {
@@ -1274,7 +1314,7 @@ declare namespace heldAsker {
     {
       answers: [
         "the root's state service sent a line of more than 64 bytes",
-        "the root's state service did not answer",
+        "the root's state service did not answer 'nudge' in 0.3 s",
       ];
       opened: 2;
       ended: 2;
@@ -1282,137 +1322,483 @@ declare namespace heldAsker {
   >;
 }
 
-/** The most of the pusher's log one look reads (base64 of it is what the look answers). A
- *  look comes every 2 s, and a push's line is a few hundred bytes. */
-const PUSHER_LOOK_BYTES = 1024 * 1024;
-
-/** Where the pusher's log was read to (its file's identity, and an offset), and what one look
- *  read (`stat -c '%i %s'`, then up to `most` bytes of what is new, as base64). The whole
- *  lines it read, and where the next look starts. A new file (rotated, recreated), or one cut
- *  shorter: from its start. The first look: from where it is now. A line not yet ended
- *  waits for the next look; a line longer than a whole look is skipped to its end (once,
- *  `skipped`), where it once stopped every later event: the offset never moved past it. */
-type LogAt = { inode: string; offset: number; skipping?: true } | null;
-/** Where the pusher's log ends now, read from the root as root (followPusher sets it once it
- *  runs): the approval page marks it before it signs (approve-web.ts, Backend.pusherMark). */
-const pusherLog = { mark: async (): Promise<{ inode: string; offset: number } | null> => null };
-const pusherLogRead = (
-  where: LogAt,
-  stdout: string,
-  most = PUSHER_LOOK_BYTES,
-): { where: LogAt; lines: string[]; skipped?: true } => {
-  const [head = "", body = ""] = stdout.split("\n");
-  const [inode = "", sizeText = ""] = head.split(" ");
-  const size = Number(sizeText);
-  if (!/^\d+$/.test(inode) || !Number.isInteger(size)) return { where, lines: [] };
-  if (!where) return { where: { inode, offset: size }, lines: [] };
-  if (where.inode !== inode || size < where.offset)
-    return { where: { inode, offset: 0 }, lines: [] };
-  const look = Buffer.from(body, "base64");
-  let bytes = look;
-  let offset = where.offset;
-  if (where.skipping) {
-    const ends = bytes.indexOf(10);
-    if (ends < 0)
-      return { where: { inode, offset: offset + bytes.length, skipping: true }, lines: [] };
-    offset += ends + 1;
-    bytes = bytes.subarray(ends + 1);
-  }
-  const end = bytes.lastIndexOf(10);
-  if (end < 0)
-    return look.length >= most && bytes === look
-      ? {
-          where: { inode, offset: offset + bytes.length, skipping: true },
-          lines: [],
-          skipped: true,
-        }
-      : { where: { inode, offset }, lines: [] };
+/** A question asked again and again (the dashboard's requests, the pusher's log), as the log
+ *  says its failures: the first of a kind with how long it had waited; the same again only
+ *  counted, the count said once when another failure or an answer ends the run; and the
+ *  first answer after failures, once, with how long they lasted. A question not answered ends
+ *  the stream every other question waits on (heldAsker), so a failure's words may name another
+ *  question than `what`. (Said each time, in words that named no question, one failure was
+ *  half the daemon's log, 419 of 832 lines, and the log could not tell an outage of a second
+ *  from one of an hour.) */
+export const failuresSaid = (log: (line: string) => void, what: string) => {
+  let kind = "";
+  let again = 0;
+  let failures = 0;
+  let since = 0;
+  const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+  const runEnds = () => {
+    if (again > 0) log(`${what}: the same again ${again} more time${again === 1 ? "" : "s"}`);
+    again = 0;
+  };
   return {
-    where: { inode, offset: offset + end + 1 },
-    lines: bytes.subarray(0, end).toString("utf8").split("\n"),
+    failed: (why: string, waitedMs: number, now = Date.now()) => {
+      if (failures++ === 0) since = now - waitedMs;
+      if (why === kind) return void again++;
+      runEnds();
+      kind = why;
+      log(`${what}: ${why} (after ${s(waitedMs)})`);
+    },
+    answered: (now = Date.now()) => {
+      if (failures === 0) return;
+      runEnds();
+      log(
+        `${what}: answered again, ${s(now - since)} after the first of ${failures} failure${failures === 1 ? "" : "s"}`,
+      );
+      kind = "";
+      failures = 0;
+    },
   };
 };
 
-declare namespace pusherLogRead {
-  /** the first look starts where the log is now: what was pushed before is not news */
-  export type First = Expect<
-    Invoke<typeof pusherLogRead, [where: null, stdout: "1234 500\n"]>,
-    "=",
-    { where: { inode: "1234"; offset: 500 }; lines: [] }
-  >;
-  /** the whole lines read; a line not yet ended is read next time */
-  export type Lines = Expect<
+declare namespace failuresSaid {
+  /** a run of one failure is said once, its count when it ends, and the answer after it
+   *  once, with how long it lasted */
+  export type Run = Expect<
     Invoke<
-      typeof pusherLogRead,
-      [where: { inode: "1234"; offset: 500 }, stdout: "1234 522\nbGluZSBvbmUKbGluZSB0d28KcGFydA=="]
-    >,
-    "=",
-    { where: { inode: "1234"; offset: 518 }; lines: ["line one", "line two"] }
-  >;
-  export type NoWholeLine = Expect<
-    Invoke<
-      typeof pusherLogRead,
-      [where: { inode: "1234"; offset: 518 }, stdout: "1234 522\ncGFydA=="]
-    >,
-    "=",
-    { where: { inode: "1234"; offset: 518 }; lines: [] }
-  >;
-  /** a new file, or one cut shorter: read from its start */
-  export type Rotated = [
-    Expect<
-      Invoke<typeof pusherLogRead, [where: { inode: "1234"; offset: 518 }, stdout: "5678 40\n"]>,
-      "=",
-      { where: { inode: "5678"; offset: 0 }; lines: [] }
-    >,
-    Expect<
-      Invoke<typeof pusherLogRead, [where: { inode: "1234"; offset: 518 }, stdout: "1234 40\n"]>,
-      "=",
-      { where: { inode: "1234"; offset: 0 }; lines: [] }
-    >,
-  ];
-  /** a line longer than a whole look is skipped to its end, and said once; the lines after
-   *  it are read (here a look is 8 bytes) */
-  export type OverLong = [
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [where: { inode: "1234"; offset: 518 }, stdout: "1234 2000\nYWFhYWFhYWE=", most: 8]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 526; skipping: true }; lines: []; skipped: true }
-    >,
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [where: { inode: "1234"; offset: 526; skipping: true }, stdout: "1234 2000\nYWFh", most: 8]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 529; skipping: true }; lines: [] }
-    >,
-    Expect<
-      Invoke<
-        typeof pusherLogRead,
-        [
-          where: { inode: "1234"; offset: 526; skipping: true },
-          stdout: "1234 2000\nYWFhCmxpbmUKcGE=",
-          most: 8,
-        ]
-      >,
-      "=",
-      { where: { inode: "1234"; offset: 535 }; lines: ["line"] }
-    >,
-  ];
-  /** a look that did not say where the file stands changes nothing */
-  export type Unread = Expect<
-    Invoke<
-      typeof pusherLogRead,
+      typeof saidOf,
       [
-        where: { inode: "1234"; offset: 518 },
-        stdout: "stat: cannot statx '/var/lib/desolate-root/pusher.log'\n",
+        said: typeof failuresSaid,
+        events: [
+          [
+            at: 15000,
+            why: "the root's state service did not answer 'facts' in 15 s",
+            waitedMs: 3000,
+          ],
+          [
+            at: 30000,
+            why: "the root's state service did not answer 'facts' in 15 s",
+            waitedMs: 14500,
+          ],
+          [
+            at: 45000,
+            why: "the root's state service did not answer 'facts' in 15 s",
+            waitedMs: 14500,
+          ],
+          [at: 47000],
+          [at: 90000],
+        ],
       ]
     >,
     "=",
-    { where: { inode: "1234"; offset: 518 }; lines: [] }
+    [
+      "dashboard requests: the root's state service did not answer 'facts' in 15 s (after 3.0 s)",
+      "dashboard requests: the same again 2 more times",
+      "dashboard requests: answered again, 35.0 s after the first of 3 failures",
+    ]
+  >;
+  /** another failure ends the run of the first, and is said itself (the control: a failure
+   *  that came once is said, not held back) */
+  export type Another = Expect<
+    Invoke<
+      typeof saidOf,
+      [
+        said: typeof failuresSaid,
+        events: [
+          [at: 1000, why: "the root's state service is not there", waitedMs: 1000],
+          [at: 1500, why: "the root's state service is not there", waitedMs: 0],
+          [
+            at: 5000,
+            why: "the root's state service did not answer 'nudge' in 15 s",
+            waitedMs: 3500,
+          ],
+          [at: 6000],
+        ],
+      ]
+    >,
+    "=",
+    [
+      "dashboard requests: the root's state service is not there (after 1.0 s)",
+      "dashboard requests: the same again 1 more time",
+      "dashboard requests: the root's state service did not answer 'nudge' in 15 s (after 3.5 s)",
+      "dashboard requests: answered again, 6.0 s after the first of 3 failures",
+    ]
+  >;
+}
+
+/** Which of the dashboard's requests the root handed over to run now, and the ids to remember
+ *  for the next answer: this answer's. The root hands an action over in every answer until
+ *  the host reports on it (root/stated.ts, queued), and never again once it has: it does not
+ *  go back to "queued", and a new action has a new id. So an id is remembered only while the
+ *  root still lists it, and what is remembered is bounded by one answer (REQUESTS_BYTES
+ *  there). (Remembered for the daemon's life, each was a string kept for ever.) */
+export const toRun = <A extends { id: string }>(
+  taken: ReadonlySet<string>,
+  listed: readonly A[],
+) => {
+  const now = new Set<string>();
+  const run: A[] = [];
+  for (const action of listed) {
+    if (!taken.has(action.id) && !now.has(action.id)) run.push(action);
+    now.add(action.id);
+  }
+  return { run, taken: now };
+};
+
+declare namespace toRun {
+  /** each id once: one the last answer listed is not run again, nor one listed twice; and
+   *  what is remembered is this answer's ids, so one the root no longer lists is forgotten */
+  export type Once = Table<
+    typeof toRun,
+    [
+      [
+        args: [
+          taken: Invoke<typeof setOf, [items: []]>,
+          listed: [{ id: "a" }, { id: "b" }, { id: "a" }],
+        ],
+        expected: {
+          run: [{ id: "a" }, { id: "b" }];
+          taken: Invoke<typeof setOf, [items: ["a", "b"]]>;
+        },
+      ],
+      [
+        args: [
+          taken: Invoke<typeof setOf, [items: ["a", "b"]]>,
+          listed: [{ id: "b" }, { id: "c" }],
+        ],
+        expected: { run: [{ id: "c" }]; taken: Invoke<typeof setOf, [items: ["b", "c"]]> },
+      ],
+      [
+        args: [taken: Invoke<typeof setOf, [items: ["b", "c"]]>, listed: []],
+        expected: { run: []; taken: Invoke<typeof setOf, [items: []]> },
+      ],
+    ]
+  >;
+}
+
+/** A workspace whose watch ended, and whether its VM still runs (daemon.ts, missed). One that
+ *  no longer runs (shut down inside, crashed, or stopped) has its proxy on the root stopped,
+ *  as `desolate stop` does, once: `proxy` is then null until the workspace is registered
+ *  again. One whose VM runs (its daemon went away, a watch broke) keeps its proxy. (Nothing
+ *  else stopped it: a proxy of 91 MB in the root VM outlived its workspace by five days.) */
+export const proxyGone = (
+  entry: { vm: string; proxy: string | null },
+  running: boolean,
+  stop: (vm: string, proxy: string) => void,
+) => {
+  if (running || entry.proxy === null) return;
+  const proxy = entry.proxy;
+  entry.proxy = null;
+  stop(entry.vm, proxy);
+};
+
+declare namespace proxyGone {
+  /** its VM gone: the proxy is stopped once, however many times its watch is missed after;
+   *  its VM running (the control): never */
+  export type Once = Table<
+    typeof proxyStops,
+    [
+      [
+        args: [gone: typeof proxyGone, running: [false, false, false]],
+        expected: ["dsl-a-1 a.sock"],
+      ],
+      [args: [gone: typeof proxyGone, running: [true, true]], expected: []],
+      [args: [gone: typeof proxyGone, running: [true, false, false]], expected: ["dsl-a-1 a.sock"]],
+    ]
+  >;
+}
+
+/** The pusher's log in the root VM: its output, which root/start.sh keeps there. */
+const PUSHER_LOG = "/var/lib/desolate-root/pusher.log";
+/** The longest line of the pusher's log that is read: a push's line is a few hundred bytes. A
+ *  longer one is skipped to its end, once said (one once stopped every later event). */
+const PUSHER_LINE_BYTES = 1024 * 1024;
+
+/** Set by the daemon once it runs. `mark`: where the pusher's log ends now, read from the root
+ *  as root, which the approval page marks before it signs (approve-web.ts, Backend.pusherMark).
+ *  `listened`: told when a listener comes or goes (listen), so the log is followed while any
+ *  listens. */
+const pusherLog = {
+  mark: async (): Promise<LogMark | null> => null,
+  listened: () => {},
+};
+
+/** What the root's end of the pusher's log runs, as root, with node (pusherFollower), given the
+ *  log, its rotated name and the longest line. Told where to start, `{"gen", "inode", "from"}`
+ *  (a `from` of -1: where the log ends now, said as `{"gen", "inode", "end"}`), it says each
+ *  whole line as it is written, `{"line", "gen", "inode", "end"}`: `end` is where the line ends
+ *  in the file of that inode, the `gen`th the log has begun since it was told where to start.
+ *  Asked for a mark, `{"mark": k}`, it reads what is there first, then says where it stands,
+ *  `{"mark": k, "gen", "offset"}`: every line said after that is after it, by `gen` and then
+ *  offset. Woken by its folder's changes (inotify, on the root's own disk), never by a clock;
+ *  it ends when the Mac's end does. A log renamed aside (the root's log writer renames it to
+ *  `.1` and begins another) is read to its end there first, a line it cut joined to the rest
+ *  of it in the new file, then the new one from its start: no word lost or said twice. A log
+ *  cut shorter, or one gone from both names and made again: the next `gen`, from its start (a
+ *  log not there when it starts: from the start of the first one made). A line past the
+ *  longest is skipped to its end, said once (`skipped`). */
+export const PUSHER_WATCH = `const fs = require("fs"), path = require("path");
+const [, file, rotated, most] = process.argv;
+let gen = 0, inode = "", offset = 0, carry = Buffer.alloc(0), skipping = false;
+const say = (said) => process.stdout.write(JSON.stringify(said) + "\\n");
+const stat = (name) => { try { return fs.statSync(name); } catch { return null; } };
+const take = (bytes) => {
+  let start = 0;
+  for (let nl = bytes.indexOf(10); nl >= 0; start = nl + 1, nl = bytes.indexOf(10, start)) {
+    const line = Buffer.concat([carry, bytes.subarray(start, nl)]);
+    carry = Buffer.alloc(0);
+    if (skipping) skipping = false;
+    else if (line.length > Number(most)) say({ skipped: true });
+    else say({ line: line.toString("utf8"), gen, inode, end: offset + nl + 1 });
+  }
+  if (!skipping) carry = Buffer.concat([carry, bytes.subarray(start)]);
+  if (carry.length > Number(most)) { carry = Buffer.alloc(0); skipping = true; say({ skipped: true }); }
+  offset += bytes.length;
+};
+const drain = (name, size) => {
+  const fd = fs.openSync(name, "r");
+  try {
+    while (offset < size) {
+      const bytes = Buffer.alloc(Math.min(size - offset, 1048576));
+      const got = fs.readSync(fd, bytes, 0, bytes.length, offset);
+      if (got === 0) break;
+      take(bytes.subarray(0, got));
+    }
+  } finally { fs.closeSync(fd); }
+};
+const follow = () => {
+  const now = stat(file);
+  if (!inode) {
+    if (!now) return void (inode = "-");
+    return say({ gen, inode: (inode = String(now.ino)), end: (offset = now.size) });
+  }
+  if (!now || String(now.ino) !== inode) {
+    const old = stat(rotated);
+    if (old && String(old.ino) === inode && old.size > offset) drain(rotated, old.size);
+    if (!now) return;
+    [gen, inode, offset] = [gen + 1, String(now.ino), 0];
+  }
+  if (now.size < offset) [gen, offset, carry, skipping] = [gen + 1, 0, Buffer.alloc(0), false];
+  if (now.size > offset) drain(file, now.size);
+};
+fs.watch(path.dirname(file), (_, name) => (!name || name === path.basename(file) || name === path.basename(rotated)) && follow());
+let rest = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  rest += chunk;
+  for (let end = rest.indexOf("\\n"); end >= 0; end = rest.indexOf("\\n")) {
+    const asked = JSON.parse(rest.slice(0, end));
+    rest = rest.slice(end + 1);
+    if ("mark" in asked) { follow(); say({ mark: asked.mark, gen, offset }); continue; }
+    [gen, inode, offset, carry, skipping] = [asked.gen, asked.from < 0 ? "" : asked.inode, Math.max(asked.from, 0), Buffer.alloc(0), false];
+    follow();
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+process.stdout.on("error", () => process.exit(0));
+`;
+
+declare namespace PUSHER_WATCH {
+  /** run on a log here: where it ends at once; each whole line once, in order, with its file,
+   *  its generation and where it ends; a line cut by a rotation joined whole; a line written
+   *  and the log rotated again before it was read, read from `.1` (the control: without `.1`
+   *  to read, the cut part and that line are lost); and it ends with its input */
+  export type Rotations = Expect<
+    Invoke<typeof pusherLogRotated, [program: typeof PUSHER_WATCH]>,
+    "=",
+    {
+      lines: [
+        { gen: 0; inode: "A"; end: 4 },
+        { line: "one"; gen: 0; inode: "A"; end: 8 },
+        { line: "two"; gen: 1; inode: "B"; end: 2 },
+        { line: "three"; gen: 1; inode: "B"; end: 8 },
+        { line: "four"; gen: 2; inode: "C"; end: 5 },
+      ];
+      withoutRotated: ["one", "o", "four"];
+      ended: 0;
+    }
+  >;
+  /** a log not there when it starts: a mark is still said, and the log made after it is read
+   *  from its start, after the mark; a log cut shorter: the next generation, from its start */
+  export type GoneAndCut = Expect<
+    Invoke<typeof pusherLogCut, [program: typeof PUSHER_WATCH]>,
+    "=",
+    {
+      mark: { mark: 1; gen: 0; offset: 0 };
+      lines: [{ line: "a"; gen: 1; end: 2 }, { line: "b"; gen: 2; end: 2 }];
+    }
+  >;
+  /** a line past the longest is skipped to its end, said once; the next is read */
+  export type OverLong = Expect<
+    Invoke<typeof pusherLogLong, [program: typeof PUSHER_WATCH, most: 8]>,
+    "=",
+    [{ skipped: true }, { line: "next"; end: 22 }]
+  >;
+}
+
+/** How long the pusher's log is followed after the last listener went: far longer than the
+ *  moment between two of a page's asks (each ends its listener), short enough that a `desolate
+ *  events` started later hears little from before it started. */
+const PUSHER_KEPT_MS = 60_000;
+
+/** The pusher's word on each push (pusherEvent), from its log, a log only root writes, of what
+ *  the forge answered: followed on one session held as root in the root VM (PUSHER_WATCH,
+ *  made by `open`) while anything listens (`want`) and for `keptMs` after, its place then
+ *  forgotten. Each word says where its line ends (LogEnd), and a mark (`mark`: asked of the
+ *  same session before the approval page signs) where the log stands (LogMark), each named by
+ *  this follower's `watcher` and the log's generation, which bind a word to an approval
+ *  (approve-web.ts, endedBy): never the root's clock, nor an inode, which orders nothing. A
+ *  session opened again after one failed starts where the last left off, generation and all,
+ *  under the same watcher; once the place is forgotten, the next watcher (counted) starts where
+ *  the log then ends, after every mark of the last: what was written between is not heard (the
+ *  card says it heard no word). No session: no mark.
+ *  (It was a command as root every 2 s while anyone listened: an ssh on the Mac and seven
+ *  processes in the root VM each time.) */
+export const pusherFollower = (
+  open: () => Duplex & { said?: () => string },
+  publish: (event: Event & { log: LogEnd }) => void,
+  log: (line: string) => void,
+  keptMs = PUSHER_KEPT_MS,
+) => {
+  let watcher = 1;
+  let where: { gen: number; inode: string; offset: number } | null = null;
+  let held: ReturnType<typeof holdWatch> | null = null;
+  let leaving: NodeJS.Timeout | null = null;
+  let openedAt = 0;
+  let opened: ReturnType<typeof open> | null = null;
+  let marks = 0;
+  const marking = new Map<number, (mark: LogMark | null) => void>();
+  const unmarked = () => {
+    for (const answer of marking.values()) answer(null);
+    marking.clear();
+  };
+  const said = failuresSaid(log, "the pusher's log");
+  const whole = (value: unknown): value is number => Number.isSafeInteger(value);
+  const follow = () =>
+    holdWatch({
+      who: "the root's end of the pusher's log",
+      // A line, as JSON, which may write a byte as six.
+      most: 6 * PUSHER_LINE_BYTES + 1024,
+      open: () => ((openedAt = Date.now()), (opened = open())),
+      first: () =>
+        `${JSON.stringify({ gen: where?.gen ?? 0, inode: where?.inode ?? "", from: where?.offset ?? -1 })}\n`,
+      line: async (reply) => {
+        said.answered();
+        const { mark, gen, inode, end, line } = reply;
+        if (whole(mark)) {
+          if (whole(gen) && whole(reply.offset))
+            marking.get(mark)?.({ watcher, gen, offset: reply.offset });
+          return void marking.delete(mark);
+        }
+        if (reply.skipped === true)
+          return log(
+            `the pusher's log has a line longer than ${formatBytes(PUSHER_LINE_BYTES)}: skipped to its end (if it was a push's, \`desolate events\` does not have it)`,
+          );
+        if (!whole(gen) || typeof inode !== "string" || !/^\d+$/.test(inode) || !whole(end)) return;
+        where = { gen, inode, offset: end };
+        const e = typeof line === "string" ? pusherEvent(line) : null;
+        if (e) publish({ ...e, log: { watcher, gen, end } });
+      },
+      // Said in the daemon's log, with what the program said of itself (its stderr): a session
+      // that cannot start, or ends, is never silent. (One that took a log made after it started
+      // to begin at its end lost the first push's word, and said nothing.)
+      missed: (error) => {
+        unmarked();
+        const words = opened?.said?.().trim();
+        said.failed(
+          `${error instanceof Error ? error.message : String(error)}${words ? ` (it said: ${printable(words, 300)})` : ""}`,
+          Date.now() - openedAt,
+        );
+      },
+      delay: (previous, livedMs) => reopenAfter(previous, livedMs, Infinity),
+    });
+  return {
+    want: (yes: boolean) => {
+      if (yes) {
+        if (leaving) clearTimeout(leaving);
+        leaving = null;
+        held ??= follow();
+      } else if (!leaving && (held || where))
+        leaving = setTimeout(() => {
+          leaving = null;
+          held?.close();
+          held = null;
+          where = null;
+          watcher += 1;
+          unmarked();
+        }, keptMs);
+    },
+    mark: () =>
+      new Promise<LogMark | null>((resolve) => {
+        if (!held) return resolve(null);
+        marking.set(++marks, resolve);
+        held.write(`${JSON.stringify({ mark: marks })}\n`);
+      }),
+  };
+};
+
+declare namespace pusherFollower {
+  /** one session for as long as anything listens, however often the log changes, each word
+   *  with where its line ends; closed once nobody has listened for its time, and the place
+   *  forgotten (the next session starts at the log's end, the next watcher) */
+  export type OneSession = Expect<
+    Invoke<
+      typeof pusherSessions,
+      [
+        follower: typeof pusherFollower,
+        appends: [
+          'EVENT {"type":"pushed","repo":"acme/widgets","branch":"issue/12","commit":"0123456789abcdef0123456789abcdef01234567","onto":null,"at":"2026-11-16T10:00:00.000Z"}\n',
+          "a line of the pusher's own\n",
+        ],
+        wants: [true, false, true],
+        pauseMs: 300,
+      ]
+    >,
+    "=",
+    {
+      opened: 2;
+      closed: 1;
+      asked: ['{"gen":0,"inode":"","from":-1}', '{"gen":0,"inode":"","from":-1}'];
+      heard: [{ type: "pushed"; log: { watcher: 1; gen: 0; end: 262 } }];
+      watchers: 2;
+    }
+  >;
+  /** nobody listening for less than its time (a page between two asks): the same session (the
+   *  control: the time is what closes it) */
+  export type Between = Expect<
+    Invoke<
+      typeof pusherSessions,
+      [follower: typeof pusherFollower, appends: [], wants: [true, false, true], pauseMs: 20]
+    >,
+    "matches",
+    { opened: 1; closed: 0 }
+  >;
+  /** a session that ends says so in the daemon's log, with what its program said, once for
+   *  each kind however often it is opened again */
+  export type Dies = Expect<
+    Invoke<typeof pusherDies, [follower: typeof pusherFollower]>,
+    "=",
+    ["the pusher's log: its watch closed (it said: node: not found) (after …)"]
+  >;
+  /** with the real program and the approval page's rule (endedBy): a word written before a
+   *  rotation and read late from `.1`, after a mark taken in the new file, ends nothing (the
+   *  control: it ends one marked before it); a word after the mark in the same file ends it,
+   *  and so does one in a file begun after the mark, and one under the next watcher (the
+   *  place forgotten between mark and word); one under the last watcher ends nothing that the
+   *  next one marked (the control: the order is not by generation and offset alone) */
+  export type Ends = Expect<
+    Invoke<
+      typeof endedAcross,
+      [follower: typeof pusherFollower, program: typeof PUSHER_WATCH, ended: typeof endedBy]
+    >,
+    "=",
+    {
+      lateFromRotated: [];
+      lateFromRotatedMarkedBefore: [0];
+      afterMark: [0];
+      acrossRotation: [0];
+      acrossWatchers: [0];
+      lastWatcherMarkedSince: [];
+    }
   >;
 }
 
@@ -1804,7 +2190,16 @@ const serving = async () => {
       (info) => info.status === "running",
       () => false,
     );
-    if (entries.get(entry.vm) === entry) Object.assign(entry, unasked(entry, Date.now(), running));
+    if (entries.get(entry.vm) !== entry) return;
+    Object.assign(entry, unasked(entry, Date.now(), running));
+    // Its VM is no longer running, and nothing else would stop its proxy (proxyGone).
+    proxyGone(entry, running, (vm, proxy) => {
+      log(`${vm} is no longer running: its proxy on the root is stopped`);
+      b.release?.(ROOT_VM, proxy);
+      void rootctl("proxy.stop", { vm }, { quiet: true }).catch((error: Error) =>
+        log(`${vm}: its proxy on the root could not be stopped: ${error.message}`),
+      );
+    });
   };
 
   /** A workspace's watch: one dial to its daemon's socket, held (no program started in the VM
@@ -2139,6 +2534,7 @@ const serving = async () => {
   const tellRoot = async () => {
     const vms = await b.list();
     rootUp = vms.find((vm) => vm.name === ROOT_VM)?.status === "running";
+    pusherLog.listened();
     if (!rootUp) return;
     const port = editorHostPort();
     const workspaces: Record<string, unknown> = {};
@@ -2349,9 +2745,9 @@ const serving = async () => {
       void report(pending.splice(0), code ?? 1).then(() => tellRoot().catch(() => {}));
     });
   };
-  /** Each request is run once, however many times the root hands it over. */
-  const taken = new Set<string>();
-  let lastFailure = "";
+  /** Each request is run once, however many times the root hands it over (toRun). */
+  let taken = new Set<string>();
+  const requestsSaid = failuresSaid(log, "dashboard requests");
   /** How long to wait before asking the root again after a failure: half a second for the
    *  first 3 s (the service started again is back within a second or two: its keeper starts
    *  it after 1 s), then 3 s (the root is down). (Once at half a second and then 3 s, a click
@@ -2359,28 +2755,26 @@ const serving = async () => {
   const again = (failures: number) => sleep(failures <= 6 ? 500 : 3000);
   const collect = async () => {
     for (let failures = 0; ;) {
+      const asked = Date.now();
       try {
         // (Held by the service until there are some, and answered within 50 s regardless.)
         const requests = await toState.ask("requests", {}, 70_000);
-        for (const action of requests.kept) {
-          if (taken.has(action.id)) continue;
-          taken.add(action.id);
+        const next = toRun(taken, requests.kept);
+        taken = next.taken;
+        for (const action of next.run)
           void runAction(action).catch((error: Error) => log(`a request failed: ${error.message}`));
-        }
-        lastFailure = "";
+        requestsSaid.answered();
         failures = 0;
       } catch (error) {
         // The root is not up, or its service is not: try again in a while.
-        if (String(error) !== lastFailure)
-          log(`dashboard requests: ${(lastFailure = String(error))}`);
+        requestsSaid.failed((error as Error).message, Date.now() - asked);
         await again(++failures);
       }
     }
   };
   void collect();
 
-  // `desolate events`: the root's state, as it changes (its word: events.ts), and the
-  // pusher's log, read as root (a log only root writes, of what the forge answered).
+  // `desolate events`: the root's state, as it changes (its word: events.ts).
   const followState = async () => {
     let tag = "";
     let before: Answer<"stated.state">["state"] | null = null;
@@ -2394,6 +2788,7 @@ const serving = async () => {
         if (before && state.lookAsked !== before.lookAsked)
           for (const entry of entries.values()) entry.watch?.write(watchLine(entry));
         before = state;
+        followed.issues = state.issues ?? [];
         tag = next;
         // At most four looks a second, whatever the root's user's service answers.
         await sleep(250);
@@ -2404,85 +2799,25 @@ const serving = async () => {
     }
   };
   void followState();
-  const followPusher = async () => {
-    const file = "/var/lib/desolate-root/pusher.log";
-    // Asked only while someone listens. Its place in the log is kept while nobody listens for
-    // PUSHER_KEPT_MS, then forgotten: a listener that comes later hears from where the log then
-    // ends. An approval signed on the approval page first marks where the log ends
-    // (`pusherLog.mark`): a place forgotten starts there, so the word of that push is read
-    // however late the first look comes (a look that started at the log's end lost one: T2 04,
-    // 2026-11-24, twice under load). Each word says where in the log it ends, which is what
-    // binds it to an approval (approve-web.ts, endedBy): never the root's clock, which may be
-    // far off the Mac's after it slept (the review of #283).
-    let where: LogAt = null;
-    let idleSince = 0;
-    // Far longer than the moment between two of a page's asks; short enough that a
-    // `desolate events` started later hears little from before it started.
-    const PUSHER_KEPT_MS = 60_000;
-    const look = async (from: number, most: number) =>
-      (
-        await b.exec(
-          ROOT_VM,
-          [
-            "bash",
-            "-c",
-            `stat -c '%i %s' "$1"; if [ "$2" -ge 0 ]; then tail -c +$(( $2 + 1 )) "$1" | head -c "$3" | base64 -w0; fi`,
-            "_",
-            file,
-            String(from),
-            String(most),
-          ],
-          { root: true, timeoutMs: 20_000 },
-        )
-      ).stdout;
-    pusherLog.mark = async () => {
-      const at = pusherLogRead(null, await look(-1, 0)).where;
-      if (at && (!where || where.inode !== at.inode)) where = at;
-      return at && { inode: at.inode, offset: at.offset };
-    };
-    for (;;) {
-      if (!rootUp || !events.listening()) {
-        idleSince ||= Date.now();
-        if (Date.now() - idleSince > PUSHER_KEPT_MS) where = null;
-        // (In this process alone: the root is asked nothing while nobody listens.)
-        await sleep(500);
-        continue;
-      }
-      idleSince = 0;
-      try {
-        // One look: the file's identity and size, and up to PUSHER_LOOK_BYTES of what is
-        // new, as base64 (bytes, so an offset is never miscounted).
-        const from: LogAt = where;
-        const step = pusherLogRead(from, await look(from ? from.offset : -1, PUSHER_LOOK_BYTES));
-        // (A mark made meanwhile moved the place: this look's answer is from before it.)
-        if (where !== from) continue;
-        where = step.where;
-        if (step.skipped)
-          log(
-            `the pusher's log has a line longer than ${formatBytes(PUSHER_LOOK_BYTES)}: skipped to its end (if it was a push's, \`desolate events\` does not have it)`,
-          );
-        // Where each line ends, back from where the look ended.
-        let end = where?.offset ?? 0;
-        const ends = step.lines
-          .slice()
-          .reverse()
-          .map((line) => {
-            const at = end;
-            end -= Buffer.byteLength(line) + 1;
-            return at;
-          })
-          .reverse();
-        for (const [i, line] of step.lines.entries()) {
-          const e = pusherEvent(line);
-          if (e && where) events.publish({ ...e, log: { inode: where.inode, end: ends[i] } });
-        }
-      } catch {
-        /* the root is not answering: next time */
-      }
-      await sleep(2000);
-    }
-  };
-  void followPusher();
+  // The pusher's word on each push, while anything listens: one session as root in the root
+  // VM, through the host's own way in (pusherFollower).
+  const pusher = pusherFollower(
+    () => {
+      const child = b.spawn(
+        ROOT_VM,
+        ["node", "-e", PUSHER_WATCH, PUSHER_LOG, `${PUSHER_LOG}.1`, String(PUSHER_LINE_BYTES)],
+        { root: true },
+      );
+      // The end of what it says of itself, for the log if it ends.
+      let words = "";
+      child.stderr?.on("data", (chunk: Buffer) => (words = `${words}${chunk}`.slice(-2000)));
+      return Object.assign(duplexOf(child), { said: () => words });
+    },
+    (e) => events.publish(e),
+    log,
+  );
+  pusherLog.listened = () => pusher.want(rootUp && events.listening());
+  pusherLog.mark = () => pusher.mark();
 
   fs.mkdirSync(paths.state, { recursive: true });
   fs.rmSync(SOCKET, { force: true });
@@ -2544,7 +2879,7 @@ const serving = async () => {
           // the approval page and every forward).
           connection.removeAllListeners("data");
           const replay = Number((request as { replay?: unknown }).replay) || 0;
-          const stop = events.listen(replay, (line) => {
+          const stop = listen(replay, (line) => {
             if (connection.writableLength > 1024 * 1024) {
               stop();
               connection.end(
