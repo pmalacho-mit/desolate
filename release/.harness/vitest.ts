@@ -14,6 +14,7 @@ type Vitest = {
     useFakeTimers(): unknown;
     useRealTimers(): unknown;
     runAllTimersAsync(): Promise<unknown>;
+    setSystemTime(time: number): unknown;
   };
 };
 
