@@ -8,12 +8,15 @@
 //   /var/lib/desolate-proxies/secrets/<domain>.json        the values. Group: the domain's
 //                                                           proxies (root/proxy-user.sh), 0640
 //   /var/lib/desolate-proxies/secrets/<domain>.index.json  names, hosts, headers, switches:
-//                                                           no value. 0644, for the root's user
+//                                                           no value. Group: the root's user's,
+//                                                           0640
 //
-// Why not the root's ordinary user, as before: it runs everything in the root VM that parses
-// what a domain sends (git on agent-written packs, outbox files, the dashboard). A bug in any
-// of those read every domain's secret values (the independent audit's F6 on the M1). Now
-// that user holds names; the values are root's to write and the domain's proxies' to read.
+// Not the root's ordinary user's: it runs everything in the root VM that parses what a domain
+// sends (git on agent-written packs, outbox files, the dashboard), so it holds names. The
+// values are root's to write and the domain's proxies' to read; the root's user starts those
+// proxies only through as-proxy.ts, which runs nothing it names. It cannot read a value, but
+// it can still use a domain's secrets as that domain's workspaces can (as-proxy.ts says how
+// far). No domain's proxies read another domain's index.
 //
 // What it prints is the index (as `list` in secrets.ts would): never a value.
 import { spawnSync } from "node:child_process";
@@ -550,6 +553,8 @@ const main = async () => {
   if (group.status !== 0)
     refuse(`the domain ${domain} has no proxies' user yet`, "desolate bootstrap");
   const gid = Number(group.stdout.trim());
+  // /desolate is root's, its group the root's user's (root/start.sh).
+  const userGid = fs.statSync(path.dirname(ROOT.clones)).gid;
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
   const input = JSON.parse(text || "{}") as Record<string, unknown>;
@@ -604,13 +609,13 @@ const main = async () => {
       headers: secret!.headers,
     });
     writeRoot(storeFile(domain!), JSON.stringify(copied, null, 2) + "\n", gid, 0o640);
-    writeRoot(indexFile(domain!), JSON.stringify(indexOf(copied), null, 2) + "\n", 0, 0o644);
+    writeRoot(indexFile(domain!), JSON.stringify(indexOf(copied), null, 2) + "\n", userGid, 0o640);
     process.stdout.write(JSON.stringify({ ok: true, result: indexOf(copied) }) + "\n");
     return;
   }
   const next = change(current, domain!, op!, input);
   writeRoot(storeFile(domain!), JSON.stringify(next, null, 2) + "\n", gid, 0o640);
-  writeRoot(indexFile(domain!), JSON.stringify(indexOf(next), null, 2) + "\n", 0, 0o644);
+  writeRoot(indexFile(domain!), JSON.stringify(indexOf(next), null, 2) + "\n", userGid, 0o640);
   process.stdout.write(JSON.stringify({ ok: true, result: indexOf(next) }) + "\n");
 };
 
