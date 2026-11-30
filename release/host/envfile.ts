@@ -1220,7 +1220,11 @@ export const rewriteEnv = (
     };
     if (line.kind !== "entry") return emit(line.raw, "a comment", inPlace);
     const row = rows.find((r) => r.key === line.key);
-    const keeps = ["value", "local", "clear", "named"].includes(row?.kind ?? "");
+    const keeps = ["value", "local", "clear"].includes(row?.kind ?? "");
+    // A secret's line, and one already a secret's (its name, every line of it: decide refuses
+    // a key whose earlier line holds anything else): the key, the name, and nothing after.
+    if (row?.kind === "named" || (row?.kind === "secret" && last.get(line.key) === line))
+      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`;
     // An earlier line of a key set again is never read: left out, except, with --in-place,
     // one of a key kept as written (the person's own file keeps it as it was).
     if (last.get(line.key) !== line)
@@ -1230,12 +1234,10 @@ export const rewriteEnv = (
             `an earlier line of ${line.key}, set again below`,
             row?.kind === "out" || row?.kind === "secret" ? "out" : "ask",
           );
-    if (row?.kind === "secret")
-      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`;
     if (!keeps)
       return `# ${line.key} left out by desolate${row?.kind === "out" ? ", as you chose" : ", undecided: import the .env again on your Mac and choose secret, clear or out for it"}`;
     // Only a kept entry's own comment is written: a line rewritten or left out loses its own.
-    const entry = emit(entryText(line), "an entry", row!.by === "chosen" || row!.kind === "named");
+    const entry = emit(entryText(line), "an entry", row!.by === "chosen");
     return line.comment ? `${entry} ${emit(line.comment, "a comment", inPlace)}` : entry;
   });
   return { env: env.join("\n"), left };

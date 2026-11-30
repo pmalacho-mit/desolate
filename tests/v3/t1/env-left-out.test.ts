@@ -684,6 +684,66 @@ describe("T1 a choice holds for what it was made on, and the import is applied w
     assert.ok(got.rows.some((r) => r.key === "MYSTERY_TOKEN" && r.kind === "ask"));
   });
 
+  it("a line already a secret is written as a secret's line, its comment never; an earlier line with another value refuses the import, by line", async () => {
+    for (const inPlace of [false, true]) {
+      const got = await run(
+        `OPENAI_API_KEY="OPENAI-API-KEY" # old ${T} and QQnoshape123\nPORT=3000\n`,
+        [],
+        { inPlace },
+      );
+      assert.equal(got.env, 'OPENAI_API_KEY="OPENAI-API-KEY"\nPORT=3000\n', `inPlace ${inPlace}`);
+      assert.deepEqual(got.stored, []);
+      const twice = await run(
+        `OPENAI_API_KEY=OPENAI-API-KEY\nOPENAI_API_KEY=OPENAI-API-KEY\n`,
+        [],
+        { inPlace },
+      );
+      assert.equal(twice.env, "OPENAI_API_KEY=OPENAI-API-KEY\nOPENAI_API_KEY=OPENAI-API-KEY\n");
+      const lost = await run(
+        `# rotated\nOPENAI_API_KEY=${OPENAI}\nOPENAI_API_KEY=OPENAI-API-KEY\n`,
+        [],
+        { inPlace },
+      );
+      assert.equal(
+        lost.refused?.message,
+        "OPENAI_API_KEY is set on line 2 to a value, and on line 3 to the name of its secret (OPENAI-API-KEY): written back, that value would be in no file and no store",
+      );
+      assert.equal(
+        lost.refused!.fix,
+        "keep one of the two lines: line 2 to import its value as the new secret, or line 3 to leave the secret as it is",
+      );
+      assert.deepEqual(lost.stored, []);
+      // Each half of the fix, followed.
+      assert.deepEqual(
+        (await run(`# rotated\nOPENAI_API_KEY=${OPENAI}\n`, [], { inPlace })).stored,
+        [OPENAI],
+      );
+      assert.equal(
+        (await run("# rotated\nOPENAI_API_KEY=OPENAI-API-KEY\n", [], { inPlace })).refused,
+        null,
+      );
+    }
+  });
+
+  it("whole or not at all: a second secret the root would refuse stops the import before the first is set", async () => {
+    for (const bad of ["MY_TOKEN=", 'MY_TOKEN="a\nb"', "MY_TOKEN=xMY-TOKENx"]) {
+      const got = await run(`${CONTROL}${bad}\n`, ["MY_TOKEN=secret:api.x.example"]);
+      assert.match(got.refused?.message ?? "", /^MY_TOKEN/, bad);
+      assert.deepEqual(got.stored, [], `${bad}: OPENAI_API_KEY was not set either`);
+    }
+    controls(await run(`${CONTROL}MY_TOKEN=abc123\n`, ["MY_TOKEN=secret:api.x.example"]));
+  });
+
+  it("a key whose value is more than one line, chosen out, is still not offered secret under --in-place", async () => {
+    const got = await run(`${CONTROL}MY_SERVICE_TOKEN="line1\nline2"\n`, ["MY_SERVICE_TOKEN=out"], {
+      inPlace: true,
+    });
+    assert.equal(
+      got.refused?.fix,
+      "for MY_SERVICE_TOKEN, --choose MY_SERVICE_TOKEN=clear; or take its line out of the file yourself; or use --print-env instead of --in-place",
+    );
+  });
+
   it("a key whose value is more than one line is not offered secret, and secret chosen for it refuses the import before any secret is set", async () => {
     const text = `${CONTROL}MY_SERVICE_TOKEN="line1\nline2"\n`;
     const plan = await run(text);

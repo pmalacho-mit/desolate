@@ -219,6 +219,23 @@ export const decide = (
     refuse(`a .env of at most 64 KiB, not ${text.length} bytes`, "split it", EXIT.usage);
   const lines = parseEnv(text);
   const rows = planEnv(lines, rememberedOf(domain));
+  // A key already a secret whose earlier line holds another value (a new key pasted above
+  // the name): writing the name for both would lose that value, stored nowhere.
+  const where = new Map<string, { n: number; value: string }[]>();
+  for (let n = 1, i = 0; i < lines.length; n += lines[i]!.raw.split("\n").length, i++) {
+    const l = lines[i]!;
+    if (l.kind === "entry") where.set(l.key, [...(where.get(l.key) ?? []), { n, value: l.value }]);
+  }
+  for (const r of rows.filter((r) => r.kind === "named")) {
+    const all = where.get(r.key)!;
+    const other = all.find((e) => e.value !== r.name);
+    if (other)
+      refuse(
+        `${r.key} is set on line ${other.n} to a value, and on line ${all.at(-1)!.n} to the name of its secret (${r.name}): written back, that value would be in no file and no store`,
+        `keep one of the two lines: line ${other.n} to import its value as the new secret, or line ${all.at(-1)!.n} to leave the secret as it is`,
+        EXIT.usage,
+      );
+  }
   const decided = new Map<string, Decision>();
   const seen = new Set<string>();
   for (const choice of choices) {
@@ -279,6 +296,7 @@ export const decide = (
             why: "as you chose",
             warnings: row.warnings.filter((w) => !/^(only if|its value)/.test(w)),
             ...(row.asked ? { asked: true } : {}),
+            ...(row.long ? { long: true } : {}),
           };
   }
   // Names apart from each other and from the domain's other secrets (host/envfile.ts).
@@ -302,7 +320,7 @@ export const decide = (
     if (why)
       refuse(
         `${r.key} cannot be a secret: ${why}`,
-        `--choose ${r.key}=${r.asked ? "clear" : "value"} or --choose ${r.key}=out`,
+        `--choose ${r.key}=${r.asked ? "clear" : "value"}${inPlace ? "" : ` or --choose ${r.key}=out`}`,
         EXIT.usage,
       );
   }
