@@ -372,9 +372,13 @@ const Sent = await pending; // the alias, declared where it is next used
 expect(Sent).toEqual({ ok: true });
 ```
 
-The alias is then an ordinary value, usable anywhere an alias is. A `Throws` or
-a `Caught` of it checks the started call itself, so a rejection meanwhile is
-what it sees. Before the next statement the call is awaited (or, when only a
+The alias is then an ordinary value, usable anywhere an alias is. A `Throws` of
+it (or of an alias that only names it) checks the started call itself, and so
+does a `Caught` of it that is a statement's own operand or the whole of an alias
+of its own (`type E = Caught<Sent>`, then `E["message"]`), so a rejection
+meanwhile is what they see. A `Caught` of it anywhere else (in a parameterised
+alias, a larger expression, a default) catches the alias's value, and the
+printer says so. Before the next statement the call is awaited (or, when only a
 later statement uses it, waited for without throwing, so that one still sees a
 rejection); one that nothing uses again is awaited there, so its rejection fails
 the test. An effect before an `AdvanceTimers` that waits but is not that shape
