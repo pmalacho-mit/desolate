@@ -22,11 +22,11 @@ import { withLock } from "../shared/lock.ts";
 import { ask, hold } from "./keyring-client.ts";
 import { git } from "./git.ts";
 import { clonePath, KEYRING, ROOT } from "./layout.ts";
-import { offersOf, review, withdraw } from "./offers.ts";
+import { review } from "./offers.ts";
 import type { Review } from "./offers.ts";
-import { afterPush } from "./pushed.ts";
 import * as repos from "./repos.ts";
 import { remoteTip } from "./repos.ts";
+import { pushed } from "./raw-push.ts";
 import { submitForReview } from "./review-client.ts";
 import { send } from "./send.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
@@ -524,28 +524,16 @@ const main = async () => {
     if (error.holder) refuse(error.message, "try again when it is done", EXIT.busy);
     throw error;
   });
-  const base =
-    offersOf(domain).find((o) => o.repo === r.repo && o.branch === branch)?.base ?? r.defaultBranch;
-  const link = afterPush({ repo: r.repo, branch, commit: signed.commit, base }, (line) =>
-    process.stderr.write(`${line}\n`),
-  );
-  await withdraw(domain, r.repo, branch).catch((error: Error) =>
-    process.stderr.write(
-      `desolate: pushed, but its offer was not withdrawn (${error.message}): dismiss it\n`,
-    ),
-  );
-  // What the remote now has, the mirror has: origin/* in every clone follows.
-  await repos.fetch(repo).catch(() => {});
   // How many went: those the remote's branch did not have (r.commits counts from the default
   // branch, more when part of the branch was pushed before), and the LFS objects the signed
-  // text names: the counts the person was shown (the reviews of #169).
-  const tip = signed.squashes ?? signed.commit;
+  // text names: the counts the person was shown (the reviews of #169). Both ends are in the
+  // root clone before any fetch: the reviewed commit, and what the mirror had of the branch.
   const sent = signed.onto
     ? Number(
         (
-          await git(clonePath(repo), ["rev-list", "--count", tip, `^${signed.onto}`]).catch(() => ({
-            stdout: "",
-          }))
+          await git(clonePath(repo), ["rev-list", "--count", r.commit, `^${signed.onto}`]).catch(
+            () => ({ stdout: "" }),
+          )
         ).stdout.trim(),
       ) || null
     : r.commits.total;
@@ -556,10 +544,8 @@ const main = async () => {
       ? `pushed ${r.repo} ${branch} at ${signed.commit}: ${commits} squashed into one${lfs}.\n`
       : `pushed ${r.repo} ${branch} at ${signed.commit} (${commits}${lfs}).\n`,
   );
-  if (link)
-    process.stdout.write(
-      `open a pull request into ${base}, in your browser, as yourself: ${link}\n`,
-    );
+  // What every push does once the forge took it, a raw push too (raw-push.ts).
+  await pushed(repo, r.commit, branch, signed.commit, (line) => process.stdout.write(`${line}\n`));
 };
 
 // Run by the host's `desolate push` (host/push.ts: node with this file's path); imported, it

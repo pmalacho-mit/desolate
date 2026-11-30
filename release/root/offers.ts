@@ -898,7 +898,6 @@ const targetOf = async (
   branch: unknown,
   againstArg: unknown,
   fetch: boolean,
-  signal?: AbortSignal,
 ): Promise<Target> => {
   const against = againstOf(againstArg);
   const d = domainOf(domain);
@@ -1009,7 +1008,7 @@ export const review = async (
   againstArg: unknown = "origin",
   signal?: AbortSignal,
 ): Promise<Review> => {
-  const t = await targetOf(domain, repoArg, branch, againstArg, true, signal);
+  const t = await targetOf(domain, repoArg, branch, againstArg, true);
   const { clone, commit, base, against } = t;
   const commits = await commitsIn(clone, base ? `${base}..${commit}` : commit, 0);
   const changes = await changesBetween(clone, base || EMPTY, commit, signal);
@@ -1165,7 +1164,7 @@ export const more = async (
   | { commit: string; commits: Listed<Commit> }
   | { commit: string; changes: Listed<Change>; of: number; pick?: { from: string; to: string } }
 > => {
-  const t = await targetOf(domain, repoArg, branch, againstArg, false, signal);
+  const t = await targetOf(domain, repoArg, branch, againstArg, false);
   const from = placeOf(ask?.from);
   if (ask?.list === "commits")
     return {
@@ -1344,7 +1343,7 @@ export const diff = async (
   }
 > => {
   // Asked for whole (`desolate review --diff`, with nothing said): the branch as it is now.
-  const t = await targetOf(domain, repoArg, branch, against, ask === null, signal);
+  const t = await targetOf(domain, repoArg, branch, against, ask === null);
   const { left, right, pick } = await picked(t, ask?.pickFrom, ask?.pickTo);
   const paths = [ask?.file, ask?.was].map(textOf).filter(Boolean);
   if (paths.some((p) => p.includes("\0"))) refuse("that is not a file's path", "name a file");

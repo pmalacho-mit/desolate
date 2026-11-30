@@ -3086,4 +3086,118 @@ echo "=====waits"; cat /tmp/waits.lines`,
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-04-offers");
   });
+
+  // (After the transcript is checked: what is asked here changes no reviewed line.)
+  it("a push withdraws every domain's offer of exactly what it pushed, whichever way it was asked for: an offer of another commit stays, and a push the forge refused withdraws nothing", async () => {
+    stack.step("what a push withdraws");
+    const offered = (domain: string, branch: string) =>
+      (
+        JSON.parse(stack.quiet("offers", domain, "--json").stdout) as {
+          repo: string;
+          branch: string;
+          commit: string;
+        }[]
+      )
+        .filter((o) => o.repo === "acme/widgets" && o.branch === branch)
+        .map((o) => o.commit);
+    /** A commit on a new branch of dev's, offered by `git push` (git reports it rejected, on
+     *  purpose); `from` is what it starts from. */
+    const devOffers = (branch: string, from = "origin/main") => {
+      const made = inWs(
+        "dev/w1",
+        `cd ${WT} && git fetch -q && git switch -q -c ${branch} ${from} && echo ${branch} >> README.md && git commit -qam ${branch} && git rev-parse HEAD && { git push origin ${branch} >/dev/null 2>&1; true; }`,
+      );
+      assert.equal(made.code, 0, made.stdout + made.stderr);
+      const tip = made.stdout.trim().split("\n").pop()!;
+      assert.deepEqual(offered("dev", branch), [tip], "dev offered it");
+      return tip;
+    };
+    /** The domain "other" (made above) offers `branch` at `commit`, delivered to it through the
+     *  root; or, with `own`, at a commit of its own on top of it. */
+    const otherOffers = (branch: string, commit: string, own = false) => {
+      const delivered = inRootClone(
+        `git fetch -q dev && git push -q other ${commit}:refs/heads/${branch} 2>&1`,
+      );
+      assert.equal(delivered.code, 0, delivered.stdout + delivered.stderr);
+      assert.equal(
+        stack.quiet("exec", "other/w1", "--", "desolate", "fetch", "acme/widgets").code,
+        0,
+      );
+      const made = inWs(
+        "other/w1",
+        `cd /workspaces/acme/widgets && c=root/${branch} && ${own ? `c=$(git -c user.name=o -c user.email=o@example.invalid commit-tree -p $c -m 'other work' $c^{tree}) && ` : ""}git branch -f ${branch} $c && git rev-parse ${branch} && { git push origin ${branch} >/dev/null 2>&1; true; }`,
+      );
+      assert.equal(made.code, 0, made.stdout + made.stderr);
+      const tip = made.stdout.trim().split("\n").pop()!;
+      assert.equal(tip === commit, !own);
+      assert.deepEqual(offered("other", branch), [tip], "other offered it");
+      return tip;
+    };
+    const desolatePush = (branch: string, tip: string) =>
+      stack.person(
+        "Type the branch name",
+        branch,
+        "push",
+        "dev",
+        "acme/widgets",
+        branch,
+        "--expect",
+        tip,
+      );
+    /** A raw `git push` in the root's terminal, approved on the host; waited for to its end. */
+    const rawPush = async (branch: string, tip: string) => {
+      inRootClone("git fetch -q dev");
+      const push = await rawPushWaiting(`${tip}:refs/heads/${branch}`, branch);
+      const approved = stack.person("Type the branch name", branch, "approve");
+      assert.equal(approved.code, 0, approved.stdout);
+      let running = true;
+      for (let i = 0; i < 240 && running; i++) {
+        running = inRootClone(`kill -0 $(cat /tmp/${branch}.log.pid) 2>/dev/null`).code === 0;
+        if (running) await sleep(250);
+      }
+      assert.ok(!running, push.said());
+      assert.equal(forgeRefs("acme/widgets")[branch], tip, push.said());
+    };
+
+    // `desolate push` of C: dev's offer of it goes, and so does other's of the same commit
+    // (it stayed under "Needs you", asking for a push already made).
+    const p1 = devOffers("moot-p1");
+    otherOffers("moot-p1", p1);
+    const pushed = desolatePush("moot-p1", p1);
+    assert.equal(pushed.code, 0, pushed.stdout);
+    assert.equal(forgeRefs("acme/widgets")["moot-p1"], p1);
+    assert.deepEqual(offered("dev", "moot-p1"), [], "dev's offer of it is withdrawn");
+    assert.deepEqual(offered("other", "moot-p1"), [], "other's offer of it is withdrawn too");
+    // CONTROL: other's offer of the same branch at another commit (work on top) stays.
+    const p2 = devOffers("moot-p2");
+    const p2other = otherOffers("moot-p2", p2, true);
+    assert.equal(desolatePush("moot-p2", p2).code, 0);
+    assert.deepEqual(offered("dev", "moot-p2"), []);
+    assert.deepEqual(offered("other", "moot-p2"), [p2other], "another commit: still offered");
+
+    // The same for a raw push.
+    const r1 = devOffers("moot-r1");
+    otherOffers("moot-r1", r1);
+    await rawPush("moot-r1", r1);
+    assert.deepEqual(offered("dev", "moot-r1"), []);
+    assert.deepEqual(offered("other", "moot-r1"), [], "other's offer of it is withdrawn too");
+    const r2 = devOffers("moot-r2");
+    const r2other = otherOffers("moot-r2", r2, true);
+    await rawPush("moot-r2", r2);
+    assert.deepEqual(offered("dev", "moot-r2"), []);
+    assert.deepEqual(offered("other", "moot-r2"), [r2other], "another commit: still offered");
+
+    // A push the forge refused withdraws nothing: the remote's branch moved after the mirror
+    // last saw it (the push names what it moves from: pusher.ts), so nothing was pushed.
+    stack.forge("commit", "acme/widgets", "moot-f", "f.txt", "on the forge\n");
+    const f = devOffers("moot-f", "origin/moot-f");
+    otherOffers("moot-f", f);
+    const moved = stack.forge("commit", "acme/widgets", "moot-f", "g.txt", "moved since\n").trim();
+    const refused = desolatePush("moot-f", f);
+    assert.notEqual(refused.code, 0, refused.stdout);
+    assert.match(refused.stdout, /the remote's moot-f has moved/);
+    assert.equal(forgeRefs("acme/widgets")["moot-f"], moved, "nothing was pushed");
+    assert.deepEqual(offered("dev", "moot-f"), [f], "dev's offer stays");
+    assert.deepEqual(offered("other", "moot-f"), [f], "and other's");
+  });
 });

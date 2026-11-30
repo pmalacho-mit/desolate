@@ -55,6 +55,7 @@ import { FORGE, formatBytes, over } from "../shared/limits.ts";
 import { isBranch, isCommit, isLfsOid, parseRepo } from "../shared/names.ts";
 import { run } from "../shared/run.ts";
 import { printable, tail } from "../shared/text.ts";
+import { forgeAddress } from "./forge-pin.ts";
 import { APPROVAL } from "./keyring.ts";
 import { hold } from "./keyring-client.ts";
 import { GITCONFIG, KEYRING, PINNED_FORGE, PUSHER } from "./layout.ts";
@@ -68,7 +69,6 @@ import type {
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { aBrokenPack, aPack, forgeSaying } from "../.harness/root-forge.ts";
-import type { emptyRoot, writeJsonIn } from "../.harness/root-state.ts";
 
 /** What the pusher takes, from the root's ordinary user (the header, the pack, an LFS object:
  *  not trusted) and from the forge (`advertised`). */
@@ -150,87 +150,6 @@ type Approved = {
   lfs: { count: number; digest: string };
   pubkey: string;
 };
-
-/** The forge's address, from root's own copy (the host writes it, as root): the root's user
- *  cannot aim a push elsewhere. {@link forgeAddress.Reads} {@link forgeAddress.Refuses} */
-export const forgeAddress = (): { user: string; host: string; port: number } => {
-  const f = JSON.parse(fs.readFileSync(PINNED_FORGE.config, "utf8")) as {
-    ssh?: { user?: string; host?: string; port?: number };
-  };
-  const ssh = f.ssh ?? {};
-  if (
-    !/^[a-z_][a-z0-9_-]*$/.test(ssh.user ?? "") ||
-    !/^[A-Za-z0-9.-]+$/.test(ssh.host ?? "") ||
-    !Number.isInteger(ssh.port)
-  )
-    throw new Error("the forge's address is not well formed");
-  return ssh as { user: string; host: string; port: number };
-};
-
-declare namespace forgeAddress {
-  type Fresh = Invoke<typeof emptyRoot>;
-  /** where a push goes is root's copy of the forge (forge-pin.ts), read as three checked words
-   *  @incident 2026-11-12-pusher-parsed-nothing */
-  export type Reads = Given<
-    [
-      Fresh,
-      Invoke<
-        typeof writeJsonIn,
-        [
-          where: "sys",
-          name: "forge.json",
-          value: { kind: "github"; ssh: { user: "git"; host: "github.com"; port: 22 } },
-        ]
-      >,
-    ],
-    Expect<Invoke<typeof forgeAddress>, "=", { user: "git"; host: "github.com"; port: 22 }>
-  >;
-  /** an address that would be read as an ssh option, or carry a second word, is not one */
-  export type Refuses = [
-    Given<
-      [
-        Fresh,
-        Invoke<
-          typeof writeJsonIn,
-          [
-            where: "sys",
-            name: "forge.json",
-            value: { ssh: { user: "-oProxyCommand=sh"; host: "github.com"; port: 22 } },
-          ]
-        >,
-      ],
-      Throws<Invoke<typeof forgeAddress>, "the forge's address is not well formed">
-    >,
-    Given<
-      [
-        Fresh,
-        Invoke<
-          typeof writeJsonIn,
-          [
-            where: "sys",
-            name: "forge.json",
-            value: { ssh: { user: "git"; host: "github.com evil.example"; port: 22 } },
-          ]
-        >,
-      ],
-      Throws<Invoke<typeof forgeAddress>, "the forge's address is not well formed">
-    >,
-    Given<
-      [
-        Fresh,
-        Invoke<
-          typeof writeJsonIn,
-          [
-            where: "sys",
-            name: "forge.json",
-            value: { ssh: { user: "git"; host: "github.com"; port: "22" } },
-          ]
-        >,
-      ],
-      Throws<Invoke<typeof forgeAddress>, "the forge's address is not well formed">
-    >,
-  ];
-}
 
 const sshOptions = (identity: string) => [
   "-F",

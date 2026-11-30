@@ -72,3 +72,25 @@ export const withdrawnAtOnce = async (takers: number, each: number, locked: bool
   await Promise.all(started.map((taker) => taker.ended));
   return (JSON.parse(fs.readFileSync(file, "utf8")) as unknown[]).length;
 };
+
+/** A domain's offers, of acme/app: each a branch at a commit, from its workspace w1. */
+export const offered = (domain: string, offers: [branch: string, commit: string][]) => {
+  const file = path.join(process.env.DESOLATE_ROOT_DOMAINS!, domain, "offers.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const at = "2026-11-16T12:00:00.000Z";
+  const repo = "acme/app";
+  fs.writeFileSync(
+    file,
+    JSON.stringify(
+      offers.map(([branch, commit]) => ({
+        domain,
+        repo,
+        branch,
+        commit,
+        workspace: "w1",
+        lfs: 0,
+        at,
+      })),
+    ),
+  );
+};
