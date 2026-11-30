@@ -60,7 +60,7 @@ _desolate() {
                 if [ "$COMP_CWORD" -eq 2 ]; then words="create $(_desolate_domains)"
                 elif [ "${COMP_WORDS[2]}" = create ]; then if [ "$COMP_CWORD" -gt 3 ]; then words="--title --repo"; fi
                 elif [ "$COMP_CWORD" -eq 3 ]; then words="add show size spawn stats env net secret"
-                elif [ "${COMP_WORDS[3]:-}" = net ] && [ "$COMP_CWORD" -eq 4 ]; then words="show open enforce allow deny allow-internal recommend hold"
+                elif [ "${COMP_WORDS[3]:-}" = net ] && [ "$COMP_CWORD" -eq 4 ]; then words="show open enforce allow deny recommend hold"
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "${COMP_WORDS[4]:-}" = recommend ]; then words="--all"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -eq 4 ]; then words="list set copy on off rm show import"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -gt 5 ]; then

@@ -38,7 +38,13 @@ import type {
   Throws,
 } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../../.harness/refusal.ts";
-import type { emptyRoot, makeDirIn, readJsonIn, writeIn } from "../../.harness/root-state.ts";
+import type {
+  emptyRoot,
+  makeDirIn,
+  readJsonIn,
+  writeIn,
+  writeJsonIn,
+} from "../../.harness/root-state.ts";
 
 const DIR = `${ROOT.state}/proxy`;
 type Running = { socket: string; pid: number; domain: string; workspace: string };
@@ -191,7 +197,6 @@ const policyFile = (domain: string) => path.join(proxyDomainDir(domain), "policy
 export const policy = (domain: string): Policy => ({
   mode: "open",
   hosts: [],
-  internal: [],
   ...readJson<Partial<Policy>>(policyFile(domain), {}),
 });
 
@@ -201,7 +206,6 @@ export const setPolicy = (
     mode?: unknown;
     allow?: unknown;
     deny?: unknown;
-    internal?: unknown;
     held?: unknown;
   },
 ): Policy => {
@@ -228,14 +232,6 @@ export const setPolicy = (
   next.hosts = [...new Set([...next.hosts, ...hosts(change.allow)])]
     .filter((host) => !hosts(change.deny).includes(host))
     .sort();
-  for (const address of Array.isArray(change.internal) ? change.internal : []) {
-    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(String(address)))
-      refuse(
-        `'${String(address)}' is not an IPv4 address`,
-        "name the one internal address this domain may reach",
-      );
-    if (!next.internal.includes(String(address))) next.internal.push(String(address));
-  }
   if (change.held === "default") delete next.heldMiB;
   else if (change.held !== undefined) {
     const held = HELD_MIB.parse(String(change.held));
@@ -256,15 +252,11 @@ declare namespace setPolicy {
   // The domain's directory, as root/proxy-user.sh makes it.
   type Dir = Invoke<typeof makeDirIn, [where: "proxies", name: "domains/acme"]>;
   /** open until enforced; then the hosts allowed (lowercased, without a trailing dot, sorted),
-   *  less those denied; an internal address the person names; kept where the proxies read it */
+   *  less those denied; kept where the proxies read it */
   export type Rules = Given<
     [Fresh, Dir],
     [
-      Expect<
-        Invoke<typeof policy, [domain: "acme"]>,
-        "=",
-        { mode: "open"; hosts: []; internal: [] }
-      >,
+      Expect<Invoke<typeof policy, [domain: "acme"]>, "=", { mode: "open"; hosts: [] }>,
       Expect<
         Invoke<
           typeof setPolicy,
@@ -274,22 +266,39 @@ declare namespace setPolicy {
           ]
         >,
         "=",
-        { mode: "enforce"; hosts: ["*.github.com", "pypi.org", "registry.npmjs.org"]; internal: [] }
+        { mode: "enforce"; hosts: ["*.github.com", "pypi.org", "registry.npmjs.org"] }
       >,
       Expect<
-        Invoke<
-          typeof setPolicy,
-          [domain: "acme", change: { deny: ["pypi.org"]; internal: ["10.0.0.5"] }]
-        >,
+        Invoke<typeof setPolicy, [domain: "acme", change: { deny: ["pypi.org"] }]>,
         "=",
-        { mode: "enforce"; hosts: ["*.github.com", "registry.npmjs.org"]; internal: ["10.0.0.5"] }
+        { mode: "enforce"; hosts: ["*.github.com", "registry.npmjs.org"] }
       >,
       Expect<
         Invoke<typeof readJsonIn, [where: "proxies", name: "domains/acme/policy.json"]>,
         "matches",
-        { mode: "enforce"; internal: ["10.0.0.5"] }
+        { mode: "enforce"; hosts: ["*.github.com", "registry.npmjs.org"] }
       >,
     ]
+  >;
+  /** an internal address is added by no change: one asked for is not taken, and the one the
+   *  file already names (written there by root, as the tests' harness does) is kept */
+  export type Internal = Given<
+    [
+      Fresh,
+      Dir,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "proxies", name: "domains/acme/policy.json", value: { internal: ["10.0.0.5"] }]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof setPolicy,
+        [domain: "acme", change: { mode: "enforce"; internal: ["127.0.0.1"] }]
+      >,
+      "=",
+      { mode: "enforce"; hosts: []; internal: ["10.0.0.5"] }
+    >
   >;
   /** the domain's own bound on a body its secrets proxy holds whole, as a size; and back to
    *  the stack's */
@@ -316,12 +325,12 @@ declare namespace setPolicy {
       Expect<
         Invoke<typeof setPolicy, [domain: "acme", change: { held: "default" }]>,
         "=",
-        { mode: "open"; hosts: []; internal: [] }
+        { mode: "open"; hosts: [] }
       >,
     ]
   >;
-  /** a mode that is not one, a host with a port, a name that is not one, an internal address
-   *  that is not one IPv4 address: refused, and nothing is written */
+  /** a mode that is not one, a host with a port, a name that is not one: refused, and nothing
+   *  is written */
   export type Refuses = Given<
     [Fresh, Dir],
     [
@@ -356,18 +365,6 @@ declare namespace setPolicy {
         >,
         "matches",
         { message: "'*' is not a hostname or a *.wildcard" }
-      >,
-      Expect<
-        Invoke<
-          typeof refusalOf,
-          [f: typeof setPolicy, args: [domain: "acme", change: { internal: ["10.0.0.0/8"] }]]
-        >,
-        "=",
-        {
-          message: "'10.0.0.0/8' is not an IPv4 address";
-          fix: "name the one internal address this domain may reach";
-          code: 1;
-        }
       >,
       Expect<
         Invoke<typeof readJsonIn, [where: "proxies", name: "domains/acme/policy.json"]>,
