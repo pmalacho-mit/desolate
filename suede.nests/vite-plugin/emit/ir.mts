@@ -8,7 +8,14 @@ export type Expr =
   | { kind: "array"; elements: Expr[] }
   | { kind: "object"; entries: [key: string, value: Expr][] }
   // `imported`: a value the test imports as a type (a harness function), re-imported to run
-  | { kind: "name"; name: string; imported?: { from: string; name: string } }
+  // `pending`: a Throws' or a Caught's subject that is an alias started before an AdvanceTimers
+  // (`settled`): it checks that started call, `await <pending>`, not the alias's answer
+  | {
+      kind: "name";
+      name: string;
+      imported?: { from: string; name: string };
+      pending?: string;
+    }
   // awaited only when what it returns is thenable
   // `labels`: what each argument is, as the tuple names it or else the parameter
   | {
@@ -93,8 +100,13 @@ export type Assertion = {
   display: { page: string; meta: Expr | null } | null;
 };
 
-// the `Given` half of a test
-export type Effect = { kind: "effect"; expr: Expr };
+// the `Given` half of a test; `start`: run just before an AdvanceTimers, `call` is
+// started under `name` and awaited once the time has moved (`settled`)
+export type Effect = {
+  kind: "effect";
+  expr: Expr;
+  start?: { name: string; call: Expr };
+};
 
 export type Statement = (Assertion | Effect) & { line: number | null };
 
@@ -109,6 +121,8 @@ export type Param = {
 // a user alias the test reaches: a `const`, or an arrow when generic
 export type Binding = {
   name: string;
+  // its call was started before an AdvanceTimers under this name: declared `await <pending>`
+  pending?: string;
   params: Param[] | null;
   // `Fixture<T, …>` keeps `T`
   annotation: string | null;
@@ -151,6 +165,8 @@ export type TestCase = {
   imports: Map<string, Set<string>>;
   mocks: ModuleMock[];
   setup: Setup[];
+  // as lowered, when `settled` started something: what the author wrote, which the shorthand says
+  written?: TestCase;
 };
 
 export const children = (e: Expr): Expr[] => {
@@ -203,7 +219,188 @@ export const some = (e: Expr, test: (e: Expr) => boolean): boolean =>
 
 // every node that prints `await` says so where it is lowered
 export const awaits = (e: Expr): boolean =>
-  some(e, (n) => "awaited" in n && n.awaited);
+  some(
+    e,
+    (n) => ("awaited" in n && !!n.awaited) || (n.kind === "name" && !!n.pending),
+  );
+
+/** Awaited as a whole, so it can be started now and awaited later: an async call, or a Caught of one. */
+export const startable = (e: Expr): boolean =>
+  (e.kind === "call" || e.kind === "method" || e.kind === "caught") &&
+  !!e.awaited;
+
+/** The same expression, started and not awaited. */
+export const started = (e: Expr): Expr =>
+  startable(e) ? ({ ...e, awaited: false } as Expr) : e;
+
+const aliasName = (e: Expr) =>
+  e.kind === "name" && !e.imported && !e.pending ? e.name : null;
+
+const isAdvance = (s: Statement | undefined) =>
+  s?.kind === "effect" && s.expr.kind === "advanceTimers";
+
+/**
+ * The effects started for fake time, once the test's body is known. An effect
+ * is awaited before the next one runs, but one just before an `AdvanceTimers`
+ * waits on the time that moves, so it is started there and awaited once the
+ * time has moved: an inline async call, or an alias that is (through aliases
+ * that only name another) one of an async call or of a `Caught` of one, when
+ * none of those aliases is declared before the effect. Such an alias is then
+ * declared as `await <pending>` where it is next used, like any alias, and a
+ * `Throws` or `Caught` of it checks the started call itself. A test with
+ * nothing to start is returned as it was lowered.
+ */
+export function settled(t: TestCase): TestCase {
+  if (!t.body.some((s, i) => isAdvance(t.body[i + 1]) && !isAdvance(s)))
+    return t;
+  const byName = new Map(
+    t.bindings.filter((b) => !b.params).map((b) => [b.name, b]),
+  );
+  const taken = new Set(namesIn(t));
+  const fresh = () => {
+    let name = "pending";
+    for (let n = 2; taken.has(name); n++) name = `pending${n}`;
+    taken.add(name);
+    return name;
+  };
+  const before = placed(t);
+  let body = [...t.body];
+  let bindings = [...t.bindings];
+  const chains: Binding[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const s = body[i]!;
+    if (s.kind !== "effect" || isAdvance(s) || !isAdvance(body[i + 1])) continue;
+    if (startable(s.expr)) {
+      body[i] = { ...s, start: { name: fresh(), call: s.expr } };
+      continue;
+    }
+    const chain: Binding[] = [];
+    for (
+      let b = byName.get(aliasName(s.expr) ?? "");
+      b && !chain.includes(b);
+      b = byName.get(aliasName(b.value) ?? "")
+    )
+      chain.push(b);
+    const root = chain.at(-1);
+    const call = root?.value;
+    if (
+      !root ||
+      !call ||
+      aliasName(call) !== null ||
+      !startable(call) ||
+      (call.kind === "caught" && aliasName(call.inner) !== null) ||
+      chain.some((b) => !before[i]!.includes(b))
+    )
+      continue;
+    const name = fresh();
+    body[i] = { ...s, start: { name, call } };
+    // by name: an earlier start has rewritten the bindings into copies
+    bindings = bindings.map((b) =>
+      b.name === root.name ? { ...b, pending: name } : b,
+    );
+    chains.push(...chain);
+    if (call.kind === "caught") continue;
+    // A Throws or a Caught of the alias checks the started call itself, where it
+    // is the whole of what the printer awaits by itself: a Throws' subject, a
+    // Caught that is a statement's own operand, or the whole value of an alias
+    // that takes no parameters. Only that node changes: no call, parameterised
+    // alias or enclosing Caught has its awaited or async changed from lowering.
+    // A Caught of it anywhere else is left as written, and said (`model.mts`).
+    // the chain, and every alias that only names one of it (through others that do): one promise
+    const aliases = new Set(chain.map((b) => b.name));
+    const naming = (b: Binding, seen = new Set<string>()): boolean => {
+      const named = aliasName(b.value);
+      if (named === null || seen.has(b.name)) return false;
+      seen.add(b.name);
+      const next = byName.get(named);
+      return aliases.has(named) || (!!next && naming(next, seen));
+    };
+    for (const b of byName.values())
+      if (!aliases.has(b.name) && naming(b)) {
+        aliases.add(b.name);
+        chains.push(b);
+      }
+    const checked = (e: Expr): Expr =>
+      e.kind === "name" && aliases.has(aliasName(e) ?? "")
+        ? { ...e, pending: name }
+        : e.kind === "caught" &&
+            e.inner.kind === "name" &&
+            aliases.has(aliasName(e.inner) ?? "")
+          ? { ...e, inner: { ...e.inner, pending: name }, awaited: true }
+          : e;
+    body = body.map((st) =>
+      st.kind === "effect"
+        ? st.expr.kind === "caught"
+          ? { ...st, expr: checked(st.expr) }
+          : st
+        : st.condition === "throws"
+          ? {
+              ...st,
+              actual: st.actual.kind === "name" ? checked(st.actual) : st.actual,
+            }
+          : {
+              ...st,
+              actual: st.actual.kind === "caught" ? checked(st.actual) : st.actual,
+              expected:
+                st.expected?.kind === "caught" ? checked(st.expected) : st.expected,
+            },
+    );
+    bindings = bindings.map((b) =>
+      aliases.has(b.name) || b.params || b.value.kind !== "caught"
+        ? b
+        : { ...b, value: checked(b.value) },
+    );
+  }
+  if (!chains.length && body.every((s) => s.kind !== "effect" || !s.start))
+    return t;
+  // an alias of a started call that nothing after it reaches is not declared at all
+  for (let dropped = true; dropped; ) {
+    const kept = { ...t, body, bindings };
+    const used = new Set(namesReached(kept));
+    const count = bindings.length;
+    bindings = bindings.filter(
+      (b) => !chains.some((c) => c.name === b.name) || used.has(b.name),
+    );
+    dropped = bindings.length < count;
+  }
+  return {
+    ...t,
+    body,
+    bindings,
+    written: t,
+  };
+}
+
+/** Every name a test refers to, its own aliases and their parameters included. */
+export const namesIn = (t: TestCase): string[] => {
+  const found: string[] = [];
+  const walk = (e: Expr): void => {
+    if (e.kind === "name") found.push(e.name.split(".")[0]!);
+    children(e).forEach(walk);
+  };
+  for (const b of t.bindings) {
+    found.push(b.name);
+    b.params?.forEach((p) => found.push(p.name));
+  }
+  exprsOfTest(t).forEach(walk);
+  return found;
+};
+
+// the aliases a statement or another alias uses: a started alias's own value is the started call's
+const namesReached = (t: TestCase) => {
+  const found: string[] = [];
+  const walk = (e: Expr) =>
+    some(e, (n) => {
+      const name = aliasName(n);
+      if (name !== null) found.push(name);
+      return false;
+    });
+  t.body.forEach((s) => exprsOf(s).forEach(walk));
+  t.bindings.forEach((b) => {
+    if (!b.pending) dependencies(b).forEach(walk);
+  });
+  return found;
+};
 
 /** What each DSL value is called where a test writes it, and what its printed form needs. */
 export const DSL_KINDS: Partial<
@@ -238,9 +435,55 @@ export const exprsOfTest = (t: TestCase): Expr[] => [
   ...t.setup.flatMap(setupExprs),
 ];
 
+/**
+ * Where each binding is declared: `[i]` holds the ones declared just before the
+ * test's `i`th statement. A binding is declared before the first statement that
+ * uses it, or that uses a binding that does, so an alias among a `Given`'s
+ * effects runs where it stands, in the order the effects are written. One no
+ * statement reaches (only a setup does, or nothing) comes first.
+ */
+export function placed(t: TestCase): Binding[][] {
+  const at = new Map<Binding, number>();
+
+  // dependencies come first in `bindings`, so every dependent is placed before them
+  for (let k = t.bindings.length - 1; k >= 0; k--) {
+    const b = t.bindings[k]!;
+    const uses = (e: Expr) =>
+      some(
+        e,
+        (n) =>
+          n.kind === "name" && !n.imported && !n.pending && n.name === b.name,
+      );
+    const first = t.body.findIndex((s) => exprsOf(s).some(uses));
+    let position = first < 0 ? Infinity : first;
+    for (const later of t.bindings.slice(k + 1))
+      if (dependencies(later).some(uses))
+        position = Math.min(position, at.get(later)!);
+    at.set(b, position);
+  }
+  const out: Binding[][] = Array.from(
+    { length: Math.max(t.body.length, 1) },
+    () => [],
+  );
+  for (const b of t.bindings) {
+    const position = at.get(b)!;
+    out[position === Infinity ? 0 : position]!.push(b);
+  }
+  return out;
+}
+
+// what an alias's declaration evaluates: a started one's is the started call, evaluated before it
+const dependencies = (b: Binding): Expr[] =>
+  b.pending
+    ? []
+    : [
+        ...(b.params ?? []).flatMap((p) => (p.fallback ? [p.fallback] : [])),
+        b.value,
+      ];
+
 export const exprsOf = (s: Statement): Expr[] =>
   s.kind === "effect"
-    ? [s.expr]
+    ? [s.start?.call ?? s.expr]
     : [
         s.actual,
         ...(s.expected ? [s.expected] : []),

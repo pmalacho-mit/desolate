@@ -15,7 +15,9 @@
 // is erased from any build and can only ever run through the generated tests.
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import ts from "@typescript/typescript6";
+import { parseSync } from "vite";
 
 // the library's own TypeScript, so a test's programs are read by the copy that reads them in the library
 export { ts };
@@ -38,7 +40,7 @@ import { expression, shorthand } from "../describe/shorthand.mts";
 import { lookupFor } from "../describe/lookup.mts";
 import { claimOf, fileDocs } from "../describe/model.mts";
 import { behaviorDiff } from "../describe/diff.mts";
-import { projectDocs } from "../describe/project.mts";
+import { projectDocs, staleStubs } from "../describe/project.mts";
 import type { Finding } from "../describe/lint.mts";
 
 import type { EmitContext, EmitInput } from "../vite-plugin/emit/index.mts";
@@ -215,7 +217,9 @@ export const moduleWarnings = (code: string, root?: string): string[] =>
 
 /** The statements `type Subject = …` compiles to, read as a Test node. */
 export const printStatements = (code: string, alias = "Subject"): string[] =>
-  printBody(lowerBody(contextFor(code), typeIn(code, alias), false)).flat();
+  printBody(lowerBody(contextFor(code), typeIn(code, alias), false))
+    .flat()
+    .map((l) => l.code);
 
 /**
  * The `expect` statement alone, for tests about which matcher a condition
@@ -255,6 +259,87 @@ export const printHeader = (code: string, root?: string): string[] =>
  */
 export const minimalForFixture = (fixture: string, testName: string): string =>
   minimalFor(path.join(import.meta.dirname, "fixtures", fixture), testName);
+
+// V8's module-goal parse of each `[name, code]`, in a Node that has the vm modules it needs
+const V8_PARSE = `const vm = require("node:vm"); let input = "";
+process.stdin.on("data", (d) => (input += d)).on("end", () => {
+  const out = [];
+  for (const [name, code] of JSON.parse(input))
+    try { new vm.SourceTextModule(code); } catch (e) { out.push([name, e.message]); }
+  process.stdout.write(JSON.stringify(out));
+});`;
+
+/**
+ * The syntax errors in the tests the printer writes for `code`, each with the
+ * test's name. Each test is parsed on its own, as a module (so `import.meta`
+ * and imports are as in a test file, and one test's error does not hide
+ * another's), twice: by oxc, the parser Vite transforms tests with, which says
+ * where; and, its types stripped, by V8, which runs it, since oxc lets an
+ * `await` in an arrow's parameter default pass. Both refuse an `await` in a
+ * function that is not async, which TypeScript leaves to its checker. A parse
+ * check only: it says nothing of types, nor of what a test does when it runs.
+ * Printing that fails is reported too.
+ */
+export function syntaxErrorsIn(code: string): string[] {
+  let printed: { name: string; text: string }[];
+  try {
+    const { header, tests } = emitTests(inputFor(code));
+    printed = [
+      { name: "(header)", text: header.join("\n") },
+      ...tests.map((t) => ({ name: t.name, text: printTest(t).code })),
+    ];
+  } catch (error) {
+    return [`printing failed: ${(error as Error).message}`];
+  }
+  return syntaxErrorsInPrinted(printed);
+}
+
+/** `syntaxErrorsIn` over printed tests: each `{ name, text }` parsed by oxc, then by V8. */
+export function syntaxErrorsInPrinted(
+  printed: { name: string; text: string }[],
+): string[] {
+  const failed = new Set<string>();
+  const oxc = printed.flatMap(({ name, text }) =>
+    parseSync(`${name}.ts`, text, { lang: "ts", sourceType: "module" }).errors.map(
+      (e) => {
+        failed.add(name);
+        const at = e.labels?.[0]?.start ?? 0;
+        const line = text.slice(0, at).split("\n").length - 1;
+        return `${name}: ${e.message}: ${text.split("\n")[line]?.trim() ?? ""}`;
+      },
+    ),
+  );
+  const stripped = printed.map(({ name, text }) => [
+    name,
+    ts.transpileModule(text, {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        verbatimModuleSyntax: true,
+      },
+    }).outputText,
+  ]);
+  let v8: [name: string, message: string][];
+  try {
+    v8 = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ["--experimental-vm-modules", "--no-warnings", "-e", V8_PARSE],
+        { input: JSON.stringify(stripped), encoding: "utf8" },
+      ),
+    ) as [string, string][];
+  } catch (error) {
+    // a parse that did not run found nothing: it is an error of the check's own
+    return [...oxc, `V8's parse did not run: ${(error as Error).message}`];
+  }
+  // V8's for a test oxc has already said, the same error said less well, are left out
+  return [
+    ...oxc,
+    ...v8
+      .filter(([name]) => !failed.has(name))
+      .map(([name, message]) => `${name}: ${message}`),
+  ];
+}
 
 /** The whole generated module: preamble, then every test. */
 export const printModule = (code: string, root?: string): string =>
@@ -318,3 +403,71 @@ export const projectOf = (code: string) => {
 
 /** The rule each finding broke, in order. */
 export const ruleNames = (findings: Finding[]) => findings.map((f) => f.rule);
+
+// ── time ───────────────────────────────────────────────────────────────────
+
+/** `value`, after a timer of `ms`: an async call that waits on a timer, for fake time to run. */
+export const later = (ms: number, value: string): Promise<string> =>
+  new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+/** A store of its own: `put` keeps a value after a real tick, and answers it; `read` is what it holds now. */
+export const aStore = () => {
+  const held: string[] = [];
+  return {
+    put: async (value: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      held.push(value);
+      return value;
+    },
+    read: () => [...held],
+  };
+};
+
+/** `value`, after a timer of `ms` set when it is made, as a thenable with no `catch` (a `PromiseLike`). */
+export const aThenable = (ms: number, value: string): PromiseLike<string> => {
+  const waiting: ((value: string) => void)[] = [];
+  let done = false;
+  setTimeout(() => {
+    done = true;
+    waiting.splice(0).forEach((ok) => ok(value));
+  }, ms);
+  return {
+    then: (ok?: ((value: string) => unknown) | null) => {
+      if (ok) done ? ok(value) : waiting.push(ok);
+      return undefined as never;
+    },
+  };
+};
+
+/** A rejection with `message`, after a timer of `ms`. */
+export const failsLater = async (ms: number, message: string): Promise<never> => {
+  await later(ms, "");
+  throw new Error(message);
+};
+
+/** The library's own folder, for a test that names one of its files. */
+export const libraryRoot = () => path.dirname(import.meta.dirname);
+
+/** A fixture's file with tests read as a whole project, every file in its folder in the program. */
+export const projectAt = (file: string) => {
+  const abs = path.join(import.meta.dirname, "fixtures", file);
+  const root = path.dirname(abs);
+  return projectDocs({
+    root,
+    files: [abs],
+    program: ts.createProgram(ts.sys.readDirectory(root, [".ts"]), OPTIONS),
+  });
+};
+
+/** The DSL's exports the stub this library writes for consumers lacks. */
+export const templateStubGaps = () => {
+  const library = path.dirname(import.meta.dirname);
+  const program = ts.createProgram(
+    [
+      path.join(library, "templates/optional/nests.d.ts"),
+      path.join(library, "dsl.import.meta.vitest.ts"),
+    ],
+    OPTIONS,
+  );
+  return staleStubs(program, library, library).flatMap((s) => s.missing);
+};

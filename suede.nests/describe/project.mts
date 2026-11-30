@@ -13,6 +13,7 @@ import {
   isExported,
   isFunctionLike,
   statementOf,
+  tagsOf,
   topLevelDeclarations,
 } from "../vite-plugin/emit/declarations.mts";
 import { configFor } from "../vite-plugin/minimal.mts";
@@ -33,7 +34,10 @@ import {
 import { resolved } from "./lookup.mts";
 
 import type { ResultRecord } from "../vite-plugin/reporter.mts";
+import type { Expect, Invoke, Table } from "../dsl.import.meta.vitest.ts";
+import type * as harness from "../_internal/harness.mts";
 import type { FileDocs } from "./model.mts";
+import type { Tag } from "../vite-plugin/emit/ir.mts";
 
 export type Reference = {
   file: string;
@@ -49,7 +53,8 @@ export type HarnessDoc = {
   file: string;
   /** The comment the module opens with: what it stands in for. */
   purpose: string | null;
-  exports: { name: string; doc: string | null; claims: number }[];
+  /** Each function the tests call, its own words and tags (`@standsIn`, `@realIn`), and how many claims call it. */
+  exports: { name: string; doc: string | null; tags: Tag[]; claims: number }[];
 };
 
 export type BoundaryDoc = {
@@ -86,6 +91,13 @@ export type ProjectDocs = {
   }[];
   /** By `claimId(file, name)`, from the last run's `.derived/results.json`. */
   results: Record<string, ResultRecord["state"]>;
+  /**
+   * Each optional-dependency stub in the project (`nests.d.ts`, from
+   * scripts/install-optional-dependency-stub.sh) that lacks some of the DSL's
+   * exports: a test that uses one fails to type-check where suede.nests is not
+   * installed.
+   */
+  staleStubs: { file: string; line: number; missing: string[] }[];
 };
 
 export type ProjectOptions = {
@@ -213,6 +225,57 @@ function usesOf(program: ts.Program, root: string, read: Read[]) {
     harnessUse,
     boundaries: [...boundaries.values()].sort((a, b) => b.claims - a.claims),
   };
+}
+
+const isTypeOnly = (statement: ts.ImportDeclaration | ts.ExportDeclaration) =>
+  ts.isImportDeclaration(statement)
+    ? !!statement.importClause &&
+      (!!statement.importClause.isTypeOnly ||
+        statement.importClause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
+        (!statement.importClause.name &&
+          !!statement.importClause.namedBindings &&
+          ts.isNamedImports(statement.importClause.namedBindings) &&
+          statement.importClause.namedBindings.elements.length > 0 &&
+          statement.importClause.namedBindings.elements.every(
+            (e) => e.isTypeOnly,
+          )))
+    : statement.isTypeOnly;
+
+/**
+ * Every module a module with tests of its own runs: itself, and what it
+ * imports as a value, all the way down. That is the code under test. The tests
+ * also import some of it as a type to call it (a production function setting
+ * up what another's test needs), and that does not make it a harness.
+ */
+function codeUnderTest(program: ts.Program, tested: ts.SourceFile[]) {
+  const options = program.getCompilerOptions();
+  const reached = new Set<string>();
+  const queue = tested.map((s) => s.fileName);
+  while (queue.length) {
+    const file = queue.pop()!;
+    if (reached.has(file)) continue;
+    reached.add(file);
+    const source = program.getSourceFile(file);
+    if (!source) continue;
+    for (const statement of source.statements) {
+      if (
+        !(ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) ||
+        !statement.moduleSpecifier ||
+        !ts.isStringLiteral(statement.moduleSpecifier) ||
+        isTypeOnly(statement)
+      )
+        continue;
+      const resolved = ts.resolveModuleName(
+        statement.moduleSpecifier.text,
+        file,
+        options,
+        ts.sys,
+      ).resolvedModule;
+      if (resolved && !resolved.isExternalLibraryImport)
+        queue.push(resolved.resolvedFileName);
+    }
+  }
+  return reached;
 }
 
 type Candidate = {
@@ -393,10 +456,18 @@ export function projectDocs({
     boundaries: [],
     links: [],
     results: {},
+    staleStubs: [],
   };
   if (filesOnly) return model;
 
   const { harnessUse, boundaries } = usesOf(program, root, read);
+  // a module the tests import as a type to call is a harness, unless it is code under test
+  const underTest = codeUnderTest(
+    program,
+    read.filter((r) => r.docs.claims.length).map((r) => r.source),
+  );
+  for (const file of [...harnessUse.keys()])
+    if (underTest.has(path.resolve(root, file))) harnessUse.delete(file);
   const harnessFiles = new Set(harnessUse.keys());
 
   // every top-level value of a file with tests, so references to the untested are counted too
@@ -460,6 +531,7 @@ export function projectDocs({
           return {
             name,
             doc: declaration ? docTextOf(declaration) : null,
+            tags: declaration ? tagsOf(declaration) : [],
             claims,
           };
         })
@@ -470,5 +542,173 @@ export function projectDocs({
   model.boundaries = boundaries;
   model.links = linksIn(checker, read);
   model.results = readResults(root);
+  model.staleStubs = staleStubs(program, root, library);
   return model;
+}
+
+const STUBBED = ["*/dsl.import.meta.vitest", "*/dsl.import.meta.vitest.ts"];
+
+/** A file of the project under `root`: inside it (not a sibling that shares its name's start), and not a package's. */
+export const isOwn = (root: string, file: string) =>
+  file.startsWith(`${root.replace(/\/$/, "")}/`) &&
+  !file.slice(root.length).split("/").includes("node_modules");
+
+declare namespace isOwn {
+  /** a stub of the project's own; not one beside it, nor one a package ships */
+  export type Under = Table<
+    typeof isOwn,
+    [
+      [args: [root: "/p/app", file: "/p/app/src/nests.d.ts"], expected: true],
+      [args: [root: "/p/app", file: "/p/app-old/nests.d.ts"], expected: false],
+      [
+        args: [root: "/p/app", file: "/p/app/node_modules/lib/nests.d.ts"],
+        expected: false,
+      ],
+    ]
+  >;
+}
+
+// what a module exports at its top level, as written
+const exportedNames = (statements: readonly ts.Statement[]) =>
+  statements.flatMap((st) =>
+    ts.getModifiers(st as ts.HasModifiers)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+    ) &&
+    (ts.isTypeAliasDeclaration(st) ||
+      ts.isInterfaceDeclaration(st) ||
+      ts.isModuleDeclaration(st)) &&
+    ts.isIdentifier(st.name)
+      ? [st.name.text]
+      : [],
+  );
+
+/** The stubs in the program that declare fewer names than the DSL exports, and which. */
+export function staleStubs(
+  program: ts.Program,
+  root: string,
+  library = LIBRARY,
+): ProjectDocs["staleStubs"] {
+  const dsl = program.getSourceFile(
+    path.join(library, "dsl.import.meta.vitest.ts"),
+  );
+  if (!dsl) return [];
+  const exported = [...new Set(exportedNames(dsl.statements))];
+  return program
+    .getSourceFiles()
+    .filter((s) => s.isDeclarationFile && isOwn(root, s.fileName))
+    .flatMap((source) =>
+      source.statements.flatMap((st) => {
+        if (
+          !ts.isModuleDeclaration(st) ||
+          !ts.isStringLiteral(st.name) ||
+          !STUBBED.includes(st.name.text) ||
+          !st.body ||
+          !ts.isModuleBlock(st.body)
+        )
+          return [];
+        const declared = new Set(exportedNames(st.body.statements));
+        const missing = exported.filter((n) => !declared.has(n));
+        return missing.length
+          ? [
+              {
+                file: relativeTo(root, source.fileName),
+                line:
+                  source.getLineAndCharacterOfPosition(st.getStart()).line + 1,
+                missing,
+              },
+            ]
+          : [];
+      }),
+    )
+    .filter(
+      // the two spellings in one stub are one finding
+      (stub, i, all) => all.findIndex((s) => s.file === stub.file) === i,
+    );
+}
+
+declare namespace projectDocs {
+  /**
+   * a harness is a module only the tests reach: store.ts is imported as a type
+   * by the tests and called, as desolate's release/host/signin.ts was, but code
+   * under test imports it as a value, so it is not one (it was listed as one)
+   */
+  export type Harnesses = Expect<
+    Invoke<typeof harness.projectAt, [file: "harnessed/code.ts"]>,
+    "matches",
+    { harnesses: [{ file: "harness.ts" }] }
+  >;
+
+  /**
+   * a consumer's stub that lacks DSL exports the library gained is found, and
+   * which it lacks (desolate's release/nests.d.ts lacked new ones, and the first
+   * test to use one failed where suede.nests is not installed). The control:
+   * the stub this library writes lacks none
+   */
+  export type StaleStub = [
+    Expect<
+      Invoke<typeof harness.projectAt, [file: "stub/code.ts"]>,
+      "matches",
+      {
+        staleStubs: [
+          {
+            file: "nests.d.ts";
+            missing: [
+              "Construct",
+              "Call",
+              "Fixture",
+              "Widen",
+              "FromFile",
+              "Env",
+              "Snapshot",
+              "Nothing",
+              "Throws",
+              "Given",
+              "ExpectGiven",
+              "Mock",
+              "Mocked",
+              "Caught",
+              "Spy",
+              "Calls",
+              "FakeTimers",
+              "AdvanceTimers",
+              "StubEnv",
+              "TempDir",
+              "WriteFile",
+              "Exists",
+              "ListDir",
+              "Repeat",
+              "Table",
+              "Skip",
+              "SkipIfNotFound",
+              "Only",
+              "Todo",
+              "Configure",
+            ];
+          },
+        ];
+      }
+    >,
+    Expect<Invoke<typeof harness.templateStubGaps>, "=", []>,
+  ];
+
+  /** a harness function's tags are carried with it: what it stands in for, and where the real thing is shown */
+  export type HarnessTags = Expect<
+    Invoke<typeof harness.projectAt, [file: "harnessed/code.ts"]>,
+    "matches",
+    {
+      harnesses: [
+        {
+          exports: [
+            {
+              name: "fakeItems";
+              tags: [
+                { name: "standsIn"; text: "store.ts" },
+                { name: "realIn"; text: "T2" },
+              ];
+            },
+          ];
+        },
+      ];
+    }
+  >;
 }

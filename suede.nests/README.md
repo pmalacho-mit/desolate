@@ -329,10 +329,71 @@ declare namespace copy {
 
 `FakeTimers` and `StubEnv` apply to the whole test, as `Mock` does: whatever
 their place among a `Given`'s effects, they come first, and each is undone when
-the test ends. `AdvanceTimers` and `WriteFile` run where they are written. Like
+the test ends, so one variable has one value in a test: a second `StubEnv` of
+the same name is a mistake the printer says where it is written. `AdvanceTimers`
+and `WriteFile` run where they are written. Like
 any alias, a `Spy`, a `TempDir` or a `Caught` named once is one value in a test:
 the code and the expectation hold the same spy, the same directory, the same
 error.
+
+**An alias runs where the test first reaches it.** Among a `Given`'s effects,
+that is where it stands, so `[Invoke<typeof emptyRoot>, Offered]` empties the
+root and then makes the offer, whether `Offered` is written inline or named. An
+alias the effects do not name is reached after them, just before the first
+expectation (or the alias) that uses it. A setup cannot use an alias: setups
+run before any alias is declared, so `StubEnv<"HOME", Home>` with an alias
+`Home` fails with a ReferenceError. Write a setup's value inline.
+
+**Async calls, and fake time.** An alias of an async call is awaited where it
+is declared, like any alias's value, and an effect is awaited before the next
+one runs, so nothing overlaps. The one exception is for fake time: the effect
+just before an `AdvanceTimers` waits on the time it moves, so it is started
+there, the time moved, and only then is it awaited. That effect is an inline
+async call, or an alias of one (through aliases that only name another, or of a
+`Caught` of an inline call) that the test names there first:
+
+```ts
+declare namespace withRetry {
+  type Sent = Invoke<typeof withRetry, [attempt: Flaky]>; // waits 500 ms between tries
+
+  /** a refused connection is asked again, after a pause */
+  export type Retries = Given<
+    [FakeTimers, Sent, AdvanceTimers<1_000>],
+    Expect<Sent, "=", { ok: true }>
+  >;
+}
+```
+
+```ts
+const pending = withRetry(Flaky); // started
+pending.then(undefined, () => {}); // a rejection meanwhile is the test's to see
+await vi.advanceTimersByTimeAsync(1_000);
+const Sent = await pending; // the alias, declared where it is next used
+expect(Sent).toEqual({ ok: true });
+```
+
+The alias is then an ordinary value, usable anywhere an alias is. A `Throws` of
+it (or of an alias that only names it) checks the started call itself, and so
+does a `Caught` of it that is a statement's own operand or the whole of an alias
+of its own (`type E = Caught<Sent>`, then `E["message"]`), so a rejection
+meanwhile is what they see. A `Caught` of it anywhere else (in a parameterised
+alias, a larger expression, a default) catches the alias's value, and the
+printer says so. Before the next statement the call is awaited (or, when only a
+later statement uses it, waited for without throwing, so that one still sees a
+rejection); one that nothing uses again is awaited there, so its rejection fails
+the test. An effect before an `AdvanceTimers` that waits but is not that shape
+(an alias used earlier in the test, a `Caught` of an alias) is said where it is
+written: it would be awaited before the time moves, and hang. An async effect
+that is not directly before an `AdvanceTimers` is awaited where it stands, before
+any time moves. A parameterised alias is a call each time it is named, so naming
+one again after the `AdvanceTimers` is a second call, which waits on time that
+has already moved, as a second inline call would.
+
+Outside that shape an alias of a call that throws (or rejects) throws where it
+is declared, so `Throws<Boom>` with `type Boom = Invoke<typeof boom>` fails the
+test with boom's error rather than checking it, and so does `Caught<Boom>`; the
+printer says so where it is written. Write the call inside the `Throws` or the
+`Caught`: `Throws<Invoke<typeof boom>, …>`, `Caught<Invoke<typeof boom>>`.
 
 A `Throws` matcher's fields beyond `instanceOf`, `name`, `message` and
 `matches` are the error's own, compared as `"matches"` compares:
@@ -434,7 +495,7 @@ read these:
 | -------------------------------------- | ------------------------------------------------------------------------------------- |
 | `@control`                             | this case shows the tests would notice: it passes where the refusals beside it do not |
 | `@standsIn <module>`                   | on a harness function or a test: what it stands in for                                |
-| `@realIn <test or tier>`               | where the real thing (not the stand-in) is shown                                      |
+| `@realIn <test or tier>`               | where the real thing (not the stand-in) is shown; on a harness function, the cards say both beside each use of it |
 | `@principle <id>`, `@requirement <id>` | which principle or requirement the claim is evidence for                              |
 | `@incident <id>`                       | the incident the claim was written to pin                                             |
 
@@ -450,14 +511,23 @@ resolution: rename the test and the editor's rename follows; remove it and
 one model. For each file: the functions its tests are named after (signature,
 JSDoc, tags), and each test as documentation: its words (the alias's, and a
 row's own), its evidence in shorthand, its table cells named as the arguments are,
-whether it shows what is answered or what is refused, and what it leaned on
+whether it shows what is answered or what is refused (refused: every
+assertion in it is a `Throws`, a rejection, or about a `Caught` error; any value
+is an answer, `null`, `false` and `undefined` included, since which of them
+means "refused" is the function's own convention), and what it leaned on
 (harness functions, mocks, setups, the DSL values above). Then what only the
 whole program knows: who calls each function, from where, and whether from
-code, a test or a harness; which harness modules the tests speak through; which
+code, a test or a harness; which harness modules the tests speak through (a
+module the tests import as a type and call, unless it is code under test: one
+with tests of its own, or one such a module imports as a value, however far
+down); which
 modules they replace; and how the last run went, from `.derived/results.json`.
 
-`--exclude` takes globs, as the plugin's `exclude` does. A project that vendors
-this library leaves the library's own tests out; `--self` reads them too.
+`--exclude` takes a glob, as the plugin's `exclude` does, and is written once
+for each: `--exclude 'tests/**' --exclude 'vendor/**'`. A file named for
+`cards` or `lint` that is not there is refused (exit 2), so `--exclude a b`
+does not lint `b` and quietly pass. A project that vendors this library leaves
+the library's own tests out; `--self` reads them too.
 
 ```
 node <path-to-library>/cli.mts docs model [--out file]       # the model, as JSON
@@ -474,12 +544,45 @@ one and one newly skipped are each a guarantee that is gone or different, and
 `--check` exits 1 when there is any, for a CI step or a review that a person
 signs off.
 
+A changed test is one of two things, told apart by its shorthand. Each
+assertion (an `Expect`, a `Throws`, a table row's check) is a claim line; every
+other line (a mock, a setup, an alias, an effect) is what the test sets up. When
+every claim line is exactly as it was, in the same order, and some other line is
+not, the test is listed as **setup changed**: every claim line reads as it did,
+and what those lines stand on changed. That is not necessarily the same claim
+(`size("abcdefgh") → Want` reads the same when `Want = 8` becomes `Want = 9`,
+and so does a control whose refused input became a harmless one), so a person
+approves it as a changed one, and `--check` fails on it. It is listed apart
+because it reads as the same claim: a reader checks what it stands on. Anything
+else is **changed**: a
+claim line that differs (an argument written inline in it counts, since it is
+on that line), one more or fewer, or a printed test that differs where the
+shorthand shows no difference.
+
+Whether a call is awaited is not compared where a value is checked: a function
+that became async gives its test an `await`, and the test checks the same
+value, so it makes the same claim (the type checker holds every caller to the
+new signature). A refusal is compared with its awaits: a throw that became a
+rejection (or back), in a `Throws` or a `Caught`, is **changed**. A guard that
+became async no longer stops a caller that does not await it, and nothing
+checks for the promise that caller drops.
+
+A claim's tags are compared too, as written (`@principle P4`): each one removed
+or added is listed under "Retagged". A removed `@control`, `@principle`,
+`@requirement` or `@incident` is a weaker statement of what the test is evidence
+of, and fails `--check` as a removed claim does. An added tag, and a changed
+`@standsIn` or `@realIn`, is listed for the reader and fails nothing.
+
 **`docs lint`** finds: tests with no words of their own (`missing-claim`), words
-that only say the assertion again (`restates`), `{@link}`s to tests that do not
+that only say the assertion again (`restates`; a harness function's own words
+beside its call are not the assertion), `{@link}`s to tests that do not
 exist (`unresolved-link`), a description that cites some claims and not others
 (`uncited`), a function whose every claim is a refusal and none a
-`@control` (`no-control`), claims that open with a refusal (`refusal-first`),
-and functions called from ten places or more with no claims (`unclaimed-hot`).
+`@control` (`no-control`; not one that never returns, which has no case to
+accept), claims that open with a refusal (`refusal-first`),
+functions called from ten places or more with no claims (`unclaimed-hot`),
+and an optional-dependency stub that lacks some of the DSL's exports
+(`stale-stub`, [below](#keeping-nests-optional-for-consumers)).
 `--check` exits 1 on any finding.
 
 ## Mocking a module
@@ -701,6 +804,13 @@ loose types. TypeScript consults it only when the import does not resolve to a
 file: without nests installed the project compiles and the tests are never
 collected; with nests installed at the imported path the real types win and the
 stub is inert.
+
+The stub names each of the DSL's exports, so when the DSL gains one, a stub
+written before it lacks it, and the first test to use it fails to type-check
+where nests is not installed. `docs lint` compares every stub in the project
+with the DSL and says which exports it lacks (`stale-stub`), with the command
+that writes it again. Nothing rewrites it for you: the stub is yours, committed
+with your code.
 
 ## Scripts
 

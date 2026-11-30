@@ -691,7 +691,8 @@ export type Throws<
 
 /**
  * Run `Effects` (an expression, or a tuple of expressions, evaluated in order
- * purely for their side effects), then evaluate `Then`.
+ * purely for their side effects), then evaluate `Then`. An alias among the
+ * effects runs where it stands, as an inline one does.
  *
  * ```ts
  * export type Rename = Given<
@@ -878,7 +879,9 @@ export type FakeTimers<Now extends string | number | undefined = undefined> =
 
 /**
  * Move fake time forward, running every timer that falls due, as one of a
- * `Given`'s effects. Needs `FakeTimers`.
+ * `Given`'s effects. Needs `FakeTimers`. It runs while the effect just before
+ * it waits: an async call written there (or an alias of one) is started, the
+ * time moved, and only then is the call awaited.
  *
  * ```ts
  * export type Fires = Given<[FakeTimers, Invoke<typeof later, [run: Run]>, AdvanceTimers<1_000>], Expect<Calls<Run>, "isNotEmpty">>;
@@ -891,7 +894,9 @@ export type AdvanceTimers<Ms extends number> = Internal.EffectNode<
 
 /**
  * An environment variable set (or, as `undefined`, unset) for one test, and
- * put back when it ends. Like `Mock`, it applies before the test's code runs.
+ * put back when it ends. Like `Mock`, it applies before the test's code runs,
+ * so a variable has one value in a test: a second `StubEnv` of the same name
+ * is reported where it is written.
  *
  * ```ts
  * export type FakeBackend = Given<

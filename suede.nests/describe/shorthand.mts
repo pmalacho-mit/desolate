@@ -17,7 +17,7 @@
 // `was called with`). A harness function with a JSDoc that names its
 // parameters keeps those words, filled in, as a comment on its line.
 import { printExpr } from "../vite-plugin/emit/print.mts";
-import { awaits } from "../vite-plugin/emit/ir.mts";
+import { awaits, placed } from "../vite-plugin/emit/ir.mts";
 
 import type {
   Assertion,
@@ -459,22 +459,68 @@ const counted = (lines: Line[]): Line[] => {
 const text = ({ code, notes }: Line) =>
   notes.length ? `${code}  // ${notes.join("; ")}` : code;
 
+/**
+ * The lines of a test's shorthand that are its claims: one per assertion (an
+ * `Expect`, a `Throws`, a table row's check), as `shorthand` writes them. Every
+ * other line (a mock, a setup, an alias, an effect) is what the test sets up.
+ */
+export const claimLines = (t: TestCase, lookup: Lookup = () => null) =>
+  t.mode === "test.todo"
+    ? []
+    : t.body.flatMap((s) =>
+        s.kind === "assert"
+          ? [text(line(lookup, (scope) => assertionLine(s, scope)))]
+          : [],
+      );
+
+// A started test read as written, every alias with its call where the test names
+// it, but each statement and alias that is still there as settled: a check of the
+// started call says what it checks (a rejection). `pending` is the printer's.
+const asWritten = ({ written, ...t }: TestCase): TestCase =>
+  written
+    ? {
+        ...written,
+        // a start effect as written (the alias it starts); every other statement as settled
+        body: written.body.map((s, i) => {
+          const now = t.body[i]!;
+          return now.kind === "effect" && now.start ? s : now;
+        }),
+        bindings: written.bindings.map((b) => {
+          const now = t.bindings.find((n) => n.name === b.name);
+          return now && !now.pending ? { ...b, value: now.value } : b;
+        }),
+      }
+    : t;
+
 /** A test, in shorthand: a line per mock, setup, alias, effect and claim, in the order they run. */
 export function shorthand(t: TestCase, lookup: Lookup = () => null): string[] {
+  // what the author wrote: a call started for fake time is the printer's business
+  if (t.written) return shorthand(asWritten(t), lookup);
   if (t.mode === "test.todo") return [];
   const at = (render: (scope: Scope) => string) => line(lookup, render);
-  const effects: Line[] = [];
-  const claims: Line[] = [];
-  for (const s of t.body)
+  const before = placed(t);
+  const body: Line[] = [];
+  let effects: Line[] = [];
+  let checked = false;
+  // each alias where the test first reaches it, as the printed test declares it
+  t.body.forEach((s, i) => {
+    const aliases = before[i]!.map((b) => at((scope) => bindingLine(b, scope)));
+    if (aliases.length) body.push(...counted(effects.splice(0)), ...aliases);
     if (s.kind === "effect")
       effects.push(at((scope) => expression(s.expr, scope)));
-    else claims.push(at((scope) => assertionLine(s, scope)));
+    else {
+      body.push(...counted(effects.splice(0)), at((scope) => assertionLine(s, scope)));
+      checked = true;
+    }
+  });
+  effects = counted(effects);
   return [
     ...t.mocks.map((m) => at(() => mockLine(m))),
     ...t.setup.map((s) => at((scope) => setupLine(s, scope))),
-    ...t.bindings.map((b) => at((scope) => bindingLine(b, scope))),
-    ...counted(effects),
-    ...(claims.length ? claims : [{ code: "// nothing is checked", notes: [] }]),
+    ...(t.body.length ? [] : before[0]!).map((b) => at((scope) => bindingLine(b, scope))),
+    ...body,
+    ...effects,
+    ...(checked ? [] : [{ code: "// nothing is checked", notes: [] }]),
   ].map(text);
 }
 
@@ -515,6 +561,21 @@ declare namespace shorthand {
         "calls(Run).length → 1",
       ],
     ]
+  >;
+
+  type Said = `
+    const say = (what: string) => what;
+    declare namespace say {
+      type Offered = Invoke<typeof say, [what: "offer"]>;
+      export type T = Given<[Invoke<typeof say, [what: "root"]>, Offered], Expect<Offered, "=", "offer">>;
+    }
+  `;
+
+  /** an alias among the effects is written where it runs, after the effects before it */
+  export type InOrder = Expect<
+    Invoke<typeof harness.shorthandOf, [Said, "T"]>,
+    "=",
+    [['say("root")', 'Offered = say("offer")', "Offered", 'Offered → "offer"']]
   >;
 
   type Visits = `
@@ -608,6 +669,55 @@ declare namespace shorthand {
       ],
     ]
   >;
+
+  type Started = `
+    const later = (ms: number, v: string): Promise<string> => new Promise((r) => setTimeout(() => r(v), ms));
+    const fails = async (ms: number, m: string): Promise<never> => { throw new Error(m); };
+    declare namespace later {
+      type F = Invoke<typeof fails, [ms: 10, m: "late"]>;
+      type FF = F;
+      type A = Invoke<typeof later, [ms: 10, v: "done"]>;
+      type AA = A;
+      type C = Caught<F>;
+      export type Unused = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<1, "=", 1>>;
+      export type OfAlias = Given<[FakeTimers, FF, AdvanceTimers<10>], Throws<FF, "late">>;
+      export type Named = Given<[FakeTimers, AA, AdvanceTimers<10>], Expect<AA, "=", "done">>;
+      export type CaughtEffect = Given<[FakeTimers, F, AdvanceTimers<10>, Caught<F>], Expect<1, "=", 1>>;
+      export type Checked = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<C, "matches", { message: "late" }>>;
+    }
+  `;
+
+  /**
+   * a test started for fake time reads as written: every alias with its call,
+   * where the test first names it (the call is under `pending` only in the
+   * printed test; the shorthand had lost F, FF and AA, and moved A). A check
+   * of the started call says what it checks: a rejection (it read "throws",
+   * and "thrown", as the test written with nothing started would)
+   */
+  export type AsWritten = [
+    Expect<Invoke<typeof harness.shorthandOf, [Started, "Unused"]>, "=", [["fakeTimers()","F = fails(ms: 10, m: \"late\")","F","advanceTimers(10)","1 → 1"]]>,
+    Expect<Invoke<typeof harness.shorthandOf, [Started, "OfAlias"]>, "=", [["fakeTimers()","F = fails(ms: 10, m: \"late\")","FF = F","FF","advanceTimers(10)","FF rejects /late/"]]>,
+    Expect<Invoke<typeof harness.shorthandOf, [Started, "Named"]>, "=", [["fakeTimers()","A = later(ms: 10, v: \"done\")","AA = A","AA","advanceTimers(10)","AA → \"done\""]]>,
+    Expect<
+      Invoke<typeof harness.shorthandOf, [Started, "Checked"]>,
+      "=",
+      [
+        [
+          "fakeTimers()",
+          'F = fails(ms: 10, m: "late")',
+          "F",
+          "advanceTimers(10)",
+          "C = rejection(F)",
+          'C matches { message: "late" }',
+        ],
+      ]
+    >,
+    Expect<
+      Invoke<typeof harness.shorthandOf, [Started, "CaughtEffect"]>,
+      "=",
+      [["fakeTimers()", 'F = fails(ms: 10, m: "late")', "F", "advanceTimers(10)", "rejection(F)", "1 → 1"]]
+    >,
+  ];
 }
 
 // ── as Markdown ────────────────────────────────────────────────────────────

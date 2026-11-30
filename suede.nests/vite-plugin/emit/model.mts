@@ -1,7 +1,7 @@
 import ts from "@typescript/typescript6";
 
 import { isFirstPartySpecifier } from "../fork.mts";
-import { awaits } from "./ir.mts";
+import { awaits, children, exprsOfTest, settled } from "./ir.mts";
 import { isCondition } from "./print.mts";
 
 import { docTextOf, tagsIn, tagsOf } from "./declarations.mts";
@@ -897,13 +897,108 @@ function registerSetup(
     return [];
   }
   if (!a0) return [effect(arity(cx, node, 2), line)];
+  const name = literalText(cx, a0);
+  // set before the test's code runs, so a second value for the name is the only one ever seen
+  if (cx.test.setup.some((s) => s.kind === "stubEnv" && s.name === name))
+    cx.warn(node, SECOND_VALUE(name));
   cx.test.setup.push({
     kind: "stubEnv",
-    name: literalText(cx, a0),
+    name,
     value: given(a1) ? lowerExpr(cx, a1) : null,
     line,
   });
   return [];
+}
+
+const SECOND_VALUE = (name: string) =>
+  `\`${name}\` is stubbed twice in one test: a StubEnv applies to the whole test, before its code runs, so only the last value is ever seen. Give each value a test of its own`;
+
+declare namespace throwsAtDeclaration {
+  type Boom = `
+    const boom = async (): Promise<never> => { throw new Error("no"); };
+    declare namespace boom {
+      type Boom = Invoke<typeof boom>;
+      type Again = Boom;
+      type One = 1;
+      type Later<X extends number = 1> = Invoke<typeof boom>;
+      export type Alias = Throws<Boom, "no">;
+      export type OfAlias = Throws<Again, "no">;
+      export type CaughtAlias = Expect<Caught<Boom>, "matches", { message: "no" }>;
+      export type Inline = Throws<Invoke<typeof boom>, "no">;
+      export type Timed = Given<[FakeTimers, Boom, AdvanceTimers<5>], Throws<Boom, "no">>;
+      export type Literal = Throws<One, "no">;
+      export type Parameterised = Throws<Later, "no">;
+      type Named = Boom;
+      export type NamesStarted = Given<
+        [FakeTimers, Named, AdvanceTimers<5>],
+        [Expect<1, "=", 1>, Throws<Named, "no">]
+      >;
+    }
+  `;
+
+  /**
+   * a Throws or a Caught of an alias of a call, through aliases of aliases, is
+   * said where it is written: the alias throws where it is declared (the alias
+   * of an alias and the Caught were not said). The controls: the call inside
+   * the Throws, the alias started before an AdvanceTimers, which Throws does
+   * see (and an alias that only names one started so), an alias of a
+   * literal, and a parameterised alias, called where used
+   */
+  export type Said = Expect<
+    Invoke<typeof harness.moduleWarnings, [Boom]>,
+    "=",
+    [
+      "`Throws<Boom>` names an alias of a call, which runs where the alias is declared: what it throws fails the test before it can be checked. Write the call inside the Throws or the Caught",
+      "`Throws<Again>` names an alias of a call, which runs where the alias is declared: what it throws fails the test before it can be checked. Write the call inside the Throws or the Caught",
+      "`Caught<Boom>` names an alias of a call, which runs where the alias is declared: what it throws fails the test before it can be checked. Write the call inside the Throws or the Caught",
+    ]
+  >;
+
+  type Clash = `
+    const boom = async (): Promise<never> => { throw new Error("no"); };
+    const Boom = 1;
+    declare namespace boom {
+      type Boom = Invoke<typeof boom>;
+      export type Alias = Throws<Boom, "no">;
+    }
+  `;
+
+  /** an alias whose name a value also has is said as written, not as printed (`Boom$`) */
+  export type AsWritten = Expect<
+    Invoke<typeof harness.moduleWarnings, [Clash]>,
+    "=",
+    [
+      "`Throws<Boom>` names an alias of a call, which runs where the alias is declared: what it throws fails the test before it can be checked. Write the call inside the Throws or the Caught",
+    ]
+  >;
+}
+
+declare namespace registerSetup {
+  type Twice = `
+    const kind = () => process.env.BACKEND;
+    declare namespace kind {
+      export type Both = [
+        Given<StubEnv<"BACKEND", "fake">, Expect<Invoke<typeof kind>, "=", "fake">>,
+        Given<StubEnv<"BACKEND", "vz">, Expect<Invoke<typeof kind>, "=", "vz">>,
+      ];
+      export type Two = Given<
+        [StubEnv<"BACKEND", "fake">, StubEnv<"HOME", "/tmp">],
+        Expect<Invoke<typeof kind>, "=", "fake">
+      >;
+    }
+  `;
+
+  /**
+   * a second value for one variable in one test is said where it is written:
+   * the first was silently never seen. The control: two variables are fine
+   */
+  export type SecondValue = Expect<
+    Invoke<typeof harness.moduleWarnings, [Twice]>,
+    "=",
+    [
+      "`BACKEND` is stubbed twice in one test: a StubEnv applies to the whole test, before its code runs, so only the last value is ever seen. Give each value a test of its own",
+    ]
+  >;
 }
 
 const lowerEffect = (cx: EmitContext, e: ts.TypeNode): Statement[] =>
@@ -1336,6 +1431,127 @@ export function lowerAlias(
   decl: ts.TypeAliasDeclaration,
   path: string[] = [],
 ): TestCase[] {
+  const cases = casesOf(cx, decl, path).map(settled);
+  for (const name of new Set(cases.flatMap(throwsAtDeclaration)))
+    cx.warn(decl, THROWS_ALIAS(name));
+  for (const name of new Set(cases.flatMap(unstarted)))
+    cx.warn(decl, UNSTARTED(name));
+  for (const name of new Set(cases.flatMap(uncheckedStart)))
+    cx.warn(decl, UNCHECKED_START(name));
+  return cases;
+}
+
+// an effect just before an AdvanceTimers that waits, yet is not one `settled` could start:
+// it is awaited before the time it waits on moves, and the test hangs
+const unstarted = (t: TestCase) => {
+  const byName = new Map(t.bindings.map((b) => [b.name, b]));
+  return t.body.flatMap((s, i) => {
+    const next = t.body[i + 1];
+    if (
+      s.kind !== "effect" ||
+      s.start ||
+      s.expr.kind !== "name" ||
+      next?.kind !== "effect" ||
+      next.expr.kind !== "advanceTimers"
+    )
+      return [];
+    return waits(s.expr.name) ? [written(s.expr.name)] : [];
+  });
+  // through the aliases it names or catches, to an async call had where it is declared
+  function waits(name: string, seen = new Set<string>()): boolean {
+    const b = byName.get(name);
+    if (!b || b.pending || seen.has(name)) return false;
+    seen.add(name);
+    const v = b.value;
+    const named =
+      v.kind === "name" ? v : v.kind === "caught" && v.inner.kind === "name" ? v.inner : null;
+    return awaits(v) || (!!named && !named.pending && waits(named.name, seen));
+  }
+};
+
+// a Caught of a started alias that `settled` did not make a check of the started call: the
+// alias is had as a value, awaited where it is declared, so a rejection fails the test first
+const uncheckedStart = (t: TestCase) => {
+  const byName = new Map(t.bindings.map((b) => [b.name, b]));
+  const started = (name: string, seen = new Set<string>()): boolean => {
+    const b = byName.get(name);
+    if (!b || seen.has(name)) return false;
+    seen.add(name);
+    return (
+      !!b.pending ||
+      (b.value.kind === "name" &&
+        !b.value.pending &&
+        started(b.value.name, seen))
+    );
+  };
+  const found: string[] = [];
+  const walk = (e: Expr): void => {
+    if (
+      e.kind === "caught" &&
+      e.inner.kind === "name" &&
+      !e.inner.pending &&
+      started(e.inner.name)
+    )
+      found.push(written(e.inner.name));
+    children(e).forEach(walk);
+  };
+  exprsOfTest(t).forEach(walk);
+  return found;
+};
+
+const UNCHECKED_START = (name: string) =>
+  `\`Caught<${name}>\` is not where a started call can be checked (it is inside a parameterised alias, a larger expression or a default): ${name}, started before the AdvanceTimers, is had there as its value, awaited where it is declared, so a rejection fails the test before it is caught. Check a started alias with Throws<${name}>, or with Caught<${name}> as the statement's own operand or as an alias of its own (type E = Caught<${name}>, then E["message"])`;
+
+const UNSTARTED = (name: string) =>
+  `\`${name}\` waits on the time the AdvanceTimers after it moves, but is awaited before it: only an alias of an async call (or of a Caught of one, written inline), named here first, is started there. Write the call inline in the alias, or inline here`;
+
+// `Throws<Boom>` or `Caught<Boom>` with `type Boom = Invoke<…>` (or an alias of it): the call
+// runs where Boom is declared, before either can check it
+const throwsAtDeclaration = (t: TestCase) => {
+  const byName = new Map(
+    t.bindings.filter((b) => !b.params).map((b) => [b.name, b]),
+  );
+  // a subject that checks a started call (`pending`) is not one had where it is declared
+  const nameOf = (e: Expr) =>
+    e.kind === "name" && !e.imported && !e.pending ? e.name : null;
+  // through aliases of aliases, to an alias of a call that is had where it is declared
+  const callAt = (name: string | null) => {
+    const seen = new Set<string>();
+    for (let b = name === null ? undefined : byName.get(name); b; ) {
+      // a started alias is said by `uncheckedStart`
+      if (seen.has(b.name) || b.pending) return false;
+      seen.add(b.name);
+      const next = nameOf(b.value);
+      if (next === null)
+        return ["call", "method", "construct"].includes(b.value.kind);
+      b = byName.get(next);
+    }
+    return false;
+  };
+  const found: string[] = [];
+  for (const s of t.body)
+    if (s.kind === "assert" && s.condition === "throws" && callAt(nameOf(s.actual)))
+      found.push(`Throws<${written(nameOf(s.actual)!)}>`);
+  const walk = (e: Expr): void => {
+    if (e.kind === "caught" && callAt(nameOf(e.inner)))
+      found.push(`Caught<${written(nameOf(e.inner)!)}>`);
+    children(e).forEach(walk);
+  };
+  exprsOfTest(t).forEach(walk);
+  return found;
+};
+
+// an alias whose name clashes with a value is printed with a `$`; the diagnostic says it as written
+const written = (name: string) => name.replace(/\$$/, "");
+
+const THROWS_ALIAS = (written: string) =>
+  `\`${written}\` names an alias of a call, which runs where the alias is declared: what it throws fails the test before it can be checked. Write the call inside the Throws or the Caught`;
+
+function casesOf(
+  cx: EmitContext,
+  decl: ts.TypeAliasDeclaration,
+  path: string[],
+): TestCase[] {
   cx.resetTest();
   const alias = decl.name.text;
   const line = cx.lineOf(decl);
@@ -1486,6 +1702,31 @@ declare namespace lowerAlias {
     Invoke<typeof harness.printAlias, [Setups, "Fake"]>,
     "=",
     'test("kind > Fake", () => {\n  vi.stubEnv("BACKEND", "fake");\n  vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00.000Z") });\n  onTestFinished(() => { vi.useRealTimers(); });\n  onTestFinished(() => { vi.unstubAllEnvs(); });\n  kind();\n  const actual = kind();\n  const expected = "fake";\n  expect(actual).toEqual(expected);\n});'
+  >;
+
+  type Effects = `
+    const said: string[] = [];
+    const say = (what: string) => { said.push(what); };
+    declare namespace say {
+      type Offered = Invoke<typeof say, [what: "offer"]>;
+      type Seen = Invoke<typeof say, [what: "seen"]>;
+      export type InOrder = Given<
+        [Invoke<typeof say, [what: "root"]>, Offered],
+        Expect<Seen, "=", undefined>
+      >;
+    }
+  `;
+
+  /**
+   * the effects run in the order they are written, an alias among them where it
+   * stands; an alias the effects never name is reached after them, where it is
+   * first used (an alias was declared at the top of the test, so `Offered` ran
+   * before the `say("root")` written ahead of it)
+   */
+  export type EffectsInOrder = Expect<
+    Invoke<typeof harness.printAlias, [Effects, "InOrder"]>,
+    "=",
+    'test("say > InOrder", () => {\n  say("root");\n  const Offered = say("offer");\n  Offered;\n  const Seen = say("seen");\n  expect(Seen).toEqual(undefined);\n});'
   >;
 
   /** `Todo` has no body at all */

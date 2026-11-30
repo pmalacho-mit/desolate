@@ -1,6 +1,9 @@
 // What a reader of the docs would trip on, said where it is written. Every
 // finding is a suggestion about the words: none of them is a failing test.
+import path from "node:path";
+
 import { claimWords, groupClaims, qualifiedName } from "./model.mts";
+import { LIBRARY } from "../vite-plugin/discovery.mts";
 
 import type { ClaimDoc } from "./model.mts";
 import type { ProjectDocs } from "./project.mts";
@@ -21,7 +24,8 @@ export type Rule =
   | "uncited"
   | "no-control"
   | "refusal-first"
-  | "unclaimed-hot";
+  | "unclaimed-hot"
+  | "stale-stub";
 
 const STOP = new Set(
   "a an the of to is are be it its and or in on for with as by at not no that this what which".split(
@@ -75,13 +79,24 @@ declare namespace restatement {
 
 const RESTATES = 0.8;
 
+// a line's `// …` is a harness function's own words, filled in: not what the test checks
+const ownCode = (line: string) => line.replace(/  \/\/ .*$/, "");
+
+// a function that never returns has no case to accept: every claim of it is a refusal by nature
+const neverReturns = (signature: string) => /\): never$/.test(signature);
+
 const HOT = 10;
 
 const at = (file: string, c: ClaimDoc) => ({ file, line: c.line });
 
+// the command that writes the stub again, from where it is run
+const stubCommand = (root: string, stub: string) =>
+  `bash ${path.relative(process.cwd(), path.join(LIBRARY, "scripts/install-optional-dependency-stub.sh")) || "."} ${path.relative(process.cwd(), path.join(root, path.dirname(stub))) || "."}`;
+
 /** Findings over a project's docs. */
 export function lint(
-  project: Pick<ProjectDocs, "files" | "links" | "unclaimed">,
+  project: Pick<ProjectDocs, "files" | "links" | "unclaimed"> &
+    Partial<Pick<ProjectDocs, "root" | "staleStubs">>,
 ): Finding[] {
   const out: Finding[] = [];
   for (const f of project.files) {
@@ -96,7 +111,7 @@ export function lint(
           rule: "missing-claim",
           message: `${c.row === null ? c.name : qualifiedName(c).replaceAll(".", " > ")} has no /** … */ saying what it shows`,
         });
-      else if (words && restatement(words, c.shorthand) >= RESTATES)
+      else if (words && restatement(words, c.shorthand.map(ownCode)) >= RESTATES)
         out.push({
           ...at(f.file, c),
           rule: "restates",
@@ -108,6 +123,7 @@ export function lint(
       const kinds = claims.map((c) => c.kind);
       if (
         kinds.length &&
+        !neverReturns(s.signature) &&
         kinds.every((k) => k === "refuses") &&
         !claims.some((c) => c.tags.some((t) => t.name === "control"))
       )
@@ -148,6 +164,13 @@ export function lint(
       rule: "unresolved-link",
       message: `{@link ${l.target}} names nothing: a claim renamed or removed?`,
     });
+  for (const stub of project.staleStubs ?? [])
+    out.push({
+      file: stub.file,
+      line: stub.line,
+      rule: "stale-stub",
+      message: `declares no ${stub.missing.join(", ")}: the DSL exports them now, and a test that uses one fails to type-check where suede.nests is not installed. Write the stub again: ${stubCommand(project.root ?? process.cwd(), stub.file)}`,
+    });
   for (const u of project.unclaimed.filter((u) => u.callers >= HOT))
     out.push({
       file: u.file,
@@ -170,16 +193,60 @@ declare namespace lint {
           /** parsePort 81 is 81 */
           export type Again = Expect<Invoke<typeof parsePort, [t: "81"]>, "=", 81>;
         }
-        export const refuse = (t: string): never => { throw new Error(t); };
+        export const refuse = (t: string): number => { if (t) throw new Error(t); return 0; };
         declare namespace refuse {
-          /** it never returns */
+          /** anything is refused */
           export type Throws_ = Throws<Invoke<typeof refuse, [t: "x"]>>;
+        }
+        export const stop = (t: string): never => { throw new Error(t); };
+        declare namespace stop {
+          /** it never returns, so there is no case it accepts to show */
+          export type Throws_ = Throws<Invoke<typeof stop, [t: "x"]>>;
         }
       `,
     ]
   >;
 
-  /** each rule, where the reader would trip */
+  /**
+   * words that say again what a harness function says of itself (its own
+   * JSDoc, written beside its call) do not restate what the test checks: 4 of
+   * desolate's restates findings were such
+   */
+  export type HarnessWords = Expect<
+    Invoke<
+      typeof harness.ruleNames,
+      [
+        findings: Invoke<
+          typeof lint,
+          [project: Invoke<typeof harness.projectAt, [file: "harnessed/code.ts"]>]
+        >,
+      ]
+    >,
+    "excludes",
+    "restates"
+  >;
+
+  /** a stub that lacks the DSL's newer exports is said, with the command that writes it again */
+  export type StaleStub = Expect<
+    Invoke<
+      typeof lint,
+      [project: Invoke<typeof harness.projectAt, [file: "stub/code.ts"]>]
+    >,
+    "matches",
+    [
+      {
+        file: "nests.d.ts";
+        line: 2;
+        rule: "stale-stub";
+        message: "declares no Construct, Call, Fixture, Widen, FromFile, Env, Snapshot, Nothing, Throws, Given, ExpectGiven, Mock, Mocked, Caught, Spy, Calls, FakeTimers, AdvanceTimers, StubEnv, TempDir, WriteFile, Exists, ListDir, Repeat, Table, Skip, SkipIfNotFound, Only, Todo, Configure: the DSL exports them now, and a test that uses one fails to type-check where suede.nests is not installed. Write the stub again: bash scripts/install-optional-dependency-stub.sh _internal/fixtures/stub";
+      },
+    ]
+  >;
+
+  /**
+   * each rule, where the reader would trip; a function that never returns
+   * (`stop`) is not asked for a case it accepts, since it has none
+   */
   export type Rules = Expect<
     Invoke<
       typeof harness.ruleNames,

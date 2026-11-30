@@ -2,6 +2,7 @@
 // for a whole project by `cli.mts docs model` (project.mts), which adds what
 // only the whole program knows: who calls what.
 import ts from "@typescript/typescript6";
+import { createHash } from "node:crypto";
 
 import { printExpr, printTest } from "../vite-plugin/emit/print.mts";
 import { children, DSL_KINDS, exprsOfTest } from "../vite-plugin/emit/ir.mts";
@@ -13,7 +14,7 @@ import {
   tagsOf,
   topLevelDeclarations,
 } from "../vite-plugin/emit/declarations.mts";
-import { shorthand } from "./shorthand.mts";
+import { claimLines, shorthand } from "./shorthand.mts";
 import { lookupFor } from "./lookup.mts";
 
 import type { EmitInput } from "../vite-plugin/emit/index.mts";
@@ -22,7 +23,8 @@ import type { Lookup } from "./shorthand.mts";
 import type { Expect, Invoke, Table } from "../dsl.import.meta.vitest.ts";
 import type * as harness from "../_internal/harness.mts";
 
-export const MODEL_VERSION = 1;
+// 2: a claim's checks and fingerprint, harness exports' tags, the project's stale stubs
+export const MODEL_VERSION = 2;
 
 /** What every join between a claim and its run, its diff or its links goes by. */
 export const claimId = (file: string, name: string) => `${file} > ${name}`;
@@ -45,12 +47,21 @@ export type ClaimDoc = {
   rowDoc: string | null;
   tags: Tag[];
   mode: TestCase["mode"];
-  /** A test of what is refused (a throw, a null, a false), or of what is answered. */
+  /** A test of what is refused (a throw, a rejection, a caught error), or of what is answered (any value). */
   kind: "refuses" | "answers";
   /** The evidence: the test Vitest runs, without the words above it. */
   code: string;
+  /**
+   * What a diff compares two readings of the test by: its code printed with
+   * every `await` left out, hashed. A function that became async is checked for
+   * the same value, so its test makes the same claim. A refusal keeps its
+   * awaits: a throw that became a rejection is a different claim.
+   */
+  fingerprint: string;
   /** The evidence in shorthand: what the printed test sets up, does and checks, a line of code each. */
   shorthand: string[];
+  /** The lines of `shorthand` that are claims, one per assertion; the rest are what the test sets up. */
+  checks: string[];
   /** A table row's call, cell by cell, for a docs table. */
   cells: {
     args: [label: string | null, value: string][];
@@ -132,10 +143,12 @@ const valueOf = (e: Expr, bindings: Binding[]): Expr => {
   }
 };
 
-const REFUSING_VALUES = ["null", "false", "undefined"];
-
-// a refusal is what a guard says: it throws, or answers null or false; a claim
-// that also shows what is answered is about the answer, so every assertion has to refuse
+// a refusal is a throw (or a rejection): the one thing a function does that is
+// unmistakably refusing. A value is an answer, null, false and undefined
+// included, since which of them refuses depends on the function: `slugRefusal`
+// answers null to accept, `isInternal` false for the usual address, a function
+// that returns nothing undefined every time. A claim that also shows what is
+// answered is about the answer, so every assertion has to refuse
 const isRefusal = (t: TestCase) => {
   const asserted = t.body.filter((s) => s.kind === "assert");
   return (
@@ -143,17 +156,13 @@ const isRefusal = (t: TestCase) => {
     asserted.every(
       (s) =>
         s.condition === "throws" ||
-        s.condition === "falsy" ||
-        valueOf(s.actual, t.bindings).kind === "caught" ||
-        (s.condition === "=" &&
-          s.expected?.kind === "literal" &&
-          REFUSING_VALUES.includes(s.expected.source)),
+        valueOf(s.actual, t.bindings).kind === "caught",
     )
   );
 };
 
 declare namespace isRefusal {
-  /** a throw, a null and a false are refusals; a value is an answer */
+  /** a throw is a refusal; a value is an answer */
   export type Kinds = Table<
     typeof harness.claimKind,
     [
@@ -164,12 +173,32 @@ declare namespace isRefusal {
         ],
         expected: "refuses",
       ],
+      /**
+       * null, false and undefined are answers: which of them refuses is the
+       * function's to say, and `slugRefusal` answers null to accept (35 of
+       * desolate's refusal-first findings were functions like it, read inverted)
+       */
       [
         args: [
-          source: 'const f = (x: string) => null;\ndeclare namespace f { export type T = Expect<Invoke<typeof f, [x: ""]>, "=", null>; }',
+          source: 'const slugRefusal = (x: string): string | null => (x ? null : "empty");\ndeclare namespace slugRefusal { export type T = Expect<Invoke<typeof slugRefusal, [x: "a"]>, "=", null>; }',
           alias: "T",
         ],
-        expected: "refuses",
+        expected: "answers",
+      ],
+      [
+        args: [
+          source: 'const isInternal = (x: string) => x === "10.0.0.1";\ndeclare namespace isInternal { export type T = Expect<Invoke<typeof isInternal, [x: "8.8.8.8"]>, "=", false>; }',
+          alias: "T",
+        ],
+        expected: "answers",
+      ],
+      /** a function that returns nothing answers undefined every time: `ownDirectory > Made` */
+      [
+        args: [
+          source: 'const made = (x: string): void => { if (!x) throw new Error("no"); };\ndeclare namespace made { export type T = Expect<Invoke<typeof made, [x: "a"]>, "=", undefined>; }',
+          alias: "T",
+        ],
+        expected: "answers",
       ],
       [
         args: [
@@ -219,6 +248,29 @@ function harnessOf(t: TestCase): ClaimDoc["uses"]["harness"] {
   return [...found.values()];
 }
 
+// every call as if it answered at once: AdvanceTimers is awaited in both readings alike
+// A refusal is the exception: a guard that became async, called for effect by
+// a caller that does not await it, no longer stops anything, and nothing checks
+// for the floating promise. So what a Throws calls, and a Caught, keep theirs.
+const unawaited = <T,>(value: T): T => {
+  if (Array.isArray(value)) return value.map(unawaited) as T;
+  if (!value || typeof value !== "object" || value instanceof Map) return value;
+  const kind = (value as { kind?: string }).kind;
+  if (kind === "caught") return value;
+  const refusal =
+    kind === "assert" && (value as { condition?: string }).condition === "throws";
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => [
+      key,
+      key === "awaited" && kind !== "advanceTimers"
+        ? false
+        : refusal && key === "actual"
+          ? v
+          : unawaited(v),
+    ]),
+  ) as T;
+};
+
 /** One test, as documentation. */
 export function claimOf(t: TestCase, file: string, lookup: Lookup): ClaimDoc {
   return {
@@ -234,7 +286,12 @@ export function claimOf(t: TestCase, file: string, lookup: Lookup): ClaimDoc {
     mode: t.mode,
     kind: isRefusal(t) ? "refuses" : "answers",
     code: printTest({ ...t, doc: null, rowDoc: null }).code,
+    fingerprint: createHash("sha256")
+      .update(printTest(unawaited({ ...t, doc: null, rowDoc: null })).code)
+      .digest("hex")
+      .slice(0, 16),
     shorthand: shorthand(t, lookup),
+    checks: claimLines(t, lookup),
     cells: cellsOf(t),
     uses: {
       harness: harnessOf(t),
@@ -398,7 +455,7 @@ declare namespace fileDocs {
         {
           doc: "suffixes are read";
           rowDoc: "anything else is not memory";
-          kind: "refuses";
+          kind: "answers";
           tags: [{ name: "control"; text: "" }];
           shorthand: ['parseMemory("lots") → null'];
           cells: {
