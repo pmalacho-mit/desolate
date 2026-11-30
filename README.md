@@ -56,7 +56,8 @@ replaced v2 (containers on a sysbox daemon in one Colima VM), and its `release/`
 - For developing it (from inside a desolate workspace), and what has and has not been tested:
   [`AGENTS.md`](AGENTS.md) and [`release/docs/developing-desolate.md`](release/docs/developing-desolate.md).
 - What was decided along the way, with the measurements: [`docs/v3/decisions.md`](docs/v3/decisions.md).
-- v2 is in history at `4f32c77`. What v3 has not ported from it, with v2's files: [`docs/v3/spec-progress.md`](docs/v3/spec-progress.md#not-ported-from-v2-and-where-it-is).
+- v2 is in history at `4f32c77`. What v3 did not port from it, with v2's files, is in the
+  first pass's progress notes, in history at `fd5107b6` (`docs/v3/spec-progress.md`).
 
 ## At a glance
 
@@ -87,17 +88,20 @@ tests/v3/          the tiers: t1 (unit), t2 (end to end, containers), t4 (real V
 tests/probes/v3/   Phase 0 probes to run on a Mac
 suede.nests/       the in-source tests' DSL and Vitest plugin (a development dependency; release/.harness has their conventions)
 suede.vsix.format-on-save/  has the editor format a file as on save, from the command line (a development dependency)
-docs/v3/           the decisions, progress against the spec, and the first pass's handoff (a record)
+docs/v3/           what was decided and measured, the limits' contracts, Phase 0's probe results
 .devcontainer/     this repository's devcontainer, for developing desolate in a desolate workspace
 ```
 
 ```bash
 npm install              # TypeScript, Vitest and Prettier, for T1
-make test                # T1: seconds, anywhere
+make test                # T1: about two minutes, anywhere
 make format              # Prettier over the TypeScript, as the editor does on save
-make e2e-fast            # T2: minutes; needs Docker and the base image (tests/v3/README.md)
-make e2e-slow            # T4: the boundary tests on the Mac's own VMs (vz); about 5 minutes
+make e2e-fast            # T2: end to end in containers; needs Docker and the base image
+make e2e-slow            # T4: the boundary tests on the Mac's own VMs (vz)
 ```
+
+How long each tier takes, what it needs, and how to run one test: [`tests/v3/README.md`](tests/v3/README.md).
+A map of the code: [`release/docs/developing-desolate.md`](release/docs/developing-desolate.md#a-map-of-the-code).
 
 Three conventions the code holds to, all load-bearing:
 

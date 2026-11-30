@@ -120,8 +120,9 @@ To report a problem, send:
 - `git -C ~/desolate log -1 --format=%h` (which desolate you are on);
 - for a workspace problem, `desolate list` and the workspace's name.
 
-desolate's logs are in `~/.desolate/logs`. Do not send `~/.desolate` itself: it holds your
-clones, and the root VM's disk holds your keys.
+desolate's logs on the Mac are in `~/.desolate/logs`; its VMs' are inside them
+([where](developing-desolate.md#reading-a-stacks-logs)). Do not send `~/.desolate` itself: it
+holds your clones, and the root VM's disk holds your keys.
 
 ## Updating, and leaving
 

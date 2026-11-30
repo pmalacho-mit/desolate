@@ -1,6 +1,6 @@
 #!/bin/bash
-# desolate v3's tests, by tier (move-to-vms.md section 13.2). Test names carry their tier,
-# and a T2 test is never taken as proof of a boundary.
+# desolate v3's tests, by tier (tests/v3/README.md: what each proves, how long it takes, what
+# it needs). Test names carry their tier, and a T2 test is never taken as proof of a boundary.
 #
 #   tests/v3/run.sh t1 [<file>...]
 #                           static and unit, anywhere, no Docker; or only the files named:
@@ -162,7 +162,7 @@ t1() {
 docker_ready() {
   [ "$(id -u)" != 0 ] || need "the end-to-end tiers refuse to run as root: the stack's unprivileged user would be root, and nothing about users could be tested" "run as an ordinary user who can use Docker"
   docker info >/dev/null 2>&1 || need "no Docker daemon answers (the stand-in forge and the fake backend run in containers)" "start Docker, and make sure this user can reach it"
-  docker image inspect desolate/base:latest >/dev/null 2>&1 || need "the base image desolate/base:latest is not in Docker's image store" "sudo release/image/build.sh --out <dir>   (on Linux; it imports the image)"
+  docker image inspect desolate/base:latest >/dev/null 2>&1 || need "the base image desolate/base:latest is not in Docker's image store" "docker build -t desolate/base:latest -f release/image/Dockerfile release"
   # What the fake backend relies on in every request to its root: a command run with `-i`
   # still delivers what it prints after its input has ended. A relay that closes early (see
   # DOCKER_HOST above) loses it, and every suite then fails in its setup with a lost answer.

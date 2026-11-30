@@ -1,8 +1,9 @@
 // T1. The host's daemon, and the root's services, restart when the code they run has
-// changed. The host's daemon restarts itself when the code it runs has changed (daemon.ts, codeOf:
-// a hash of host/, host/vm/ and shared/). That holds only while everything it imports lives
-// there: an import from elsewhere would be served from old code after an update (the origin
-// gate once lived in workspace/, and the approval page's checks with it).
+// changed. The host's daemon restarts itself when the code it runs has changed
+// (daemon-client.ts, codeOf: a hash of host/, host/vm/ and shared/). That holds only while
+// everything it imports lives there: an import from elsewhere would be served from old code
+// after an update (the origin gate once lived in workspace/, and the approval page's checks
+// with it).
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
