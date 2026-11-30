@@ -577,8 +577,10 @@ export const proxyStops = (
 // ------------------------------------------------------------------ the pusher's log
 /** The root's end of the pusher's log (daemon.ts, PUSHER_WATCH), run with this node on a log
  *  in this test file's home (`rotated`: the name it reads a rotated log from), told to start
- *  where the log ends. What it says, each as it comes; `stop` and `go` pause and resume it,
- *  so that what is written meanwhile is found all at once. */
+ *  where the log ends. What it says, each as it comes; `stop` ends it, and `go` starts another
+ *  told where the last left off, as the daemon's follower opens a session again: what is
+ *  written between is found all at once. (Not SIGSTOP: a process goes on for a moment after
+ *  kill(2) returns, and one that read the log in that moment read what the test wrote next.) */
 const pusherLogRun = async (
   program: string,
   rotatedName = "pusher.log.1",
@@ -591,26 +593,46 @@ const pusherLogRun = async (
   // Where the log is rotated to (the root's log writer's `.1`), and where the program reads it.
   const rotated = path.join(dir, "pusher.log.1");
   if (begun !== null) fs.writeFileSync(file, begun);
-  const child = spawn(process.execPath, ["-e", program, file, path.join(dir, rotatedName), most], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  onTestFinished(() => void child.kill("SIGKILL"));
   const said: Record<string, unknown>[] = [];
-  let rest = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    rest += chunk;
-    for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
-      said.push(JSON.parse(rest.slice(0, end)) as Record<string, unknown>);
-      rest = rest.slice(end + 1);
-    }
-  });
-  /** Until it has said `count` in all, or 5 s. */
-  const until = async (count: number) => {
-    for (let waited = 0; said.length < count && waited < 5000; waited += 20)
-      await new Promise((resolve) => setTimeout(resolve, 20));
+  const heard = new Set<() => void>();
+  const start = (from: Record<string, unknown>) => {
+    const child = spawn(
+      process.execPath,
+      ["-e", program, file, path.join(dir, rotatedName), most],
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+      },
+    );
+    onTestFinished(() => void child.kill("SIGKILL"));
+    let rest = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      rest += chunk;
+      for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+        said.push(JSON.parse(rest.slice(0, end)) as Record<string, unknown>);
+        rest = rest.slice(end + 1);
+      }
+      for (const check of heard) check();
+    });
+    child.stdin.write(`${JSON.stringify(from)}\n`);
+    return child;
   };
-  child.stdin.write(`${JSON.stringify({ gen: 0, inode: "", from: -1 })}\n`);
+  /** Until it has said `count` in all (or what `count` looks for), or 5 s. */
+  const until = (count: number | ((said: Record<string, unknown>[]) => boolean)) =>
+    new Promise<void>((resolve) => {
+      const done = () => (clearTimeout(timer), heard.delete(check), resolve());
+      const check = () =>
+        void ((typeof count === "number" ? said.length >= count : count(said)) && done());
+      const timer = setTimeout(done, 5000);
+      heard.add(check);
+      check();
+    });
+  const end = () => {
+    const ended = new Promise((resolve) => child.once("close", resolve));
+    child.stdin.end();
+    return ended;
+  };
+  let child = start({ gen: 0, inode: "", from: -1 });
   if (begun !== null) await until(1);
   const rotate = (rest: string) => {
     fs.renameSync(file, rotated);
@@ -623,17 +645,16 @@ const pusherLogRun = async (
     ask: (asked: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(asked)}\n`),
     until,
     rotate,
-    stop: () => child.kill("SIGSTOP"),
-    go: () => child.kill("SIGCONT"),
-    end: () => {
-      const ended = new Promise((resolve) => child.once("close", resolve));
-      child.stdin.end();
-      return ended;
+    stop: end,
+    go: () => {
+      const last = said.findLast((s) => "end" in s)!;
+      child = start({ gen: last.gen, inode: last.inode, from: last.end });
     },
+    end,
   };
 };
 
-/** Lines written to the log, and the log rotated while the program is paused: once mid-line
+/** Lines written to the log, and the log rotated while no program follows it: once mid-line
  *  ("tw", rotated, "o\n"), once after a line it had not read ("three\n", rotated, "four\n").
  *  What it said, without `n`, each file's inode written A, B, C in the order they came; the
  *  lines it said when it had no rotated log to read; and how it ended once its input did. */
@@ -643,12 +664,12 @@ export const pusherLogRotated = async (program: string) => {
     const run = await pusherLogRun(program, rotatedName);
     fs.appendFileSync(run.file, "one\n");
     await run.until(2);
-    run.stop();
+    await run.stop();
     fs.appendFileSync(run.file, "tw");
     run.rotate("o\n");
     run.go();
     await run.until(3);
-    run.stop();
+    await run.stop();
     // (Kept, so that the next file is not given its inode again.)
     fs.renameSync(run.rotated, `${run.rotated}.kept`);
     fs.appendFileSync(run.file, "three\n");
@@ -667,6 +688,25 @@ export const pusherLogRotated = async (program: string) => {
     lines: said.map((s) => ({ ...s, inode: letter(String(s.inode)) })),
     withoutRotated: without.said.flatMap((s) => (typeof s.line === "string" ? [s.line] : [])),
     ended,
+  };
+};
+
+/** The program told to start at the start of `.1`, `lines` lines long (a session opened again
+ *  after the log was rotated), and the log ("old\n") rotated again, to "next\n", once it has
+ *  said the first of them: while it reads the rest, between its look at the log and its read
+ *  of it. How many of them it said, then the rest of what it said, each with its generation. */
+export const pusherLogRotatedReading = async (program: string, lines: number) => {
+  const run = await pusherLogRun(program);
+  fs.writeFileSync(run.rotated, "x\n".repeat(lines));
+  run.ask({ gen: 0, inode: String(fs.statSync(run.rotated).ino), from: 0 });
+  await run.until(2);
+  run.rotate("next\n");
+  await run.until((said) => said.some((s) => s.gen === 2));
+  await run.end();
+  const rest = run.said.slice(1).filter((s) => s.line !== "x");
+  return {
+    read: run.said.length - 1 - rest.length,
+    then: rest.map((s) => ({ line: s.line, gen: s.gen, end: s.end })),
   };
 };
 
@@ -768,7 +808,7 @@ export const pusherLogCut = async (program: string) => {
   await run.until(1);
   fs.writeFileSync(run.file, "a\n");
   await run.until(2);
-  run.stop();
+  await run.stop();
   fs.writeFileSync(run.file, "b");
   run.go();
   await new Promise((resolve) => setTimeout(resolve, 200));
