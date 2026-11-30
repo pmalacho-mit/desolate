@@ -126,3 +126,44 @@ describe("T1 a failed suite fails once", () => {
     assert.doesNotMatch(suite("passes", "reviewed\n").said, /\/kept\//);
   });
 });
+
+describe("T1 a stack whose suite's before failed keeps its logs", () => {
+  /** A suite shaped as the end-to-end ones are: the stack made in `before`, torn down in
+   *  `after`, which says whether teardown would keep its logs. */
+  const run = (before: string, test: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kept-logs-"));
+    fs.writeFileSync(
+      path.join(dir, "suite.test.mjs"),
+      `import { after, before, describe, it } from "node:test";
+import { keepsLogs } from ${JSON.stringify(HARNESS)};
+let keeping;
+describe("a suite", () => {
+  before(() => { keeping = keepsLogs(); ${before} });
+  after(() => console.log("keeps logs: " + keeping()));
+  it("one", () => { ${test} });
+  it("two", () => {});
+});
+`,
+    );
+    const ran = spawnSync(
+      process.execPath,
+      ["--test", "--test-reporter=spec", path.join(dir, "suite.test.mjs")],
+      {
+        encoding: "utf8",
+        env: outside,
+      },
+    );
+    return ran.stdout + ran.stderr;
+  };
+
+  it("a before that throws after the stack is made: its after runs, and the logs are kept", () => {
+    const said = run('throw new Error("the stack did not come up");', "");
+    assert.match(said, /keeps logs: true/);
+    assert.match(said, /^ℹ cancelled 2$/m, "its tests were cancelled, and ran no afterEach");
+  });
+
+  it("the controls: a suite that passes keeps nothing; one whose test fails keeps them", () => {
+    assert.match(run("", ""), /keeps logs: false/);
+    assert.match(run("", 'throw new Error("no")'), /keeps logs: true/);
+  });
+});

@@ -29,8 +29,16 @@ export const olderKept = (kept: string[]) => kept.sort().slice(0, -KEPT_STACKS);
 const failed: string[] = [];
 export const moved = new Map<string, string>();
 const toSay: string[] = [];
-let running: TestContext | undefined;
-beforeEach((t) => void (running = t as TestContext));
+let [running, started] = [undefined as TestContext | undefined, 0];
+beforeEach((t) => void ((running = t as TestContext), started++));
+/** Whether a stack made now keeps its logs at teardown: a test of this file failed, or none
+ *  started while it lived (its suite's `before` threw: its tests are cancelled, which runs no
+ *  afterEach, and its `after` still runs). A suite all of whose tests are skipped would keep
+ *  them too; none is written so. (The transcript's rule is `failed` alone.) */
+export const keepsLogs =
+  (at = started) =>
+  () =>
+    failed.length > 0 || started === at;
 afterEach((context) => {
   const t = context as TestContext;
   if (t.passed) return;
@@ -202,6 +210,7 @@ export const newStack = (label: string): Stack => {
   const forgeName = `dsl-forge-${instance}`;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const kept = path.join(KEPT_LOGS, `${stamp}-${label}-${instance}`);
+  const keeping = keepsLogs();
   if (process.env.DESOLATE_KEEP !== "1")
     moved.set(path.join(home, "logs"), path.join(kept, "logs"));
 
@@ -516,7 +525,7 @@ export const newStack = (label: string): Stack => {
         const lines = vars.map(([key, value]) => `export ${key}=${quote(value ?? "")}\n`);
         return fs.writeFileSync("/tmp/desolate-kept.env", lines.join("") + end);
       }
-      if (failed.length > 0) {
+      if (keeping()) {
         const vms =
           backend === "fake"
             ? sh("docker", ["ps", "--format", "{{.Names}}"])
