@@ -23,6 +23,9 @@ const page = (host: string, target: string, headers: Record<string, string> = {}
       host: "127.0.0.1",
       port: Number(stack.env.DESOLATE_EDITOR_PORT),
       path: target,
+      // A connection of its own: the daemon sends a connection to one page by its first
+      // request's name, so one kept for another page would be the wrong page's.
+      agent: false,
       headers: {
         host: `${host}:${stack.env.DESOLATE_EDITOR_PORT}`,
         "sec-fetch-site": "none",
