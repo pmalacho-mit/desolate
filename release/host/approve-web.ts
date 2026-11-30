@@ -1353,7 +1353,8 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
               typeof c === "object" &&
               c !== null &&
               typeof (c as Choice).key === "string" &&
-              ["secret", "value", "local", "out"].includes((c as Choice).kind),
+              // Any word: one that is not a choice is refused by checkChoice, never dropped.
+              typeof (c as Choice).kind === "string",
           );
           const done = await importer.apply(asked.domain, text, choices);
           log(
@@ -2180,10 +2181,57 @@ declare namespace handler {
       {
         status: 200;
         json: {
-          env: "OPENAI_API_KEY=OPENAI-API-KEY\n# PORT left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it\n";
+          env: "OPENAI_API_KEY=OPENAI-API-KEY\n# PORT left out by desolate, as you chose\n";
         };
       }
     >
+  >;
+  /** what a page opened before clear existed sends for a key desolate leaves out (value), and
+   *  a kind no one knows: each refused, never taken as a value */
+  export type ImportOldWords = Given<
+    HasToken,
+    [
+      Expect<
+        Invoke<
+          typeof ask,
+          [
+            handler: Secrets,
+            request: {
+              method: "POST";
+              url: "/secrets/import/apply";
+              headers: Script;
+              body: {
+                domain: "acme";
+                text: "GITHUB_TOKEN=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+                choices: [{ key: "GITHUB_TOKEN"; kind: "value" }];
+              };
+            },
+          ]
+        >,
+        "matches",
+        { status: 400 }
+      >,
+      Expect<
+        Invoke<
+          typeof ask,
+          [
+            handler: Secrets,
+            request: {
+              method: "POST";
+              url: "/secrets/import/apply";
+              headers: Script;
+              body: {
+                domain: "acme";
+                text: "PORT=3000\n";
+                choices: [{ key: "PORT"; kind: "valu" }];
+              };
+            },
+          ]
+        >,
+        "matches",
+        { status: 400; json: { error: "PORT: not a choice desolate knows" } }
+      >,
+    ]
   >;
   /** nothing pasted: said */
   export type ImportEmpty = Given<
