@@ -2,12 +2,16 @@
 # Bring a workspace VM's own services up. Run as root in the VM, by the host, on every start.
 # Idempotent. Nothing here is a boundary: the VM's shares, link and forwarded ports are
 # decided outside it (P5); this only makes the inside convenient.
-#   start.sh <uid of the workspace user> <link>     link: unix:/path or tcp:host:port[#token]
+#   start.sh <uid of the workspace user> [docker]   and on stdin, one line, the link:
+#                                                   unix:/path or tcp:host:port[#token]
+# The link on stdin, not as an argument: its token is its whole credential, and the host's
+# arguments to a VM are the Mac's ssh's, which every macOS user reads (host/workspaces.ts).
 # The checkouts (init.ts), the devcontainer (devcontainer.ts) and the editor (editor.sh)
 # follow, as the workspace's user, each started by the host.
 set -euo pipefail
-USER_UID=${1:?usage: start.sh <uid> <link>}
-LINK=${2:?usage: start.sh <uid> <link>}
+USER_UID=${1:?usage: start.sh <uid> [docker], the link on stdin}
+read -r LINK || true
+[ -n "$LINK" ] || { echo "start.sh: no link on stdin" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 USER_NAME=$(getent passwd "$USER_UID" | cut -d: -f1)
 install -d -m 0755 /run/desolate /var/lib/desolate
@@ -88,7 +92,7 @@ echo "workspace services: up"
 # image, runs no containers), and here it is started only when something asks for it: a
 # workspace that runs no container should not pay a daemon's memory.
 #   - with systemd (a real VM): docker.socket, so the first `docker` command starts it;
-#   - without (the fake backend): `start.sh <uid> <link> docker` starts it, and the host
+#   - without (the fake backend): `start.sh <uid> docker` starts it, and the host
 #     runs that when a checkout has a devcontainer.json.
 getent group docker >/dev/null && usermod -aG docker "$USER_NAME"
 # containerd's Kubernetes plugin (CRI), which docker does not use, listens on a random
@@ -100,6 +104,6 @@ if [ ! -s /etc/containerd/config.toml ] || ! grep -q 'io.containerd.grpc.v1.cri'
 fi
 if [ -d /run/systemd/system ]; then
   systemctl start docker.socket >/dev/null 2>&1 || true
-elif [ "${3:-}" = docker ] && ! docker info >/dev/null 2>&1; then
+elif [ "${2:-}" = docker ] && ! docker info >/dev/null 2>&1; then
   setsid nohup dockerd >>/var/lib/desolate/dockerd.log 2>&1 </dev/null &
 fi

@@ -122,6 +122,14 @@ const meta = (name: string) => {
   return m?.spec?.name === name ? m : null;
 };
 
+/** A new link token for the VM's next run (`start`, before it boots): the daemon reads it at
+ *  each connection and start.sh is given it on its session's input, so a token from an
+ *  earlier run opens nothing. */
+const newLinkToken = (name: string) => {
+  const m = meta(name);
+  if (m) writeJson(metaFile(name), { ...m, linkToken: randomBytes(16).toString("hex") });
+};
+
 const freePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -2754,6 +2762,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       await withLock(
         keyLock(name),
         async () => {
+          if ((await vmStatus(path.join(LIMA_HOME, name))) !== "running") newLinkToken(name);
           // The file says what desolate recorded (a `limactl copy` rewrites it from what it
           // read before): the likelier key. While Lima waits for the VM, the file is made to
           // say whichever recorded key the VM proves it holds (Lima reads it at each try,
@@ -2875,14 +2884,19 @@ export const limaBackend = (platform: string = process.platform): Backend => {
         ],
         { timeoutMs: 120_000 },
       );
-      writeJson(metaFile(name), {
-        ...m,
-        spec: {
-          ...m.spec,
-          cpus: size.cpus,
-          memoryMiB: size.memoryMiB,
-          diskGiB: Math.max(size.diskGiB, disk),
-        },
+      // Read again under the lock every writer of the record takes: a start beside this one
+      // made its link token new meanwhile, and writing what was read before would undo it.
+      await withLock(keyLock(name), async () => {
+        const now = meta(name) ?? m;
+        writeJson(metaFile(name), {
+          ...now,
+          spec: {
+            ...now.spec,
+            cpus: size.cpus,
+            memoryMiB: size.memoryMiB,
+            diskGiB: Math.max(size.diskGiB, disk),
+          },
+        });
       });
     },
     async destroy(name) {
