@@ -1,5 +1,5 @@
 // T4 (vz, on a Mac: DESOLATE_TIER=T4). The host asks desolate's reviewer as
-// root in the root VM (host/vm/lima.ts `spawn`, host/daemon.ts `reviewerAsked`), and a
+// root in the root VM (host/vm/lima.ts `spawn`, host/reviewer.ts `reviewerAsked`), and a
 // question nobody waits for any more must end there: the person's Ctrl-C at the terminal,
 // a CLI killed alone, a page that let go of its question, a git VM push withdrawn with Ctrl-C. Each is tried beside a control
 // asked the same at the same moment and still waited for, which is still running when the
