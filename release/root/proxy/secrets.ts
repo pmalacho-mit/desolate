@@ -22,7 +22,7 @@ import { readJson, writeJson } from "../../shared/json.ts";
 import { define, mebibytes, valueOf } from "../../shared/settings.ts";
 import { ROOT } from "../layout.ts";
 import { inbox } from "../outbox.ts";
-import { AUDIT_MIB, spawnLogged } from "./audit.ts";
+import { AUDIT_MIB } from "./audit.ts";
 import { indexFile } from "./secret-store.ts";
 import type { Indexed } from "./secret-store.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
@@ -39,7 +39,6 @@ import type {
 } from "../../.harness/root-state.ts";
 import {
   alive,
-  asProxy,
   confdir,
   ensureLinkToken,
   hasProxyUser,
@@ -47,6 +46,7 @@ import {
   MITMDUMP,
   proxyDomainDir,
   proxyUid,
+  spawnAsProxy,
   stopProxy,
 } from "./as-proxy.ts";
 
@@ -325,12 +325,10 @@ export const ensure = async (domain: string): Promise<Running | null> => {
   if (port === 0) throw new Error("no free port for a secrets proxy in the root");
   // Its output, as the root's user saw it start (its audit log is its own, in out/<domain>).
   fs.mkdirSync(path.join(DIR, "logs"), { recursive: true, mode: 0o700 });
-  const child = spawnLogged(
-    asProxy(domain, "secrets", [
-      String(port),
-      String(valueOf(AUDIT_MIB)),
-      String(valueOf(HELD_MIB)),
-    ]),
+  const child = spawnAsProxy(
+    domain,
+    "secrets",
+    [String(port), String(valueOf(AUDIT_MIB)), String(valueOf(HELD_MIB))],
     path.join(DIR, "logs", `secrets-${domain}.log`),
   );
   const ca = path.join(confdir(domain), "mitmproxy-ca-cert.pem");

@@ -15,16 +15,17 @@ import { printable } from "../../shared/text.ts";
 import { ROOT } from "../layout.ts";
 import {
   alive,
-  asProxy,
   hasProxyUser,
+  MITMDUMP,
   PROXY_CODE,
   proxyDomainDir,
   proxyOutDir,
   proxyUid,
+  spawnAsProxy,
   stopProxy,
   VM_NAME,
 } from "./as-proxy.ts";
-import { AUDIT_MIB, auditDir, auditDomains, auditLines, spawnLogged } from "./audit.ts";
+import { AUDIT_MIB, auditDir, auditDomains, auditLines } from "./audit.ts";
 import { hostAllowed } from "./proxy.ts";
 import { HELD_MIB } from "./secrets.ts";
 import type { Policy } from "./proxy.ts";
@@ -87,11 +88,11 @@ export const start = async (
       else fs.rmSync(path.join(DIR, "running", name), { force: true });
     }
     const listing = spawnSync("ps", ["-e", "-ww", "-o", "uid=,ppid=,args="], { encoding: "utf8" });
-    for (const pid of strays(listing.stdout ?? "", proxyUid(domain), recorded))
-      stopProxy(domain, pid);
+    for (const pid of new Set(strays(listing.stdout ?? "", proxyUid(domain), recorded)))
+      stopProxy(domain, pid === 1 ? "orphans" : pid);
     const socket = path.join(proxyOutDir(domain), `${vm}.sock`);
     const words = [vm, workspace, String(valueOf(AUDIT_MIB))];
-    const child = spawnLogged(asProxy(domain, "proxy", words), path.join(DIR, "proxy.log"));
+    const child = spawnAsProxy(domain, "proxy", words, path.join(DIR, "proxy.log"));
     writeJson(file(vm), { socket, pid: child.pid, domain, workspace });
     for (let waited = 0; !(await answers(socket)) && waited < 5000; waited += 50)
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -119,13 +120,17 @@ declare namespace start {
 
 /** The workspace proxies run as `uid` in `listing` (`ps -e -o uid=,ppid=,args=`) that no
  *  record names, each by its parent: the sudo that started it, which the record names and the
- *  launcher's stop takes (as-proxy.ts). Its domain's secrets proxy is not one (mitmdump). */
+ *  launcher's stop takes (as-proxy.ts). Parent 1 is a proxy whose sudo has gone (the launcher's
+ *  `stop <domain> orphans`, never a pid): a workspace's, or the domain's secrets proxy
+ *  (mitmdump), which is a stray only then (its record is secrets.ts's). */
 export const strays = (listing: string, uid: number | null, recorded: number[]): number[] =>
   listing.split("\n").flatMap((line) => {
     const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     const proxy = path.join(PROXY_CODE, "root", "proxy", "proxy.ts");
-    if (!row || Number(row[1]) !== uid || !row[3]!.split(" ").includes(proxy)) return [];
-    return recorded.includes(Number(row[2])) ? [] : [Number(row[2])];
+    const words = row && Number(row[1]) === uid ? row[3]!.split(" ") : [];
+    if (row?.[2] === "1" && words.includes(MITMDUMP)) return [1];
+    if (!words.includes(proxy)) return [];
+    return recorded.includes(Number(row![2])) ? [] : [Number(row![2])];
   });
 
 declare namespace strays {
@@ -141,7 +146,27 @@ declare namespace strays {
       [args: [listing: ` 1001  4242 ${Proxy}\n`, uid: 1001, recorded: [4242]], expected: []],
       /** another domain's user's is never this domain's to stop, recorded or not */
       [args: [listing: ` 1002  4242 ${Proxy}\n`, uid: 1001, recorded: []], expected: []],
-      /** the domain's secrets proxy, and a process that only names proxy.ts in a longer word */
+      /** a proxy whose sudo has gone (parent 1), and the domain's secrets proxy whose has: the
+       *  launcher's orphans, never pid 1 */
+      [
+        args: [
+          listing: ` 1001  1 ${Proxy}\n 1001  1 /opt/desolate/proxy-venv/bin/python3 /opt/desolate/proxy-venv/bin/mitmdump --mode=regular\n`,
+          uid: 1001,
+          recorded: [],
+        ],
+        expected: [1, 1],
+      ],
+      /** another domain's user's orphans are not this domain's */
+      [
+        args: [
+          listing: ` 1002  1 ${Proxy}\n 1002  1 /opt/desolate/proxy-venv/bin/python3 /opt/desolate/proxy-venv/bin/mitmdump --mode=regular\n`,
+          uid: 1001,
+          recorded: [],
+        ],
+        expected: [],
+      ],
+      /** the domain's secrets proxy with its sudo (secrets.ts's record names it), and a process
+       *  that only names proxy.ts in a longer word */
       [
         args: [
           listing: " 1001  77 /opt/desolate/proxy-venv/bin/mitmdump --mode=regular\n 1001  78 node /opt/desolate/proxy-code/root/proxy/proxy.tsx\n",

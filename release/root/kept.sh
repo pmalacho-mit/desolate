@@ -11,7 +11,7 @@
 #           is started again at once, and any other end is a failure.
 #   log     <command>, in this process's place (its pid is this one's), its output and errors
 #           in <file>: every log on the root VM's disk is written this way (start.sh, and the
-#           proxies, proxy/audit.ts spawnLogged).
+#           proxies, proxy/as-proxy.ts spawnAsProxy).
 #
 # A failure is said in the log, with when and how, and counted in <count file> (start.sh reads
 # it: a service that failed while start.sh waited for its socket did not start). The next
@@ -30,7 +30,9 @@
 # day into the disk every domain's pushes and imports need), and no reader of a log needs
 # more than its last few MiB. The writer is this shell and head, about 4 MB beside the
 # service; a node one would be 36 MB for each log. It is given no terminal's hang-up, and
-# nothing of the caller's output: it lives as long as the log has a writer.
+# nothing of the caller's output, and lives through the TERM start.sh sends the service's
+# whole group: it ends when the log has no writer left, so what the service says as it ends
+# (rootd's counts) is written.
 set -u
 MOST=16777216
 if [ "$1" = log ]; then
@@ -38,7 +40,7 @@ if [ "$1" = log ]; then
   shift 2
   writes() {
     exec >/dev/null 2>&1
-    trap '' HUP
+    trap '' HUP TERM
     umask 027
     while :; do
       size=$(wc -c <"$file") || size=0

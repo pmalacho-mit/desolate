@@ -12,7 +12,6 @@
 //
 // The add-on writes the same series by the same rule: it repeats AUDIT, and T1 checks that
 // it does (tests/v3/t1/proxy.test.ts).
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isSlug } from "../../shared/names.ts";
@@ -216,19 +215,6 @@ export const auditDomains = (): string[] => {
 
 /** A domain's log's directory. */
 export const auditDir = (domain: string) => proxyOutDir(domain);
-
-/** `sudo <words>` (as-proxy.ts asProxy: one of a domain's proxies), detached, its output in
- *  the root's log `log`, which kept.sh holds to its bound as it does every log on the root
- *  VM's disk. The pid is sudo's: kept.sh runs it in its own place. */
-export const spawnLogged = (words: string[], log: string) => {
-  const kept = path.join(import.meta.dirname, "..", "kept.sh");
-  const child = spawn("bash", [kept, "log", log, "sudo", ...words], {
-    detached: true,
-    stdio: "ignore",
-  });
-  child.unref();
-  return child;
-};
 
 declare namespace auditWriter {
   type Fresh = Invoke<typeof emptyRoot>;

@@ -142,7 +142,9 @@ describe("T1 a workspace's proxy: one per record, and none without one", () => {
 shift 3; verb=$2 domain=$3; shift 3
 case $verb in
   proxy) node "$DESOLATE_PROXY_CODE/root/proxy/proxy.ts" "$DESOLATE_ROOT_PROXIES/out/$domain/$1.sock" "$domain" "$2" & wait $! ;;
-  stop) exec pkill -TERM -P "$1" ;;
+  stop) [ "$1" = orphans ] || exec pkill -TERM -P "$1"
+    # The launcher's own plan, as this user: the stand-in's user is the one running the test.
+    exec node "$(dirname "$0")/orphans.ts" "$domain" ;;
 esac
 `,
     { mode: 0o755 },
@@ -162,6 +164,15 @@ process.getBuiltinModule("node:net").createServer((c) => c.end()).listen(process
 process.on("SIGTERM", () => process.exit(0));
 `,
   );
+  fs.writeFileSync(
+    path.join(bin, "orphans.ts"),
+    `import { spawnSync } from "node:child_process";
+const { launch, proxyUserOf } = await import(${JSON.stringify(path.join(ROOT, "release/root/proxy/as-proxy.ts"))});
+const plan = launch(["stop", process.argv[2], "orphans"], proxyUserOf(process.argv[2]));
+const args = plan.args.map((word, i) => (plan.args[i - 1] === "-u" ? String(process.getuid()) : word));
+process.exit(spawnSync(args[0], args.slice(1), { stdio: "inherit" }).status ?? 1);
+`,
+  );
   process.env.PATH = `${bin}:${process.env.PATH}`;
   /** The stand-in proxies running now, by their sockets' VM. */
   const running = () =>
@@ -172,6 +183,8 @@ process.on("SIGTERM", () => process.exit(0));
         pid: Number(line.trim().split(" ")[0]),
         vm: /\/([a-z0-9-]+)\.sock/.exec(line)![1]!,
       }));
+  const ppidOf = (pid: number) =>
+    Number(spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim());
   const vms = () =>
     running()
       .map((p) => p.vm)
@@ -246,6 +259,35 @@ process.on("SIGTERM", () => process.exit(0));
       "dsl-t-3.json",
       "dsl-t-5.json",
       "dsl-u-1.json",
+    ]);
+  });
+
+  it("a proxy whose sudo has gone (parent 1) is stopped by the launcher; another domain's is not", async () => {
+    // As the launcher starts one, word for word; then its parent ends, and it is the init's.
+    const orphan = (domain: string, vm: string) =>
+      spawnSync("bash", [
+        "-c",
+        'exec -a /usr/local/bin/node node --disable-warning=ExperimentalWarning "$1" "$2" "$3" w >/dev/null 2>&1 &',
+        "_",
+        path.join(work, "code/root/proxy/proxy.ts"),
+        path.join(work, "p/out", domain, `${vm}.sock`),
+        domain,
+      ]);
+    orphan("acme", "dsl-t-7");
+    orphan("beta", "dsl-u-7");
+    await until(() => vms().includes("dsl-t-7") && vms().includes("dsl-u-7"), "the orphans");
+    assert.ok(running().every((p) => p.vm !== "dsl-t-7" || ppidOf(p.pid) === 1));
+    await manage.start("dsl-t-4", "acme", "w4");
+    await until(() => !vms().includes("dsl-t-7"), "acme's orphan to be stopped");
+    // The recorded ones (the control), and beta's orphan, which is not acme's to stop.
+    assert.deepEqual(vms(), [
+      "dsl-t-1",
+      "dsl-t-2",
+      "dsl-t-3",
+      "dsl-t-4",
+      "dsl-t-5",
+      "dsl-u-1",
+      "dsl-u-7",
     ]);
   });
 });

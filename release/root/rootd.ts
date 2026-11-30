@@ -1318,7 +1318,10 @@ const startBeat = (): Worker => {
 
 const main = async () => {
   log("up");
+  // start.sh stops rootd with SIGTERM to its group when the code changes: its counts are
+  // said then too (node's own end on SIGTERM runs no exit handler).
   process.on("exit", runsEnded);
+  process.on("SIGTERM", () => process.exit(143));
   const landedEveryMs = valueOf(LANDED_CHECK) * 60_000;
   const beat = startBeat();
   let beating = "";
