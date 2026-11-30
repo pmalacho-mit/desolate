@@ -19,6 +19,7 @@ import { Readable } from "node:stream";
 import type { Backend } from "../host/approve-web.ts";
 import type { backend } from "../host/stack.ts";
 import type { AccountLine, AccountRequest } from "../shared/review-account.ts";
+import { checkChoice } from "../host/env-import.ts";
 import { parseEnv, planEnv, rewriteEnv } from "../host/envfile.ts";
 
 /** `body`: text as it is sent, or an object sent as its JSON. */
@@ -160,18 +161,17 @@ export const withSecrets = (): Backend => {
         return { settings, running: 0, applied: 0 };
       },
     },
-    // The real planner (host/envfile.ts), and an import that keeps nothing.
+    // The real planner (host/envfile.ts), and an import that keeps nothing: the page's choices
+    // are taken as a remembered choice is.
     envImport: {
       plan: async (_domain, text) => planEnv(parseEnv(text)),
-      apply: async (_domain, text) => {
+      apply: async (_domain, text, choices) => {
         const lines = parseEnv(text);
-        const rows = planEnv(lines);
-        const secrets = rows.filter((r) => r.kind === "secret");
-        return {
-          rows,
-          env: rewriteEnv(lines, Object.fromEntries(secrets.map((r) => [r.key, r.name!]))),
-          secrets: held,
-        };
+        const rows = planEnv(
+          lines,
+          Object.fromEntries(choices.map((c) => [c.key, checkChoice(c)])),
+        );
+        return { rows, env: rewriteEnv(lines, rows), secrets: held };
       },
     },
   };

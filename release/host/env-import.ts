@@ -40,7 +40,7 @@ const remember = (domain: string, decided: Record<string, Decision>) => {
 /** What the person decides about one key: on the page, or with `--choose`. */
 export type Choice = {
   key: string;
-  kind: "secret" | "value" | "local";
+  kind: "secret" | "value" | "local" | "out";
   hosts?: string[];
   headers?: string[] | null;
 };
@@ -51,9 +51,10 @@ const HEADER = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** A choice, checked: a secret names one host or more (a name, or `*.` and a name), and its
  *  headers, if any, are header names. The decision it stands for. */
 export const checkChoice = (choice: Choice): Decision => {
-  if (choice.kind === "value" || choice.kind === "local") return { kind: choice.kind };
+  if (choice.kind === "value" || choice.kind === "local" || choice.kind === "out")
+    return { kind: choice.kind };
   if (choice.kind !== "secret")
-    refuse(`${choice.key}: not a choice desolate knows`, "secret, value or local", EXIT.usage);
+    refuse(`${choice.key}: not a choice desolate knows`, "secret, value, local or out", EXIT.usage);
   const hosts = (choice.hosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
   if (hosts.length === 0 || !hosts.every((h) => HOST.test(h)))
     refuse(
@@ -124,19 +125,20 @@ declare namespace checkChoice {
   >;
 }
 
-/** `--choose KEY=secret:host[,host][@header[,header]]`, `--choose KEY=value`, `KEY=local`. */
+/** `--choose KEY=secret:host[,host][@header[,header]]`, `--choose KEY=value`, `KEY=local`,
+ *  `KEY=out` (left out of the workspace's .env). */
 export const parseChoose = (spec: string): Choice => {
-  const match = /^([A-Za-z_][A-Za-z0-9_.]*)=(secret:([^@]*)(@(.*))?|value|local)$/.exec(
+  const match = /^([A-Za-z_][A-Za-z0-9_.]*)=(secret:([^@]*)(@(.*))?|value|local|out)$/.exec(
     spec.trim(),
   );
   if (!match)
     refuse(
       `--choose '${spec.slice(0, 80)}' is not understood`,
-      "--choose KEY=secret:host[,host][@header[,header]]   or   --choose KEY=value",
+      "--choose KEY=secret:host[,host][@header[,header]]   or   --choose KEY=value   or   --choose KEY=out",
       EXIT.usage,
     );
   const [, key, what, hosts, , headers] = match;
-  if (what === "value" || what === "local") return { key: key!, kind: what };
+  if (what === "value" || what === "local" || what === "out") return { key: key!, kind: what };
   return {
     key: key!,
     kind: "secret",
@@ -161,10 +163,16 @@ declare namespace parseChoose {
     "=",
     { key: "DESMOS_API_KEY"; kind: "value" }
   >;
+  export type Out = Expect<
+    Invoke<typeof parseChoose, [spec: "GITHUB_TOKEN=out"]>,
+    "=",
+    { key: "GITHUB_TOKEN"; kind: "out" }
+  >;
 }
 
 /** The plan for a .env, as this domain's earlier choices and these ones decide. Unknown keys
- *  in `choices` are refused; a key still unknown ("ask") stays a value. */
+ *  in `choices` are refused; a key still unknown ("ask") is left out of the workspace's .env,
+ *  and choosing "out" for it is no choice to remember. */
 export const decide = (
   domain: string,
   text: string,
@@ -182,7 +190,7 @@ export const decide = (
     const decision = checkChoice(choice);
     const row = rows[at]!;
     const same =
-      decision.kind === row.kind &&
+      decision.kind === (row.kind === "ask" ? "out" : row.kind) &&
       (decision.kind !== "secret" ||
         (JSON.stringify(decision.hosts) === JSON.stringify(row.hosts) &&
           JSON.stringify(decision.headers) === JSON.stringify(row.headers ?? null)));
@@ -295,17 +303,13 @@ export const importEnv = async (
     } catch (error) {
       refuse(
         `${row.key} (${row.name}) was not set: ${(error as Error).message}${done.length ? `. Set before it: ${done.join(", ")}` : ". Nothing was set"}`,
-        `change ${row.key} in the plan (--choose ${row.key}=value keeps it a value), and import again`,
+        `change ${row.key} in the plan (--choose ${row.key}=out leaves it out), and import again`,
       );
     }
     done.push(row.name!);
   }
   remember(domain, decided);
-  const env = rewriteEnv(
-    lines,
-    Object.fromEntries(rows.filter((r) => r.kind === "secret").map((r) => [r.key, r.name!])),
-  );
-  return { rows, env, secrets: secrets ?? (await ops.list(domain)) };
+  return { rows, env: rewriteEnv(lines, rows), secrets: secrets ?? (await ops.list(domain)) };
 };
 
 declare namespace importEnv {
@@ -332,10 +336,30 @@ declare namespace importEnv {
       >,
     ]
   >;
+  /** a token that writes as the person is left out by default: a comment naming it, with no
+   *  value; the value beside it stays (the control) */
+  export type LeftOut = Given<
+    [Fresh],
+    Expect<
+      Invoke<
+        typeof importEnv,
+        [
+          ops: typeof quietOps,
+          domain: "acme",
+          text: "GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ0123456789\nPORT=3000\n",
+        ]
+      >,
+      "matches",
+      {
+        env: "# GITHUB_TOKEN left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it\nPORT=3000\n";
+      }
+    >
+  >;
 }
 
 /** The plan, for a person: what becomes a secret and where it goes, what stays a value the
- *  program uses itself, what was not known, and each warning. No value, ever. */
+ *  program uses itself, what is left out (marked ? where it was not known), and each warning.
+ *  No value, ever. */
 export const describePlan = (rows: PlanRow[]): string[] => {
   const lines: string[] = [];
   const of = (kind: PlanRow["kind"]) => rows.filter((r) => r.kind === kind);
@@ -345,9 +369,9 @@ export const describePlan = (rows: PlanRow[]): string[] => {
     );
   for (const r of of("local"))
     lines.push(`  stays   ${r.key}: ${r.why}. It stays readable in the workspace.`);
-  for (const r of of("ask"))
+  for (const r of rows.filter((r) => r.kind === "ask" || r.kind === "out"))
     lines.push(
-      `  value?  ${r.key}: ${r.why}. Left a value: --choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret`,
+      `  out${r.kind === "ask" ? "?" : " "}    ${r.key}: ${r.why}. Left out of the workspace's .env: --choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, --choose ${r.key}=value keeps it there in clear text`,
     );
   const plain = of("value").map((r) => r.key);
   if (plain.length) lines.push(`  values  ${plain.join(", ")}`);
@@ -357,7 +381,7 @@ export const describePlan = (rows: PlanRow[]): string[] => {
 
 declare namespace describePlan {
   /** a secret with no headers says what that costs, beside one in a header that does not; a
-   *  token that writes as the person is left a value, with the command that would set it */
+   *  token that writes as the person is left out, with the commands that would keep it */
   export type Lines = Expect<
     Invoke<
       typeof describePlan,
@@ -399,7 +423,7 @@ declare namespace describePlan {
     [
       "  secret  OPENAI_API_KEY -> OPENAI-API-KEY  to api.openai.com (in authorization only): an OpenAI key (sk-)",
       "  secret  SERPAPI_API_KEY -> SERPAPI-API-KEY  to serpapi.com (anywhere in the request): SerpApi, by its name; its value is put anywhere in a request to those hosts, the body included, so a service there that sends back what it is sent, changed in any way, can hand the value to a workspace",
-      "  value?  GH_TOKEN: GitHub's API, by its name, which lets its holder write as you. Left a value: --choose GH_TOKEN=secret:api.github.com@authorization makes it a secret",
+      "  out?    GH_TOKEN: GitHub's API, by its name, which lets its holder write as you. Left out of the workspace's .env: --choose GH_TOKEN=secret:api.github.com@authorization makes it a secret, --choose GH_TOKEN=value keeps it there in clear text",
       "  ! GH_TOKEN: leave it out unless the project needs it",
     ]
   >;

@@ -1139,8 +1139,8 @@ export const domainCommand = async (
       );
     if (action === "import") {
       // desolate domain <d> secret import <file> [--dry-run] [--print-env | --in-place]
-      //   [--choose KEY=secret:host[,host][@header[,header]] | KEY=value | KEY=local]...
-      const how = `desolate domain ${first} secret import <path/to/.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value]`;
+      //   [--choose KEY=secret:host[,host][@header[,header]] | KEY=value | KEY=local | KEY=out]...
+      const how = `desolate domain ${first} secret import <path/to/.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value | KEY=out]`;
       if (!name) refuse("import which .env?", how, EXIT.usage);
       if (values["print-env"] === true && values["in-place"] === true)
         refuse("--print-env or --in-place, not both", how, EXIT.usage);
@@ -1158,7 +1158,8 @@ export const domainCommand = async (
           ? []
           : [values.choose];
       const choices = given.map((c) => parseChoose(String(c)));
-      // What nothing could tell, asked on a terminal (and remembered for the domain).
+      // What nothing could tell, asked on a terminal (and remembered for the domain); left out
+      // of the workspace's .env unless the person answers.
       if (values["dry-run"] !== true && process.stdin.isTTY && process.stderr.isTTY) {
         const unknown = decide(first, text, choices).rows.filter((r) => r.kind === "ask");
         if (unknown.length) {
@@ -1166,17 +1167,15 @@ export const domainCommand = async (
           const asker = createInterface({ input: process.stdin, output: process.stderr });
           try {
             for (const r of unknown) {
-              const hosts = csv(
-                await asker.question(
-                  `${[`${r.key}: ${r.why}.`, ...r.warnings.map((w) => `  ! ${w}`)].join("\n")}\n  The hosts it may be sent to (comma-separated), or Enter to keep it a value: `,
-                ),
+              const said = await asker.question(
+                `${[`${r.key}: ${r.why}.`, ...r.warnings.map((w) => `  ! ${w}`)].join("\n")}\n  The hosts it may be sent to (comma-separated), value to keep it in clear text, or Enter to leave it out: `,
               );
-              if (!hosts.length) {
-                choices.push({ key: r.key, kind: "value" });
-                continue;
+              const hosts = csv(said);
+              if (said.trim() === "value") choices.push({ key: r.key, kind: "value" });
+              else if (hosts.length) {
+                const headers = await askHeaders((q) => asker.question(q));
+                choices.push({ key: r.key, kind: "secret", hosts, headers });
               }
-              const headers = await askHeaders((q) => asker.question(q));
-              choices.push({ key: r.key, kind: "secret", hosts, headers });
             }
           } finally {
             asker.close();
@@ -1193,8 +1192,9 @@ export const domainCommand = async (
       }
       const done = await importEnv(secretOps, first, text, choices);
       const made = done.rows.filter((r) => r.kind === "secret").length;
+      const left = done.rows.filter((r) => r.kind === "ask" || r.kind === "out").length;
       say(
-        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root`,
+        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root${left ? `; ${left} left out of the workspace's .env (to keep one, import again with --choose KEY=secret:<host> or --choose KEY=value)` : ""}`,
       );
       for (const line of describePlan(done.rows)) say(line);
       // A .env in a workspace's checkout has been readable there, by anything in the domain.

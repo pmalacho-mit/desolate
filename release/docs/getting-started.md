@@ -304,7 +304,8 @@ again; `desolate domain you--app secret show CLAUDE-OAUTH` shows it in your term
 
 A project with a `.env` full of keys: `desolate domain you--app secret import path/to/.env
 --print-env > workspace.env` makes its API keys secrets and writes the `.env` the workspace
-uses, with their names (or **Import a .env** on the secrets page). The reference says what
+uses, with their names (or **Import a .env** on the secrets page). A key it cannot place,
+such as a GitHub token, is left out of that `.env` unless you choose. The reference says what
 can be a secret and what cannot.
 
 then, for each task:

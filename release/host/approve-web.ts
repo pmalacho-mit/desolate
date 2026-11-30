@@ -1353,7 +1353,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
               typeof c === "object" &&
               c !== null &&
               typeof (c as Choice).key === "string" &&
-              ["secret", "value", "local"].includes((c as Choice).kind),
+              ["secret", "value", "local", "out"].includes((c as Choice).kind),
           );
           const done = await importer.apply(asked.domain, text, choices);
           log(
@@ -2155,7 +2155,8 @@ declare namespace handler {
       }
     >
   >;
-  /** and the import answers the .env with the secret's name in place of its value */
+  /** and the import answers the .env with the secret's name in place of its value, and a key
+   *  the page chose to leave out as a comment (beside the secret, the control) */
   export type ImportAnswersEnv = Given<
     HasToken,
     Expect<
@@ -2170,13 +2171,18 @@ declare namespace handler {
             body: {
               domain: "acme";
               text: "OPENAI_API_KEY=sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaa\nPORT=3000\n";
-              choices: [];
+              choices: [{ key: "PORT"; kind: "out" }];
             };
           },
         ]
       >,
       "matches",
-      { status: 200; json: { env: "OPENAI_API_KEY=OPENAI-API-KEY\nPORT=3000\n" } }
+      {
+        status: 200;
+        json: {
+          env: "OPENAI_API_KEY=OPENAI-API-KEY\n# PORT left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it\n";
+        };
+      }
     >
   >;
   /** nothing pasted: said */

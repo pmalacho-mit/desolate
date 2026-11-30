@@ -12,8 +12,8 @@
 // How an entry is judged, first to answer: what the person chose before (remembered, per
 // domain); the value's own shape (sk-ant-, xoxb-, AKIA...); an OAuth client secret's token
 // URL in the same file; a table of known keys by name; the name's ending. What none of these
-// can tell is asked, or left a value. Values are read here and never shown: a plan names keys,
-// hosts and reasons only.
+// can tell is asked, or left out of the workspace's .env. Values are read here and never
+// shown: a plan names keys, hosts and reasons only.
 import { createHash } from "node:crypto";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -27,7 +27,7 @@ export type EnvLine =
       value: string;
       /** How it was written, for writing it back the same way. */
       exported: boolean;
-      quote: "" | '"' | "'";
+      quote: "" | '"' | "'" | "`";
       /** Spaces around `=` (`KEY =value`): read, and pointed out (some parsers do not). */
       spaced: boolean;
       raw: string;
@@ -36,38 +36,59 @@ export type EnvLine =
 
 const ENTRY = /^(\s*)(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)(\s*)=(\s*)(.*)$/;
 
-/** A .env, line by line. A value: unquoted (to a ` #` comment, trimmed), or in single or
- *  double quotes on one line (double quotes take \n, \", \\). A quote that does not close on
- *  its line leaves the line as it is: not an entry desolate changes. */
-export const parseEnv = (text: string): EnvLine[] =>
-  text.split(/\r?\n/).map((raw): EnvLine => {
+/** A .env, as dotenv reads it. A value: unquoted (to a ` #` comment, trimmed), or in single,
+ *  double or back quotes (double quotes take \n, \", \\). A quote that does not close on its
+ *  line goes on to the first line it closes, if that line ends there (a comment may follow):
+ *  every line to it is the entry's, so a key left out leaves all of them out. A quote that
+ *  never closes is read unquoted, the line's text as it is, as dotenv does. */
+export const parseEnv = (text: string): EnvLine[] => {
+  const raws = text.split(/\r?\n/);
+  const lines: EnvLine[] = [];
+  const close = (rest: string, quote: string) => {
+    for (let i = 1; i < rest.length; i++)
+      if (quote === '"' && rest[i] === "\\") i++;
+      else if (rest[i] === quote) return i;
+    return -1;
+  };
+  for (let at = 0; at < raws.length; at++) {
+    let raw = raws[at]!;
     const match = ENTRY.exec(raw);
-    if (!match || raw.trimStart().startsWith("#")) return { kind: "other", raw };
-    const [, , exported, key, before, after, rest] = match;
+    if (!match || raw.trimStart().startsWith("#")) {
+      lines.push({ kind: "other", raw });
+      continue;
+    }
+    const [, , exported, key, before, after] = match;
+    let rest = match[6]!;
+    let quote = (/^["'`]/.exec(rest)?.[0] ?? "") as "" | '"' | "'" | "`";
+    let end = quote ? close(rest, quote) : -1;
+    if (quote && end < 0) {
+      const all = [rest, ...raws.slice(at + 1)].join("\n");
+      end = close(all, quote);
+      const more = all.slice(0, end).split("\n").length - 1;
+      if (end < 0 || !/^\s*(#.*)?$/.test(all.slice(end + 1).split("\n")[0]!)) quote = "";
+      else [raw, rest, at] = [raws.slice(at, at + more + 1).join("\n"), all, at + more];
+    }
     const spaced = before!.length > 0 || after!.length > 0;
-    const quote = rest!.startsWith('"') ? '"' : rest!.startsWith("'") ? "'" : "";
     let value: string;
     if (quote) {
-      let end = -1;
-      for (let i = 1; i < rest!.length; i++) {
-        if (quote === '"' && rest![i] === "\\") {
-          i++;
-          continue;
-        }
-        if (rest![i] === quote) {
-          end = i;
-          break;
-        }
-      }
-      if (end < 0) return { kind: "other", raw };
-      const inner = rest!.slice(1, end);
+      const inner = rest.slice(1, end);
       value =
         quote === '"'
           ? inner.replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c === "r" ? "\r" : c))
           : inner;
-    } else value = rest!.replace(/\s+#.*$/, "").trim();
-    return { kind: "entry", key: key!, value, exported: Boolean(exported), quote, spaced, raw };
-  });
+    } else value = rest.replace(/\s+#.*$/, "").trim();
+    lines.push({
+      kind: "entry",
+      key: key!,
+      value,
+      exported: Boolean(exported),
+      quote,
+      spaced,
+      raw,
+    });
+  }
+  return lines;
+};
 
 declare namespace parseEnv {
   /** entries as dotenv reads them; comments and blanks kept as lines */
@@ -118,11 +139,16 @@ declare namespace parseEnv {
       { kind: "other"; raw: "" },
     ]
   >;
-  /** a quote that does not close on its line is not an entry desolate touches */
-  export type Unclosed = Expect<
-    Invoke<typeof parseEnv, [text: 'KEY="-----BEGIN']>,
-    "=",
-    [{ kind: "other"; raw: 'KEY="-----BEGIN' }]
+  /** a quote closed on a later line that it ends: one entry, every line to it its own; a
+   *  quote that never closes is read unquoted (the control: the next line its own entry) */
+  export type Lines = Expect<
+    Invoke<typeof parseEnv, [text: "K='one\ntwo' # c\nU=`x\nV=1"]>,
+    "matches",
+    [
+      { key: "K"; value: "one\ntwo"; quote: "'"; raw: "K='one\ntwo' # c" },
+      { key: "U"; value: "`x"; quote: ""; raw: "U=`x" },
+      { key: "V"; value: "1"; raw: "V=1" },
+    ]
   >;
 }
 
@@ -131,12 +157,15 @@ export type Decision =
   | { kind: "secret"; hosts: string[]; headers: string[] | null }
   | { kind: "value" }
   /** a value the program uses itself: stays a value, said so */
-  | { kind: "local" };
+  | { kind: "local" }
+  /** not in the workspace's .env at all */
+  | { kind: "out" };
 
 export type PlanRow = {
   key: string;
-  /** "ask": nothing could tell; left a value unless the person says. */
-  kind: "secret" | "value" | "local" | "ask";
+  /** "ask": nothing could tell, or its holder writes as the person; left out unless the
+   *  person says. */
+  kind: "secret" | "value" | "local" | "ask" | "out";
   /** The secret's name: what the workspace's .env holds in its place. */
   name?: string;
   hosts?: string[];
@@ -908,19 +937,47 @@ declare namespace planEnv {
   >;
 }
 
-/** The .env again, each secret's value replaced by its name, everything else as it was.
- *  `secrets`: key -> name. */
-export const rewriteEnv = (lines: EnvLine[], secrets: Record<string, string>): string =>
-  lines
+/** The .env again, for the workspace: a secret's value replaced by its name, a value kept as
+ *  it was, and any other key (one that could not be told, or left out) a comment naming it,
+ *  never its value. Comments and blanks as they were. dotenv reads a key's last line only: an
+ *  earlier one, never judged, is left out too. */
+export const rewriteEnv = (lines: EnvLine[], rows: PlanRow[]): string => {
+  const last = new Map<string, EnvLine>();
+  for (const line of lines) if (line.kind === "entry") last.set(line.key, line);
+  return lines
     .map((line) => {
-      if (line.kind !== "entry" || !Object.hasOwn(secrets, line.key)) return line.raw;
-      const name = secrets[line.key]!;
-      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${name}${line.quote}`;
+      if (line.kind !== "entry") return line.raw;
+      const row = rows.find((r) => r.key === line.key);
+      if (last.get(line.key) !== line) return `# ${line.key} left out by desolate: set again below`;
+      if (row?.kind === "value" || row?.kind === "local") return line.raw;
+      if (row?.kind === "secret")
+        return `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`;
+      return `# ${line.key} left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it`;
     })
     .join("\n");
+};
 
 declare namespace rewriteEnv {
-  /** the secret's value becomes its name; the rest is untouched, comments and all */
+  /** (rewriteEnv reads a line's key and how it was written, not its value) */
+  type Entry<K extends string, Raw extends string> = {
+    kind: "entry";
+    key: K;
+    value: "";
+    exported: false;
+    quote: "";
+    spaced: false;
+    raw: Raw;
+  };
+  type Row<K extends string, Kind extends PlanRow["kind"]> = {
+    key: K;
+    kind: Kind;
+    name: "OPENAI-API-KEY";
+    by: "name";
+    why: "";
+    warnings: [];
+  };
+  /** the secret's value becomes its name and a value stays; a key that could not be told,
+   *  one left out, and an earlier line of a key set again are comments with no value */
   export type Rewritten = Expect<
     Invoke<
       typeof rewriteEnv,
@@ -936,22 +993,22 @@ declare namespace rewriteEnv {
             spaced: false;
             raw: 'export OPENAI_API_KEY="sk-x"';
           },
-          {
-            kind: "entry";
-            key: "PORT";
-            value: "3000";
-            exported: false;
-            quote: "";
-            spaced: false;
-            raw: "PORT=3000";
-          },
+          Entry<"GITHUB_TOKEN", "GITHUB_TOKEN=ghp_x # ghp_x">,
+          Entry<"PORT", "PORT=ghp_y">,
+          Entry<"MINE", "export MINE='z'">,
+          Entry<"PORT", "PORT=3000">,
           { kind: "other"; raw: "" },
         ],
-        secrets: { OPENAI_API_KEY: "OPENAI-API-KEY" },
+        rows: [
+          Row<"OPENAI_API_KEY", "secret">,
+          Row<"GITHUB_TOKEN", "ask">,
+          Row<"PORT", "value">,
+          Row<"MINE", "out">,
+        ],
       ]
     >,
     "=",
-    '# keys\nexport OPENAI_API_KEY="OPENAI-API-KEY"\nPORT=3000\n'
+    '# keys\nexport OPENAI_API_KEY="OPENAI-API-KEY"\n# GITHUB_TOKEN left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it\n# PORT left out by desolate: set again below\n# MINE left out by desolate: to have it here, import the .env again on your Mac and choose secret or value for it\nPORT=3000\n'
   >;
 }
 

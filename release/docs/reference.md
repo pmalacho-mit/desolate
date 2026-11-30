@@ -507,11 +507,14 @@ entry is judged on the Mac, and no value is printed or sent to a page:
   And what a browser on your Mac uses (`NEXT_PUBLIC_*`, a publishable key), which never
   passes the proxy.
 - **A token that writes as you** (a GitHub token, an npm token, a Stripe live key) is asked
-  about, never made a secret by the table, and left a value unless you choose it.
-- **What it cannot tell** is asked about on a terminal, or marked on the page, and left a
-  value until you name its hosts: `--choose KEY=secret:<host>[,<host>][@<header>]`, or
-  `--choose KEY=value`. What you choose is remembered for the domain, on the Mac (keys and
-  hosts, never a value), so the next import asks nothing.
+  about, never made a secret by the table, and left out of the workspace's `.env` unless you
+  choose otherwise.
+- **What it cannot tell** is asked about on a terminal, or marked on the page, and left out:
+  its line becomes a comment naming the key (`# GITHUB_TOKEN left out by desolate: ...`), and
+  its value goes nowhere. To have it, choose: `--choose KEY=secret:<host>[,<host>][@<header>]`,
+  or `--choose KEY=value` to keep it in clear text. `--choose KEY=out` leaves out any key.
+  What you choose is remembered for the domain, on the Mac (keys and hosts, never a value), so
+  the next import asks nothing.
 - **An OAuth client secret** is put in place only where the app posts it in the request body
   (`client_secret_post`): in HTTP Basic auth it is base64-encoded, and the proxy cannot find
   its name. A value the proxy puts in a body or a URL goes in as it is, unencoded: the plan
