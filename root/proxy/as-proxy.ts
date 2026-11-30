@@ -92,18 +92,20 @@ export const confdir = (domain: string) => path.join(proxyOutDir(domain), "ca");
 export const asProxy = (domain: string, verb: string, words: string[] = []) =>
   ["-n", "-u", proxyUserOf(domain), LAUNCHER, verb, domain].concat(words);
 
-/** A verb of this file, as `launch` takes it, its proxies' output to `log`, detached. The pid
- *  is sudo's, which waits for the command (this file, replaced by what it runs) and ends with
- *  it. */
+/** A verb of this file, as `launch` takes it, detached, its proxies' output in the root's log
+ *  `log`, which kept.sh holds to its bound as it does every log on the root VM's disk. The
+ *  pid is sudo's (kept.sh runs it in its own place), which waits for the command (this file,
+ *  replaced by what it runs) and ends with it. */
 export const spawnAsProxy = (
   domain: string,
   verb: "proxy" | "secrets",
   words: string[],
-  log: number,
+  log: string,
 ): ChildProcess => {
-  const child = spawn("sudo", asProxy(domain, verb, words), {
+  const kept = path.join(import.meta.dirname, "..", "kept.sh");
+  const child = spawn("bash", [kept, "log", log, "sudo", ...asProxy(domain, verb, words)], {
     detached: true,
-    stdio: ["ignore", log, log],
+    stdio: "ignore",
   });
   child.unref();
   return child;
@@ -121,8 +123,8 @@ export const alive = (pid: number) => {
 };
 
 /** Stop a proxy started by spawnAsProxy: the command (sudo's child) is the proxies' user's
- *  to signal, and sudo ends with it. */
-export const stopProxy = (domain: string, pid: number) => {
+ *  to signal, and sudo ends with it. `orphans`: the domain's proxies whose sudo has gone. */
+export const stopProxy = (domain: string, pid: number | "orphans") => {
   spawnSync("sudo", asProxy(domain, "stop", [String(pid)]), { stdio: "ignore", timeout: 10_000 });
 };
 
@@ -142,6 +144,7 @@ const VERBS: Record<string, number> = { proxy: 3, secrets: 3, stop: 1, check: 0 
  *    proxy <domain> <vm> <workspace> <audit MiB>     a workspace's proxy (proxy.ts)
  *    secrets <domain> <port> <audit MiB> <held MiB>  the domain's secrets proxy (mitmproxy)
  *    stop <domain> <pid>                             end the proxy sudo started as <pid>
+ *    stop <domain> orphans                           end its proxies whose sudo has gone
  *    check <domain>                                  what this user reaches (`reaches`)
  *  The numbers' bounds are their settings' (audit.ts AUDIT_MIB, secrets.ts HELD_MIB), and the
  *  ports secrets.ts chooses from. */
@@ -150,7 +153,7 @@ export const launch = (argv: string[], user: string): Plan | { check: string } =
   const fix = "desolate bootstrap (the root starts a domain's proxies through this file)";
   if (!Object.hasOwn(VERBS, verb) || words.length !== VERBS[verb])
     refuse(
-      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid> | check <domain>",
+      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid | orphans> | check <domain>",
       fix,
     );
   if (!isSlug(domain)) refuse(`'${printable(domain, 60)}' is not a domain`, fix);
@@ -209,6 +212,21 @@ export const launch = (argv: string[], user: string): Plan | { check: string } =
       },
     };
   }
+  if (verb === "stop" && words[0] === "orphans") {
+    // A proxy whose sudo has gone has parent 1, and no record names it: each of the domain's
+    // two programs, by its whole command from its first word, as `launch` starts it (mitmdump
+    // by its venv's python, the kernel's reading of its first line). Signalled by this user
+    // (-u, and pkill can signal nothing else): never another domain's.
+    const esc = (text: string) => text.replace(/[.^$*+?()[\]{}|\\]/g, "\\$&");
+    const proxy = `${esc(NODE)} --disable-warning=ExperimentalWarning ${esc(path.join(PROXY_CODE, "root", "proxy", "proxy.ts"))} ${esc(proxyOutDir(domain))}/[a-z0-9-]{1,60}\\.sock ${domain} `;
+    const mitm = `(${esc(path.dirname(MITMDUMP))}/python[0-9.]* )?${esc(MITMDUMP)} --mode=regular `;
+    const which = `^(${proxy}|${mitm})`;
+    return {
+      file: "/usr/bin/pkill",
+      args: ["pkill", "-TERM", "-P", "1", "-u", user, "-f", which],
+      env,
+    };
+  }
   if (verb === "stop") {
     // pkill signals only what this user may: the domain's own proxies.
     const pid = take(words[0], "a process id", whole(words[0], 2, 4194304));
@@ -246,6 +264,26 @@ declare namespace launch {
     "matches",
     { file: "/usr/bin/pkill"; args: ["pkill", "-TERM", "-P", "4242"] }
   >;
+  /** stop orphans: pkill, as this user, of the domain's proxies whose parent is 1, each by its
+   *  whole command (the domain's own sockets, the venv's mitmdump)
+   *  @control */
+  export type Orphans = Expect<
+    Invoke<typeof launch, [argv: ["stop", "acme", "orphans"], user: Acme]>,
+    "matches",
+    {
+      file: "/usr/bin/pkill";
+      args: [
+        "pkill",
+        "-TERM",
+        "-P",
+        "1",
+        "-u",
+        "dsp-822b33ad87",
+        "-f",
+        "^(/usr/local/bin/node --disable-warning=ExperimentalWarning /opt/desolate/proxy-code/root/proxy/proxy\\.ts /var/lib/desolate-proxies/out/acme/[a-z0-9-]{1,60}\\.sock acme |(/opt/desolate/proxy-venv/bin/python[0-9.]* )?/opt/desolate/proxy-venv/bin/mitmdump --mode=regular )",
+      ];
+    }
+  >;
   /** check: the domain, for `reaches` */
   export type Check = Expect<
     Invoke<typeof launch, [argv: ["check", "acme"], user: Acme]>,
@@ -269,6 +307,10 @@ declare namespace launch {
         fix: "desolate bootstrap (the root starts a domain's proxies through this file)";
         code: 1;
       }
+    >,
+    Throws<
+      Invoke<typeof launch, [argv: ["stop", "acme", "orphans"], user: "dsp-89683d3644"]>,
+      "this runs as the domain acme's proxies' user (dsp-822b33ad87), not as dsp-89683d3644"
     >,
     Throws<
       Invoke<typeof launch, [argv: ["check", "acme"], user: "lima"]>,
@@ -298,15 +340,19 @@ declare namespace launch {
         typeof launch,
         [argv: ["proxy", "acme", "dsl-t-1", "w1", "128", "--require=/tmp/x"], user: Acme]
       >,
-      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid> | check <domain>"
+      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid | orphans> | check <domain>"
+    >,
+    Throws<
+      Invoke<typeof launch, [argv: ["stop", "acme", "orphans", "--all"], user: Acme]>,
+      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid | orphans> | check <domain>"
     >,
     Throws<
       Invoke<typeof launch, [argv: ["--eval", "acme"], user: Acme]>,
-      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid> | check <domain>"
+      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid | orphans> | check <domain>"
     >,
     Throws<
       Invoke<typeof launch, [argv: ["toString", "acme"], user: Acme]>,
-      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid> | check <domain>"
+      "usage: as-proxy.ts proxy <domain> <vm> <workspace> <audit MiB> | secrets <domain> <port> <audit MiB> <held MiB> | stop <domain> <pid | orphans> | check <domain>"
     >,
   ];
   /** numbers out of their range, or not plainly written: a port not secrets.ts's, pid 1
