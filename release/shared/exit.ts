@@ -14,6 +14,10 @@ export const EXIT = {
   usage: 64,
   /** Something else holds what this needs; trying again later can succeed. */
   busy: 75,
+  /** The root could not fetch a repository from its remote (offline, out of reach, or the key
+   *  refused): what it already has is still there. Apart from 1, so a caller can tell it from
+   *  a root that did not answer. */
+  unfetched: 69,
   /** A workspace's spawn or close the host refused: no command's exit code, but how that
    *  request ends (the dashboard's "failed (exit 77)"). */
   refused: 77,

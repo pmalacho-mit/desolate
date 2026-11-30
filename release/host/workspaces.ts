@@ -736,11 +736,12 @@ declare namespace urlsOf {
 /** `up --fetch`: the root fetches each repository first, so the workspace starts from the
  *  remote as it is now. One it cannot fetch (offline, the remote down or out of reach) stops
  *  the start before anything is made, naming the other way: never a quiet start from what the
- *  root already has, which the person asked not to have. */
+ *  root already has, which the person asked not to have. Only the root's own refusal of the
+ *  fetch (EXIT.unfetched) names it: a root that did not answer could not start one either. */
 const fetchFirst = async (repos: readonly string[], json: boolean) => {
   for (const repo of repos)
     await rootctl("repo.fetch", { repo }, { quiet: json }).catch((error: unknown) => {
-      if (!(error instanceof Refusal)) throw error;
+      if (!(error instanceof Refusal) || error.code !== EXIT.unfetched) throw error;
       refuse(
         error.message,
         `${error.fix}; or start from what the root already has: the same without --fetch (on the dashboard, untick Fetch first under New workspace)`,
@@ -759,22 +760,39 @@ declare namespace fetchFirst {
       rootClone: "present";
     };
   };
+  type Offline = {
+    "repo.fetch": {
+      ok: false;
+      error: "cannot fetch acme/app: ssh: Could not resolve hostname github.com";
+      fix: "check its read deploy key is registered: desolate keys acme/app";
+      code: 69;
+    };
+  };
   /** a fetch the root refused stops the start with the root's words and fix, and names the
-   *  start without a fetch (the box on the dashboard); a fetch the root made is no refusal,
-   *  and each repository is fetched */
+   *  start without a fetch (the box on the dashboard); a root that did not answer keeps its
+   *  own fix, as starting without a fetch needs the root too; a fetch the root made is no
+   *  refusal, and each repository is fetched */
   export type Refused = Given<
     [Invoke<typeof emptyHome>, Mock<"./stack.ts", typeof fakeStack>],
     [
+      Given<
+        Invoke<typeof rootAnswers, [answers: Offline]>,
+        Expect<
+          Invoke<typeof refusalOf, [f: typeof fetchFirst, args: [["acme/app"], false]]>,
+          "=",
+          {
+            message: "cannot fetch acme/app: ssh: Could not resolve hostname github.com";
+            fix: "check its read deploy key is registered: desolate keys acme/app; or start from what the root already has: the same without --fetch (on the dashboard, untick Fetch first under New workspace)";
+            code: 69;
+          }
+        >
+      >,
       Given<
         Invoke<typeof rootAnswers, [answers: {}]>,
         Expect<
           Invoke<typeof refusalOf, [f: typeof fetchFirst, args: [["acme/app"], false]]>,
           "=",
-          {
-            message: "the root did not answer 'repo.fetch'";
-            fix: "desolate doctor; or start from what the root already has: the same without --fetch (on the dashboard, untick Fetch first under New workspace)";
-            code: 1;
-          }
+          { message: "the root did not answer 'repo.fetch'"; fix: "desolate doctor"; code: 1 }
         >
       >,
       Given<

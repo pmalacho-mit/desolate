@@ -295,8 +295,8 @@ describe("T2 section 4.8: the root UI", () => {
     assert.equal(up.status, 202);
     assert.equal(
       (JSON.parse(up.body) as { command: string }).command,
-      "desolate up web --name one",
-      "the dashboard shows the command the host runs",
+      "desolate up web --name one --fetch",
+      "the dashboard shows the command the host runs (a request with no fetch fetches)",
     );
     assert.ok(
       await until(
@@ -1037,7 +1037,7 @@ describe("T2 section 4.8: the root UI", () => {
     assert.equal(up.status, 202);
     assert.equal(
       (JSON.parse(up.body) as { command: string }).command,
-      "desolate up two --name front --checkout acme/front=main --checkout acme/api=main",
+      "desolate up two --name front --checkout acme/front=main --checkout acme/api=main --fetch",
     );
     const planned = path.join(stack.home, "domains/two/inbox/workspaces/front.json");
     assert.ok(await until(async () => fs.existsSync(planned), 60_000));
@@ -1054,6 +1054,57 @@ describe("T2 section 4.8: the root UI", () => {
     assert.ok(await done());
     assert.equal((await state()).actions.at(-1)!.state, "done");
     assert.equal(stack.quiet("rm", "two/front").code, 0);
+  });
+
+  it("New workspace's Fetch first: unticked, the command has no --fetch; it stays unticked across a redraw, and is ticked again once used (control: ticked, --fetch)", async () => {
+    stack.step("new workspace without a fetch");
+    const chrome = findChrome();
+    assert.ok(chrome, "this check needs Chrome or Chromium");
+    const browser = await openBrowser(chrome, fs.mkdtempSync(path.join(stack.work, "chrome-")));
+    const box = `[data-new-workspace-fetch="two"]`;
+    const name = `[data-domain="two"] input[name="name"]`;
+    const sent = async (command: string) =>
+      until(async () => (await state()).actions.some((a) => a.command === command), 30_000);
+    try {
+      const page = await browser.tab(`http://${HOST}:${port}/?tkn=${token}`);
+      await page.until(`document.querySelector('${box}')`, "the Fetch first box");
+      // The control: ticked as drawn, the command fetches. `template` is a name up refuses
+      // before it asks the root anything, so nothing is fetched or made.
+      assert.equal(await page.evaluate<boolean>(`document.querySelector('${box}').checked`), true);
+      await page.click(name);
+      await page.type("template");
+      await page.click(`[data-domain="two"] form button`, "New workspace");
+      assert.ok(await sent("desolate up two --name template --fetch"), "ticked: --fetch");
+      // Unticked, then the page drawn again (a state change: a fetch of another repository):
+      // the box is a new element, still unticked.
+      await page.until(`document.querySelector('${box}').checked`, "the box ticked again");
+      await page.click(box);
+      assert.equal(await page.evaluate<boolean>(`document.querySelector('${box}').checked`), false);
+      await page.evaluate(`window.__box = document.querySelector('${box}'); true`);
+      assert.equal((await action("repo.fetch", { repo: "acme/api" })).status, 202);
+      await page.until(`document.querySelector('${box}') !== window.__box`, "the page drawn again");
+      assert.equal(
+        await page.evaluate<boolean>(`document.querySelector('${box}').checked`),
+        false,
+        "still unticked after a redraw",
+      );
+      await page.click(name);
+      await page.type("nofetch");
+      await page.click(`[data-domain="two"] form button`, "New workspace");
+      assert.ok(await sent("desolate up two --name nofetch"), "unticked: no --fetch");
+      await page.until(`document.querySelector('${box}').checked`, "the box ticked once used");
+      assert.ok(
+        await until(
+          async () =>
+            (await state()).actions.find((a) => a.command === "desolate up two --name nofetch")
+              ?.state === "done",
+          120_000,
+        ),
+      );
+    } finally {
+      await browser.close();
+    }
+    assert.equal(stack.quiet("rm", "two/nofetch").code, 0);
   });
 
   it("Resize from the dashboard: refused while it runs, done once it is stopped", async () => {
