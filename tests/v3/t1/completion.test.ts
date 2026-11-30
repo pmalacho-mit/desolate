@@ -50,7 +50,16 @@ describe("T1 tab completion", () => {
     for (const verb of ["bootstrap", "up", "exec", "editor", "push", "approve", "down", "domain"])
       assert.ok(verbs.includes(verb), verb);
     assert.deepEqual(complete("ap"), ["approve"]);
-    assert.deepEqual(complete("domain", "dev", ""), ["add", "net", "secret", "show"]);
+    assert.deepEqual(complete("domain", "dev", ""), [
+      "add",
+      "env",
+      "net",
+      "secret",
+      "show",
+      "size",
+      "spawn",
+      "stats",
+    ]);
     assert.deepEqual(complete("domain", "dev", "secret", "o"), ["off", "on"]);
     assert.deepEqual(complete("domain", "dev", "secret", "set", "DEV-KEY", "--h"), [
       "--headers",

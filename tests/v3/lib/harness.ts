@@ -57,6 +57,22 @@ after((t) => toSay.forEach((line) => t.diagnostic(line)));
  *  the stack's VMs, and where in the kept folder (`as`). In a VM, named logs only:
  *  beside them are the keyring's keys and the proxies' CA. (A VM without one of them, as a
  *  workspace has no rootd.log and the git VM writes none, gives nothing for it.) */
+/** Which desolate printed a transcript (doctor's first line, `desolate version`): its commit,
+ *  that commit's time, whether release/ had changes then, and where it ran from all change
+ *  with each commit and edit, and a line that changes on every run would be updated unread.
+ *  What stays is that the line is printed, its words, and which of its two shapes it is:
+ *  the commit known, or not and why (git's reason, which is the machine's). */
+export const versionScrubbed = (text: string) =>
+  text
+    .replace(
+      /^desolate [0-9a-f]{12} \([^)\n]*\)(?:, with local changes,|, its local changes not known,)? from .+$/gm,
+      "desolate <id> (<time>)<changes> from <release>",
+    )
+    .replace(
+      /^desolate, from .+: which commit is not known \(.*\)$/gm,
+      "desolate, from <release>: which commit is not known (<why>)",
+    );
+
 export const logsToKeep = (home: string, instance: string, macLogs: string[], vms: string[]) =>
   [
     ...macLogs.map((as) => ({ vm: "", file: path.join(home, as), as })),
@@ -343,7 +359,7 @@ export const newStack = (label: string): Stack => {
   let stepName = "";
   let stepStarted = Date.now();
   const scrub = (text: string) =>
-    text
+    versionScrubbed(text)
       .split(home)
       .join("<home>")
       .split(work)
