@@ -507,23 +507,34 @@ entry is judged on the Mac, and no value is printed or sent to a page:
   And what a browser on your Mac uses (`NEXT_PUBLIC_*`, a publishable key), which never
   passes the proxy.
 - **A token that writes as you** (a GitHub token, an npm token, a Stripe live key), a
-  secret more than one line long, and **what it cannot tell** are asked about on a terminal,
-  or marked on the page, and left out of the workspace's `.env` until you choose: its line
-  becomes a comment naming the key (`# GITHUB_TOKEN left out by desolate, undecided: ...`),
-  and its value goes nowhere. For such a key the choices are
+  secret more than one line long, a value with a secret in it (a token in a URL, a key in
+  JSON, a private key, a Slack webhook), and **what it cannot tell** are asked about on a
+  terminal, or marked on the page, and left out of the workspace's `.env` until you choose:
+  its line becomes a comment naming the key (`# GITHUB_TOKEN left out by desolate, undecided:
+  ...`), and its value goes nowhere. For such a key the choices are
   `--choose KEY=secret:<host>[,<host>][@<header>]`, `--choose KEY=clear` (kept in the
-  workspace in clear text) and `--choose KEY=out`; `value`, which keeps a key desolate placed
-  itself as it is written, is refused for it. `--choose KEY=out` leaves out any key. What you
-  choose is remembered for the domain, on the Mac (keys and hosts, never a value), so the next
-  import asks nothing. With `--in-place`, a key left out undecided refuses the import: the
-  file would lose its only copy. A comment that reads as a secret (`#GITHUB_TOKEN=...`) is
-  left out too, and so is an earlier line of a key set twice (only the last is read).
+  workspace in clear text, for this import: it is not remembered) and `--choose KEY=out`;
+  `value`, which keeps a key desolate placed itself as it is written, is refused for it.
+  `--choose KEY=out` leaves out any key. A secret's hosts, and a key's value or local, are
+  remembered for the domain, on the Mac (keys and hosts, never a value), so the next import
+  asks nothing.
+- **Comments.** A comment, on its own line or after a value, that holds a secret (a known
+  shape anywhere in it, or what reads as a secret's `KEY=value`; `# API_KEY=changeme`, with
+  no digit, is a placeholder and stays) is left out; so is an earlier line of a key set twice
+  (only the last is read). Each is in the plan as `line N`, by what it held, never its text.
+  With `--in-place` (and `--dry-run --in-place`), anything left out undecided refuses the
+  import, since the file would lose its only copy: choose for each key, edit each such line
+  by hand, or use `--print-env`.
+- **What it does not see:** a secret with no known shape, written in prose in a comment or
+  inside another key's value, is not recognised, and a password under a key desolate judges
+  the app's own (`DATABASE_URL`, `local`) is kept by design.
 - **Only lines it can read.** Each line must be a blank, a `#` comment, or `KEY=value`, the
-  value unquoted or in `'`, `"` or `` ` `` quotes, over several lines if a quote closes at the
-  end of a later one. Anything else (`KEY: value`, a key with `-`, a value on the line after
-  its key, text after a closing quote, a backslash before one, a `#` with no space before it
-  in an unquoted value, a control character) refuses the import, naming the line and key,
-  never the value: a program's reader might load what desolate could not, and write it on.
+  value unquoted, or in `'` or `"` quotes over several lines if the quote closes at the end of
+  a later one, or in `` ` `` quotes on one line. Anything else (`KEY: value`, a key with `-`,
+  a value on the line after its key, text after a closing quote, a backslash before one, a `#`
+  with no space before it in an unquoted value, a key of a secret's shape, a control
+  character) refuses the import, naming the line and key, never the value: a program's reader
+  might load what desolate could not judge.
 - **An OAuth client secret** is put in place only where the app posts it in the request body
   (`client_secret_post`): in HTTP Basic auth it is base64-encoded, and the proxy cannot find
   its name. A value the proxy puts in a body or a URL goes in as it is, unencoded: the plan

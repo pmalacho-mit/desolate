@@ -107,6 +107,8 @@ const showPlan = (rows) => {
   for (const title of ["Key", "Becomes", "Hosts it may go to", "Only in headers"]) grid.append(el("div", title, "head"));
   const reads = [];
   for (const row of rows) {
+    // A line left out, not a key (row.line): said, with nothing to choose; it is edited by hand.
+    if (row.line) { grid.append(el("div", row.key, "key mono ask"), el("div", "left out"), el("div"), el("div"), el("div", `${row.why}: left out of the workspace's .env (edit that line by hand to keep it)`, "why")); continue; }
     const key = el("div", row.key, `key mono${row.kind === "ask" ? " ask" : ""}`);
     const kind = el("select");
     for (const [value, label] of row.asked ? ASKED : KINDS) { const o = el("option", label); o.value = value; o.selected = value === (row.kind === "ask" ? "out" : row.kind); kind.append(o); }
@@ -140,7 +142,7 @@ const showPlan = (rows) => {
     } catch (error) { say(`not imported: ${error.message}`); } finally { go.disabled = false; }
   };
   const counts = (kind) => rows.filter((r) => r.kind === kind).length;
-  out.replaceChildren(el("p", `${counts("secret")} would become secrets, ${counts("local")} stay values the app uses itself, ${counts("clear")} stay in clear text as you chose, ${rows.filter((r) => !kept.includes(r.kind)).length} are left out of the workspace's .env${counts("ask") ? ` (${counts("ask")} undecided: marked ?)` : ""}, ${counts("value")} are not secrets.`, "hint"), grid, go);
+  out.replaceChildren(el("p", `${counts("secret")} would become secrets, ${counts("local")} stay values the app uses itself, ${rows.filter((r) => !kept.includes(r.kind)).length} are left out of the workspace's .env${counts("ask") ? ` (${counts("ask")} undecided: marked ?)` : ""}, ${counts("value")} are not secrets.`, "hint"), grid, go);
 };
 $("plan").addEventListener("click", async () => {
   const text = $("env").value;

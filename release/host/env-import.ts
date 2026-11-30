@@ -17,7 +17,7 @@ import {
   rewriteEnv,
   secretName,
 } from "./envfile.ts";
-import type { Decision, PlanRow } from "./envfile.ts";
+import type { Decision, EnvLine, PlanRow } from "./envfile.ts";
 import { paths } from "./paths.ts";
 import type { SecretListed, SecretOps } from "./domains.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
@@ -36,8 +36,22 @@ import type { quietOps } from "../.harness/host-env-import.ts";
 export const ENV_MAX = 64 * 1024;
 
 const choicesFile = (domain: string) => path.join(paths.state, "env-import", `${domain}.json`);
-export const rememberedOf = (domain: string): Record<string, Decision> =>
-  readJson<Record<string, Decision>>(choicesFile(domain), {});
+/** What the person chose before for the domain, each checked as a choice is now
+ *  (checkChoice): anything else in the file (no object, a secret with no hosts, a word no one
+ *  knows) is as if never chosen. */
+export const rememberedOf = (domain: string): Record<string, Decision> => {
+  const all: unknown = readJson<unknown>(choicesFile(domain), {});
+  if (typeof all !== "object" || all === null) return {};
+  return Object.fromEntries(
+    Object.entries(all).flatMap(([key, d]) => {
+      try {
+        return [[key, checkChoice({ ...(d as object), key } as Choice)]];
+      } catch {
+        return [];
+      }
+    }),
+  );
+};
 const remember = (domain: string, decided: Record<string, Decision>) => {
   if (Object.keys(decided).length === 0) return;
   fs.mkdirSync(path.dirname(choicesFile(domain)), { recursive: true, mode: 0o700 });
@@ -199,10 +213,12 @@ export const decide = (
   text: string,
   choices: Choice[] = [],
   others: string[] = [],
-): { rows: PlanRow[]; decided: Record<string, Decision> } => {
+  inPlace = false,
+): { rows: PlanRow[]; decided: Record<string, Decision>; lines: EnvLine[]; env: string } => {
   if (text.length > ENV_MAX)
     refuse(`a .env of at most 64 KiB, not ${text.length} bytes`, "split it", EXIT.usage);
-  const rows = planEnv(parseEnv(text), rememberedOf(domain));
+  const lines = parseEnv(text);
+  const rows = planEnv(lines, rememberedOf(domain));
   const decided = new Map<string, Decision>();
   const seen = new Set<string>();
   for (const choice of choices) {
@@ -227,7 +243,10 @@ export const decide = (
         (JSON.stringify(decision.hosts) === JSON.stringify(row.hosts) &&
           JSON.stringify(decision.headers) === JSON.stringify(row.headers ?? null)));
     if (same) continue;
-    if (row.kind !== "ask" || decision.kind !== "out") decided.set(choice.key, decision);
+    // Out on an undecided key (the page's default), and clear (said at each import), are not
+    // remembered.
+    if (decision.kind !== "clear" && (row.kind !== "ask" || decision.kind !== "out"))
+      decided.set(choice.key, decision);
     rows[at] =
       decision.kind === "secret"
         ? {
@@ -256,7 +275,29 @@ export const decide = (
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice)
     refuse(`two keys would be the secret ${twice}`, "rename one of them in the .env", EXIT.usage);
-  return { rows: apart, decided: Object.fromEntries(decided) };
+  // Every line left out is in the plan, beside the keys. With --in-place the file is
+  // overwritten, so what is left out undecided would be in no file and no store: refused,
+  // with what the person can do for each (a key is chosen; a line is edited by hand).
+  const { env, left } = rewriteEnv(lines, apart);
+  const plan = [...apart, ...left];
+  const keys = plan.filter((r) => r.kind === "ask" && !r.line).map((r) => r.key);
+  const at = plan.filter((r) => r.kind === "ask" && r.line).map((r) => r.line);
+  if (inPlace && keys.length + at.length)
+    refuse(
+      `--in-place would overwrite the .env without what is left out of it undecided, which is then in no file and no store: ${plan
+        .filter((r) => r.kind === "ask")
+        .map((r) => (r.line ? `${r.key} (${r.why})` : r.key))
+        .join("; ")}`,
+      [
+        ...(keys.length
+          ? [`choose for ${keys.join(", ")} (--choose KEY=secret:<host>, KEY=clear or KEY=out)`]
+          : []),
+        ...(at.length ? [`edit line ${at.join(", ")} of the file by hand`] : []),
+        "or use --print-env instead of --in-place",
+      ].join("; "),
+      EXIT.usage,
+    );
+  return { rows: plan, decided: Object.fromEntries(decided), lines, env };
 };
 
 declare namespace decide {
@@ -379,9 +420,8 @@ declare namespace decide {
 }
 
 /** Plan, set each secret in the root, remember what was decided, and the .env with names.
- *  `inPlace`: the .env will be overwritten with it, so a value left out with no word of the
- *  person's (undecided, or a line rewriteEnv drops on its own) would be in no file and no
- *  store: that is refused, before anything is set. */
+ *  `inPlace`: the .env will be overwritten with it (decide refuses what that would lose),
+ *  checked before anything is set. */
 export const importEnv = async (
   ops: Pick<SecretOps, "set" | "list">,
   domain: string,
@@ -389,16 +429,8 @@ export const importEnv = async (
   choices: Choice[] = [],
   inPlace = false,
 ): Promise<{ rows: PlanRow[]; env: string; secrets: SecretListed[] }> => {
-  const lines = parseEnv(text);
   const others = (await ops.list(domain)).map((s) => s.name);
-  const { rows, decided } = decide(domain, text, choices, others);
-  const { env, unchosen } = rewriteEnv(lines, rows);
-  if (inPlace && unchosen.length)
-    refuse(
-      `--in-place would overwrite the .env without what is left out of it undecided, whose values are then in no file and no store: ${unchosen.join("; ")}`,
-      "choose for each key (--choose KEY=secret:<host>, --choose KEY=clear or --choose KEY=out), take the other lines out of the file yourself, or use --print-env instead of --in-place",
-      EXIT.usage,
-    );
+  const { rows, decided, lines, env } = decide(domain, text, choices, others, inPlace);
   const values = new Map<string, string>();
   for (const line of lines) if (line.kind === "entry") values.set(line.key, line.value);
   let secrets: SecretListed[] | null = null;
@@ -487,8 +519,8 @@ export const describePlan = (rows: PlanRow[]): string[] => {
   // Every other key is left out (rewriteEnv), whatever its kind says.
   for (const r of rows.filter((r) => !["secret", "local", "clear", "value"].includes(r.kind)))
     lines.push(
-      r.kind === "out"
-        ? `  out     ${r.key}: ${r.why}. Left out of the workspace's .env.`
+      r.kind === "out" || r.line
+        ? `  out${r.kind === "out" ? " " : "?"}    ${r.key}: ${r.why}. Left out of the workspace's .env${r.kind === "out" ? "." : ": edit that line by hand to keep it"}`
         : `  out?    ${r.key}: ${r.why}. Left out of the workspace's .env, undecided: --choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, --choose ${r.key}=clear keeps it there in clear text, --choose ${r.key}=out leaves it out`,
     );
   const plain = of("value").map((r) => r.key);

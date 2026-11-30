@@ -115,7 +115,7 @@ export const askChoices = async (
   ask: (question: string) => Promise<string>,
 ): Promise<Choice[]> => {
   const choices: Choice[] = [];
-  for (const r of rows.filter((r) => r.kind === "ask")) {
+  for (const r of rows.filter((r) => r.kind === "ask" && !r.line)) {
     const said = (
       await ask(
         `${[`${r.key}: ${r.why}.`, ...r.warnings.map((w) => `  ! ${w}`)].join("\n")}\n  The hosts it may be sent to (comma-separated) to make it a secret, clear to keep it in clear text, out to leave it out, or Enter to leave it out undecided: `,
@@ -1233,7 +1233,8 @@ export const domainCommand = async (
           `${name}: what importing it into the domain ${first} would do (--dry-run: nothing is set)`,
         );
         const others = (await secretOps.list(first)).map((s) => s.name);
-        for (const line of describePlan(decide(first, text, choices, others).rows)) say(line);
+        const plan = decide(first, text, choices, others, values["in-place"] === true);
+        for (const line of describePlan(plan.rows)) say(line);
         return;
       }
       const done = await importEnv(secretOps, first, text, choices, values["in-place"] === true);
@@ -1771,6 +1772,65 @@ declare namespace domainCommand {
             code: 1;
           }
         >
+      >,
+    ]
+  >;
+  type Mine = Invoke<typeof scratch, [name: "mine/.env"]>;
+  /** --in-place with a key left out undecided: refused before anything is set, and the file is
+   *  as it was; --dry-run with --in-place says the same; --print-env goes ahead (the control) */
+  export type ImportInPlace = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof rootAnswers, [answers: { "secret.list": [] }]>,
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "mine/.env", text: "GITHUB_TOKEN=ghp_x\nPORT=1\n"]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [
+              args: ["acme", "secret", "import", Mine],
+              values: { "in-place": true },
+              out: typeof collect,
+            ],
+          ]
+        >,
+        "matches",
+        {
+          message: "--in-place would overwrite the .env without what is left out of it undecided, which is then in no file and no store: GITHUB_TOKEN";
+          code: 64;
+        }
+      >,
+      Expect<Invoke<typeof readScratch, [name: "mine/.env"]>, "=", "GITHUB_TOKEN=ghp_x\nPORT=1\n">,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [
+              args: ["acme", "secret", "import", Mine],
+              values: { "in-place": true; "dry-run": true },
+              out: typeof collect,
+            ],
+          ]
+        >,
+        "matches",
+        { code: 64 }
+      >,
+      Expect<
+        Invoke<
+          typeof domainCommand,
+          [
+            args: ["acme", "secret", "import", Mine],
+            values: { "print-env": true },
+            out: typeof collect,
+          ]
+        >,
+        "=",
+        undefined
       >,
     ]
   >;
