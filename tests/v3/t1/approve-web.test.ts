@@ -73,13 +73,14 @@ type Said = {
   commit: string;
   onto: string | null;
   error?: string;
-  log?: { inode: string; end: number };
+  log?: { watcher: number; gen: number; end: number };
   at?: string;
 };
 /** Where the stand-in pusher's log ends: each word is written at its end, unless it says. */
 let logEnd = 0;
 /** The root's answer to where its log ends, when a test holds it (a root slow to answer). */
-let markSays: (() => Promise<{ inode: string; offset: number } | null>) | null = null;
+let markSays: (() => Promise<{ watcher: number; gen: number; offset: number } | null>) | null =
+  null;
 let pusherHeard: ((said: Said) => void) | null = null;
 const pusherSays = (said: Said) => pusherHeard!(said);
 /** The keyring's answer to the next approvals, when a test holds it: an error, or "" to take it. */
@@ -227,9 +228,10 @@ before(async () => {
           return `https://github.com/${issue.repo}/issues/7`;
         },
         refuseIssue: async (issue) => void notNow.push(issue.id),
-        pusherMark: async () => (markSays ? markSays() : { inode: "1", offset: logEnd }),
+        pusherMark: async () => (markSays ? markSays() : { watcher: 1, gen: 0, offset: logEnd }),
         pushes: (heard) => {
-          pusherHeard = (said) => heard({ log: { inode: "1", end: (logEnd += 100) }, ...said });
+          pusherHeard = (said) =>
+            heard({ log: { watcher: 1, gen: 0, end: (logEnd += 100) }, ...said });
           return () => (pusherHeard = null);
         },
         github: () => true,
@@ -1207,7 +1209,12 @@ describe("T1 the approval page", () => {
         }
       ).approved.at(-1)!;
     // Read late (the daemon's first look came after the signature): still not this push's.
-    pusherSays({ type: "push-failed", ...move, error: "stale", log: { inode: "1", end: before } });
+    pusherSays({
+      type: "push-failed",
+      ...move,
+      error: "stale",
+      log: { watcher: 1, gen: 0, end: before },
+    });
     await moment();
     assert.deepEqual([(await mine()).pushed, (await mine()).error], [false, undefined]);
     // CONTROL: the same word written after the signature, its time an hour before the Mac's.

@@ -55,7 +55,13 @@ import { hub, pusherEvent, stateEvents } from "./events.ts";
 import type { Event } from "./events.ts";
 import { duplexOf } from "./vm/stream.ts";
 import { checkoutOffered, ensureGitClone, ensureGitVm, GIT_VM, watchGitOut } from "./git-vm.ts";
-import type { Backend as ApprovalBackend, PusherSaid } from "./approve-web.ts";
+import type {
+  Backend as ApprovalBackend,
+  endedBy,
+  LogEnd,
+  LogMark,
+  PusherSaid,
+} from "./approve-web.ts";
 import { statusDir } from "../shared/status.ts";
 import { lostIn } from "../shared/plan.ts";
 import { sleep } from "../shared/run.ts";
@@ -108,6 +114,8 @@ import type {
   opened,
   pipeEnds,
   proxyStops,
+  endedAcross,
+  pusherLogCut,
   pusherLogLong,
   pusherLogRotated,
   pusherSessions,
@@ -1504,32 +1512,33 @@ const PUSHER_LOG = "/var/lib/desolate-root/pusher.log";
  *  longer one is skipped to its end, once said (one once stopped every later event). */
 const PUSHER_LINE_BYTES = 1024 * 1024;
 
-/** Where the pusher's log was read to: an offset, which means something only in the file it
- *  belongs to, named by its inode. */
-type LogAt = { inode: string; offset: number } | null;
 /** Set by the daemon once it runs. `mark`: where the pusher's log ends now, read from the root
  *  as root, which the approval page marks before it signs (approve-web.ts, Backend.pusherMark).
  *  `listened`: told when a listener comes or goes (listen), so the log is followed while any
  *  listens. */
 const pusherLog = {
-  mark: async (): Promise<{ inode: string; offset: number } | null> => null,
+  mark: async (): Promise<LogMark | null> => null,
   listened: () => {},
 };
 
 /** What the root's end of the pusher's log runs, as root, with node (pusherFollower), given the
- *  log, its rotated name and the longest line. Told where to start, `{"n", "inode", "from"}` (a
- *  `from` of -1: where the log ends now, said as `{"n", "inode", "end"}`), it says each whole
- *  line as it is written, `{"n", "line", "inode", "end"}`: `end` is where the line ends in the
- *  file of that inode. Woken by its folder's changes (inotify, on the root's own disk), never by
- *  a clock; it ends when the Mac's end does. A log renamed aside (the root's log writer renames
- *  it to `.1` and begins another) is read to its end there first, a line it cut joined to the
- *  rest of it in the new file, then the new one from its start: no word lost or said twice. A
- *  log cut shorter, or one whose file is gone from both names: from the start of what is
- *  there. A line past the longest is skipped to its end, said once (`skipped`). */
+ *  log, its rotated name and the longest line. Told where to start, `{"gen", "inode", "from"}`
+ *  (a `from` of -1: where the log ends now, said as `{"gen", "inode", "end"}`), it says each
+ *  whole line as it is written, `{"line", "gen", "inode", "end"}`: `end` is where the line ends
+ *  in the file of that inode, the `gen`th the log has begun since it was told where to start.
+ *  Asked for a mark, `{"mark": k}`, it reads what is there first, then says where it stands,
+ *  `{"mark": k, "gen", "offset"}`: every line said after that is after it, by `gen` and then
+ *  offset. Woken by its folder's changes (inotify, on the root's own disk), never by a clock;
+ *  it ends when the Mac's end does. A log renamed aside (the root's log writer renames it to
+ *  `.1` and begins another) is read to its end there first, a line it cut joined to the rest
+ *  of it in the new file, then the new one from its start: no word lost or said twice. A log
+ *  cut shorter, or one gone from both names and made again: the next `gen`, from its start (a
+ *  log not there when it starts: from the start of the first one made). A line past the
+ *  longest is skipped to its end, said once (`skipped`). */
 export const PUSHER_WATCH = `const fs = require("fs"), path = require("path");
 const [, file, rotated, most] = process.argv;
-let n = 0, inode = "", offset = 0, carry = Buffer.alloc(0), skipping = false;
-const say = (said) => process.stdout.write(JSON.stringify({ n, ...said }) + "\\n");
+let gen = 0, inode = "", offset = 0, carry = Buffer.alloc(0), skipping = false;
+const say = (said) => process.stdout.write(JSON.stringify(said) + "\\n");
 const stat = (name) => { try { return fs.statSync(name); } catch { return null; } };
 const take = (bytes) => {
   let start = 0;
@@ -1538,7 +1547,7 @@ const take = (bytes) => {
     carry = Buffer.alloc(0);
     if (skipping) skipping = false;
     else if (line.length > Number(most)) say({ skipped: true });
-    else say({ line: line.toString("utf8"), inode, end: offset + nl + 1 });
+    else say({ line: line.toString("utf8"), gen, inode, end: offset + nl + 1 });
   }
   if (!skipping) carry = Buffer.concat([carry, bytes.subarray(start)]);
   if (carry.length > Number(most)) { carry = Buffer.alloc(0); skipping = true; say({ skipped: true }); }
@@ -1557,16 +1566,17 @@ const drain = (name, size) => {
 };
 const follow = () => {
   const now = stat(file);
-  if (inode && (!now || String(now.ino) !== inode)) {
+  if (!inode) {
+    if (!now) return void (inode = "-");
+    return say({ gen, inode: (inode = String(now.ino)), end: (offset = now.size) });
+  }
+  if (!now || String(now.ino) !== inode) {
     const old = stat(rotated);
     if (old && String(old.ino) === inode && old.size > offset) drain(rotated, old.size);
     if (!now) return;
-    inode = String(now.ino);
-    offset = 0;
+    [gen, inode, offset] = [gen + 1, String(now.ino), 0];
   }
-  if (!now) return;
-  if (!inode) return say({ inode: (inode = String(now.ino)), end: (offset = now.size) });
-  if (now.size < offset) [offset, carry, skipping] = [0, Buffer.alloc(0), false];
+  if (now.size < offset) [gen, offset, carry, skipping] = [gen + 1, 0, Buffer.alloc(0), false];
   if (now.size > offset) drain(file, now.size);
 };
 fs.watch(path.dirname(file), (_, name) => (!name || name === path.basename(file) || name === path.basename(rotated)) && follow());
@@ -1575,9 +1585,10 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   rest += chunk;
   for (let end = rest.indexOf("\\n"); end >= 0; end = rest.indexOf("\\n")) {
-    const start = JSON.parse(rest.slice(0, end));
+    const asked = JSON.parse(rest.slice(0, end));
     rest = rest.slice(end + 1);
-    [n, inode, offset, carry, skipping] = [start.n, start.from < 0 ? "" : start.inode, start.from, Buffer.alloc(0), false];
+    if ("mark" in asked) { follow(); say({ mark: asked.mark, gen, offset }); continue; }
+    [gen, inode, offset, carry, skipping] = [asked.gen, asked.from < 0 ? "" : asked.inode, Math.max(asked.from, 0), Buffer.alloc(0), false];
     follow();
   }
 });
@@ -1586,23 +1597,33 @@ process.stdout.on("error", () => process.exit(0));
 `;
 
 declare namespace PUSHER_WATCH {
-  /** run on a log here: where it ends at once; each whole line once, in order, with its file
-   *  and where it ends; a line cut by a rotation joined whole; a line written and the log
-   *  rotated again before it was read, read from `.1` (the control: without `.1` to read, the
-   *  cut part and that line are lost); and it ends with its input */
+  /** run on a log here: where it ends at once; each whole line once, in order, with its file,
+   *  its generation and where it ends; a line cut by a rotation joined whole; a line written
+   *  and the log rotated again before it was read, read from `.1` (the control: without `.1`
+   *  to read, the cut part and that line are lost); and it ends with its input */
   export type Rotations = Expect<
     Invoke<typeof pusherLogRotated, [program: typeof PUSHER_WATCH]>,
     "=",
     {
       lines: [
-        { inode: "A"; end: 4 },
-        { line: "one"; inode: "A"; end: 8 },
-        { line: "two"; inode: "B"; end: 2 },
-        { line: "three"; inode: "B"; end: 8 },
-        { line: "four"; inode: "C"; end: 5 },
+        { gen: 0; inode: "A"; end: 4 },
+        { line: "one"; gen: 0; inode: "A"; end: 8 },
+        { line: "two"; gen: 1; inode: "B"; end: 2 },
+        { line: "three"; gen: 1; inode: "B"; end: 8 },
+        { line: "four"; gen: 2; inode: "C"; end: 5 },
       ];
       withoutRotated: ["one", "o", "four"];
       ended: 0;
+    }
+  >;
+  /** a log not there when it starts: a mark is still said, and the log made after it is read
+   *  from its start, after the mark; a log cut shorter: the next generation, from its start */
+  export type GoneAndCut = Expect<
+    Invoke<typeof pusherLogCut, [program: typeof PUSHER_WATCH]>,
+    "=",
+    {
+      mark: { mark: 1; gen: 0; offset: 0 };
+      lines: [{ line: "a"; gen: 1; end: 2 }, { line: "b"; gen: 2; end: 2 }];
     }
   >;
   /** a line past the longest is skipped to its end, said once; the next is read */
@@ -1621,49 +1642,64 @@ const PUSHER_KEPT_MS = 60_000;
 /** The pusher's word on each push (pusherEvent), from its log, a log only root writes, of what
  *  the forge answered: followed on one session held as root in the root VM (PUSHER_WATCH,
  *  made by `open`) while anything listens (`want`) and for `keptMs` after, its place then
- *  forgotten. A mark (`marked`: where the log ends, which the approval page takes before it
- *  signs) sets the place when none is kept or the log is another file, so the word of that
- *  push is read however late the session starts (one that started at the log's end lost one:
- *  T2 04, twice under load); what the session said before it was told the mark is passed over
- *  (`n`). Each word says where its line ends, in the file of its inode, which binds it to an
- *  approval (approve-web.ts, endedBy), never the root's clock. (It was a command as root every
- *  2 s while anyone listened: an ssh on the Mac and seven processes in the root VM each time.) */
+ *  forgotten. Each word says where its line ends (LogEnd), and a mark (`mark`: asked of the
+ *  same session before the approval page signs) where the log stands (LogMark), each named by
+ *  this follower's `watcher` and the log's generation, which bind a word to an approval
+ *  (approve-web.ts, endedBy): never the root's clock, nor an inode, which orders nothing. A
+ *  session opened again after one failed starts where the last left off, generation and all,
+ *  under the same watcher; once the place is forgotten, the next watcher (counted) starts where
+ *  the log then ends, after every mark of the last: what was written between is not heard (the
+ *  card says it heard no word). No session: no mark.
+ *  (It was a command as root every 2 s while anyone listened: an ssh on the Mac and seven
+ *  processes in the root VM each time.) */
 export const pusherFollower = (
   open: () => Duplex,
-  publish: (event: Event & { log: { inode: string; end: number } }) => void,
+  publish: (event: Event & { log: LogEnd }) => void,
   log: (line: string) => void,
   keptMs = PUSHER_KEPT_MS,
 ) => {
-  let where: LogAt = null;
-  let n = 0;
+  let watcher = 1;
+  let where: { gen: number; inode: string; offset: number } | null = null;
   let held: ReturnType<typeof holdWatch> | null = null;
   let leaving: NodeJS.Timeout | null = null;
   let openedAt = 0;
+  let marks = 0;
+  const marking = new Map<number, (mark: LogMark | null) => void>();
+  const unmarked = () => {
+    for (const answer of marking.values()) answer(null);
+    marking.clear();
+  };
   const said = failuresSaid(log, "the pusher's log");
-  const start = () =>
-    `${JSON.stringify({ n: ++n, inode: where?.inode ?? "", from: where ? where.offset : -1 })}\n`;
+  const whole = (value: unknown): value is number => Number.isSafeInteger(value);
   const follow = () =>
     holdWatch({
       who: "the root's end of the pusher's log",
       // A line, as JSON, which may write a byte as six.
       most: 6 * PUSHER_LINE_BYTES + 1024,
       open: () => ((openedAt = Date.now()), open()),
-      first: start,
+      first: () =>
+        `${JSON.stringify({ gen: where?.gen ?? 0, inode: where?.inode ?? "", from: where?.offset ?? -1 })}\n`,
       line: async (reply) => {
         said.answered();
-        if (reply.n !== n) return;
+        const { mark, gen, inode, end, line } = reply;
+        if (whole(mark)) {
+          if (whole(gen) && whole(reply.offset))
+            marking.get(mark)?.({ watcher, gen, offset: reply.offset });
+          return void marking.delete(mark);
+        }
         if (reply.skipped === true)
           return log(
             `the pusher's log has a line longer than ${formatBytes(PUSHER_LINE_BYTES)}: skipped to its end (if it was a push's, \`desolate events\` does not have it)`,
           );
-        const { inode, end, line } = reply;
-        if (typeof inode !== "string" || !/^\d+$/.test(inode) || !Number.isSafeInteger(end)) return;
-        where = { inode, offset: end as number };
+        if (!whole(gen) || typeof inode !== "string" || !/^\d+$/.test(inode) || !whole(end)) return;
+        where = { gen, inode, offset: end };
         const e = typeof line === "string" ? pusherEvent(line) : null;
-        if (e) publish({ ...e, log: { inode, end: end as number } });
+        if (e) publish({ ...e, log: { watcher, gen, end } });
       },
-      missed: (error) =>
-        said.failed(error instanceof Error ? error.message : String(error), Date.now() - openedAt),
+      missed: (error) => {
+        unmarked();
+        said.failed(error instanceof Error ? error.message : String(error), Date.now() - openedAt);
+      },
       delay: (previous, livedMs) => reopenAfter(previous, livedMs, Infinity),
     });
   return {
@@ -1678,26 +1714,23 @@ export const pusherFollower = (
           held?.close();
           held = null;
           where = null;
+          watcher += 1;
+          unmarked();
         }, keptMs);
     },
-    /** `stat -c '%i %s'` of the log: where it ends now, or null when that is not what it said. */
-    marked: (stdout: string) => {
-      const [inode = "", size = ""] = stdout.trim().split(" ");
-      if (!/^\d+$/.test(inode) || !/^\d+$/.test(size)) return null;
-      const at = { inode, offset: Number(size) };
-      if (!where || where.inode !== inode) {
-        where = at;
-        held?.write(start());
-      }
-      return at;
-    },
+    mark: () =>
+      new Promise<LogMark | null>((resolve) => {
+        if (!held) return resolve(null);
+        marking.set(++marks, resolve);
+        held.write(`${JSON.stringify({ mark: marks })}\n`);
+      }),
   };
 };
 
 declare namespace pusherFollower {
   /** one session for as long as anything listens, however often the log changes, each word
    *  with where its line ends; closed once nobody has listened for its time, and the place
-   *  forgotten (the next session starts at the log's end) */
+   *  forgotten (the next session starts at the log's end, the next watcher) */
   export type OneSession = Expect<
     Invoke<
       typeof pusherSessions,
@@ -1715,8 +1748,9 @@ declare namespace pusherFollower {
     {
       opened: 2;
       closed: 1;
-      asked: ['{"n":1,"inode":"","from":-1}', '{"n":2,"inode":"","from":-1}'];
-      heard: [{ type: "pushed"; log: { inode: "7"; end: 262 } }];
+      asked: ['{"gen":0,"inode":"","from":-1}', '{"gen":0,"inode":"","from":-1}'];
+      heard: [{ type: "pushed"; log: { watcher: 1; gen: 0; end: 262 } }];
+      watchers: 2;
     }
   >;
   /** nobody listening for less than its time (a page between two asks): the same session (the
@@ -1728,6 +1762,27 @@ declare namespace pusherFollower {
     >,
     "matches",
     { opened: 1; closed: 0 }
+  >;
+  /** with the real program and the approval page's rule (endedBy): a word written before a
+   *  rotation and read late from `.1`, after a mark taken in the new file, ends nothing (the
+   *  control: it ends one marked before it); a word after the mark in the same file ends it,
+   *  and so does one in a file begun after the mark, and one under the next watcher (the
+   *  place forgotten between mark and word); one under the last watcher ends nothing that the
+   *  next one marked (the control: the order is not by generation and offset alone) */
+  export type Ends = Expect<
+    Invoke<
+      typeof endedAcross,
+      [follower: typeof pusherFollower, program: typeof PUSHER_WATCH, ended: typeof endedBy]
+    >,
+    "=",
+    {
+      lateFromRotated: [];
+      lateFromRotatedMarkedBefore: [0];
+      afterMark: [0];
+      acrossRotation: [0];
+      acrossWatchers: [0];
+      lastWatcherMarkedSince: [];
+    }
   >;
 }
 
@@ -2743,15 +2798,7 @@ const serving = async () => {
     log,
   );
   pusherLog.listened = () => pusher.want(rootUp && events.listening());
-  pusherLog.mark = async () =>
-    pusher.marked(
-      (
-        await b.exec(ROOT_VM, ["stat", "-c", "%i %s", PUSHER_LOG], {
-          root: true,
-          timeoutMs: 20_000,
-        })
-      ).stdout,
-    );
+  pusherLog.mark = () => pusher.mark();
 
   fs.mkdirSync(paths.state, { recursive: true });
   fs.rmSync(SOCKET, { force: true });

@@ -212,9 +212,12 @@ export type PusherSaid = {
   /** Where in the pusher's log its line ends (host/daemon.ts, followPusher). */
   log?: LogEnd;
 };
-/** A place in the pusher's log: the file, and a byte offset in it. */
-export type LogMark = { inode: string; offset: number };
-export type LogEnd = { inode: string; end: number };
+/** A place in the pusher's log, as the Mac's follower of it numbers it (daemon.ts,
+ *  pusherFollower): which of its watchers, counted (each starts where the log ends), how many
+ *  times the log was begun again under it (`gen`: rotated, cut shorter), and a byte offset in
+ *  that file. Places compare in that order. An inode cannot order two files. */
+export type LogMark = { watcher: number; gen: number; offset: number };
+export type LogEnd = { watcher: number; gen: number; end: number };
 /** An approval this page signed, as the page is told of it (/pending, `approved`): by the
  *  token over the very text signed (another text under the same nonce is another push), the
  *  move the Mac signed (the commit is the squash's when squashed, `squashes` the one it
@@ -460,8 +463,11 @@ const pullRequestPage = (repo: string, branch: string) =>
  *  move the Mac signed (repository, branch, commit, and the commit the branch moves from), and
  *  whose mark in the pusher's log (`after`: where it ended when the Mac signed) the word comes
  *  after. So a word written before the signature (a failure of the same move, approved before)
- *  ends nothing, and no clock is compared: the root's may be far off the Mac's. One with no
- *  mark (the root did not say where its log ended) is ended by no word. The word names no
+ *  ends nothing, and no clock is compared: the root's may be far off the Mac's. Places compare
+ *  by watcher, then the log's generation, then the offset (LogMark): a later watcher began
+ *  where the log then ended, after every mark of an earlier one, so its words are after them;
+ *  a word written while none watched is not heard, and the card says it heard no word. One
+ *  with no mark (the root did not say where its log ended) is ended by no word. The word names no
  *  approval of its own (root/pusher.ts, `emit`), so nothing it says picks another. "pushed"
  *  ends every one of them: it says the remote's branch is that commit, which is so for each
  *  (an approval whose word was missed, pushed again, is answered "pushed" by the pusher, which
@@ -469,6 +475,14 @@ const pullRequestPage = (repo: string, branch: string) =>
  *  one at a time (root/push.ts, its lock), so their words come in the order they were
  *  approved. One a failure ended is ended again by a "pushed" after it; one "pushed" ended
  *  keeps that. */
+/** Whether a word's place in the pusher's log is after a mark (LogMark's order). */
+const after = (said: LogEnd, mark: LogMark) =>
+  said.watcher !== mark.watcher
+    ? said.watcher > mark.watcher
+    : said.gen !== mark.gen
+      ? said.gen > mark.gen
+      : said.end > mark.offset;
+
 export const endedBy = (
   approvals: readonly (Approved & { after: LogMark | null })[],
   said: Pick<PusherSaid, "type" | "repo" | "branch" | "commit" | "onto" | "log">,
@@ -488,7 +502,7 @@ export const endedBy = (
     a.onto === (said.onto ?? null) &&
     a.after !== null &&
     said.log !== undefined &&
-    (said.log.inode !== a.after.inode || said.log.end > a.after.offset)
+    after(said.log, a.after)
       ? [at]
       : [],
   );
@@ -508,7 +522,7 @@ declare namespace endedBy {
     squashes: null;
     at: 1000;
     pushed: false;
-    after: { inode: "7"; offset: 100 };
+    after: { watcher: 1; gen: 0; offset: 100 };
   };
   /** The same move, signed again when the log ended at 200. */
   type Again = {
@@ -520,7 +534,7 @@ declare namespace endedBy {
     squashes: null;
     at: 1500;
     pushed: false;
-    after: { inode: "7"; offset: 200 };
+    after: { watcher: 1; gen: 0; offset: 200 };
   };
   type Failed = {
     token: "t0";
@@ -532,7 +546,7 @@ declare namespace endedBy {
     at: 500;
     pushed: false;
     error: "no";
-    after: { inode: "7"; offset: 50 };
+    after: { watcher: 1; gen: 0; offset: 50 };
   };
   type Pushed = {
     token: "t1";
@@ -543,7 +557,7 @@ declare namespace endedBy {
     squashes: null;
     at: 1000;
     pushed: true;
-    after: { inode: "7"; offset: 100 };
+    after: { watcher: 1; gen: 0; offset: 100 };
   };
   /** Signed when the root did not say where its log ended. */
   type Unmarked = {
@@ -564,7 +578,7 @@ declare namespace endedBy {
     branch: "main";
     commit: A;
     onto: B;
-    log: { inode: "7"; end: 300 };
+    log: { watcher: 1; gen: 0; end: 300 };
   };
   type Refused = {
     type: "push-failed";
@@ -572,7 +586,7 @@ declare namespace endedBy {
     branch: "main";
     commit: A;
     onto: B;
-    log: { inode: "7"; end: 300 };
+    log: { watcher: 1; gen: 0; end: 300 };
   };
   /** the word on the move signed ends it; on any other move (another commit, branch,
    *  repository, or what the branch moves from), nothing */
@@ -589,7 +603,7 @@ declare namespace endedBy {
             branch: "main";
             commit: B;
             onto: B;
-            log: { inode: "7"; end: 300 };
+            log: { watcher: 1; gen: 0; end: 300 };
           },
           now: 2000,
         ],
@@ -604,7 +618,7 @@ declare namespace endedBy {
             branch: "other";
             commit: A;
             onto: B;
-            log: { inode: "7"; end: 300 };
+            log: { watcher: 1; gen: 0; end: 300 };
           },
           now: 2000,
         ],
@@ -619,7 +633,7 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: B;
-            log: { inode: "7"; end: 300 };
+            log: { watcher: 1; gen: 0; end: 300 };
           },
           now: 2000,
         ],
@@ -634,7 +648,7 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: null;
-            log: { inode: "7"; end: 300 };
+            log: { watcher: 1; gen: 0; end: 300 };
           },
           now: 2000,
         ],
@@ -644,7 +658,8 @@ declare namespace endedBy {
   >;
   /** where the word is in the log decides, never a clock: written before the signature (the
    *  stale failure of the same move approved before), it ends nothing; after it, or in a log
-   *  begun since, it does; with no mark, or no place, nothing */
+   *  begun since, or under a later watcher, it does; in a log begun before (its remainder
+   *  read late), under an earlier watcher, with no mark, or no place: nothing */
   export type Order = Table<
     typeof endedBy,
     [
@@ -657,7 +672,7 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: B;
-            log: { inode: "7"; end: 100 };
+            log: { watcher: 1; gen: 0; end: 100 };
           },
           now: 2000,
         ],
@@ -672,7 +687,7 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: B;
-            log: { inode: "7"; end: 101 };
+            log: { watcher: 1; gen: 0; end: 101 };
           },
           now: 2000,
         ],
@@ -687,7 +702,52 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: B;
-            log: { inode: "8"; end: 20 };
+            log: { watcher: 1; gen: 1; end: 20 };
+          },
+          now: 2000,
+        ],
+        expected: [0],
+      ],
+      [
+        args: [
+          approvals: [Signed],
+          said: {
+            type: "push-failed";
+            repo: "acme/widgets";
+            branch: "main";
+            commit: A;
+            onto: B;
+            log: { watcher: 1; gen: -1; end: 900 };
+          },
+          now: 2000,
+        ],
+        expected: [],
+      ],
+      [
+        args: [
+          approvals: [Signed],
+          said: {
+            type: "push-failed";
+            repo: "acme/widgets";
+            branch: "main";
+            commit: A;
+            onto: B;
+            log: { watcher: 0; gen: 5; end: 900 };
+          },
+          now: 2000,
+        ],
+        expected: [],
+      ],
+      [
+        args: [
+          approvals: [Signed],
+          said: {
+            type: "push-failed";
+            repo: "acme/widgets";
+            branch: "main";
+            commit: A;
+            onto: B;
+            log: { watcher: 2; gen: 0; end: 1 };
           },
           now: 2000,
         ],
@@ -721,7 +781,7 @@ declare namespace endedBy {
             branch: "main";
             commit: A;
             onto: B;
-            log: { inode: "7"; end: 150 };
+            log: { watcher: 1; gen: 0; end: 150 };
           },
           now: 2000,
         ],
