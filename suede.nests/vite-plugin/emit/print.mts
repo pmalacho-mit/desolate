@@ -1179,6 +1179,37 @@ declare namespace printBody {
     ]
   >;
 
+  type Naming = `
+    const fails = async (ms: number, m: string): Promise<never> => { throw new Error(m); };
+    declare namespace fails {
+      type F = Invoke<typeof fails, [ms: 10, m: "late"]>;
+      type FF = F;
+      type C2 = Caught<FF>;
+      export type NamingThrows = Given<[FakeTimers, F, AdvanceTimers<10>], Throws<FF, "late">>;
+      export type NamingCaught = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<C2, "matches", { message: "late" }>>;
+    }
+  `;
+
+  /**
+   * an alias that only names the started alias, though the effect did not name
+   * it, is that same call: a Throws or a Caught of it checks the started call
+   * (the rejection failed the test at F's declaration, and nothing was said)
+   */
+  export type NamingChecks = [
+    Expect<Invoke<typeof printAlias, [Naming, "NamingThrows"]>, "=", "test(\"fails > NamingThrows\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  await expect(async () => (await pending)).rejects.toThrow(\"late\");\n});">,
+    Expect<Invoke<typeof printAlias, [Naming, "NamingCaught"]>, "=", "test(\"fails > NamingCaught\", async () => {\n  vi.useFakeTimers();\n  onTestFinished(() => { vi.useRealTimers(); });\n  const pending = fails(10, \"late\");\n  pending.then(undefined, () => {});\n  await vi.advanceTimersByTimeAsync(10);\n  const C2 = await nt.caught(async () => (await pending), \"FF\");\n  const expected = { message: \"late\" };\n  expect(C2).toMatchObject(expected);\n});">,
+    Expect<Invoke<typeof moduleWarnings, [Naming]>, "=", []>,
+  ];
+
+  type Late_ = Invoke<typeof failsLater, [ms: 1_000, message: "late"]>;
+  type NamesLate = Late_;
+
+  /** run under fake time: a Throws of an alias that only names the started one sees the rejection */
+  export type NamingUnderFakeTime = Given<
+    [FakeTimers, Late_, AdvanceTimers<1_000>],
+    Throws<NamesLate, "late">
+  >;
+
   type Matrix = `    const later = (ms: number): Promise<string> => new Promise((r) => setTimeout(() => r("done"), ms));
     const fails = async (ms: number): Promise<string> => { throw new Error("late"); };
     const g = (x: string): string => x + "!";

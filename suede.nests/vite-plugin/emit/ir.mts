@@ -306,7 +306,20 @@ export function settled(t: TestCase): TestCase {
     // that takes no parameters. Only that node changes: no call, parameterised
     // alias or enclosing Caught has its awaited or async changed from lowering.
     // A Caught of it anywhere else is left as written, and said (`model.mts`).
+    // the chain, and every alias that only names one of it (through others that do): one promise
     const aliases = new Set(chain.map((b) => b.name));
+    const naming = (b: Binding, seen = new Set<string>()): boolean => {
+      const named = aliasName(b.value);
+      if (named === null || seen.has(b.name)) return false;
+      seen.add(b.name);
+      const next = byName.get(named);
+      return aliases.has(named) || (!!next && naming(next, seen));
+    };
+    for (const b of byName.values())
+      if (!aliases.has(b.name) && naming(b)) {
+        aliases.add(b.name);
+        chains.push(b);
+      }
     const checked = (e: Expr): Expr =>
       e.kind === "name" && aliases.has(aliasName(e) ?? "")
         ? { ...e, pending: name }
