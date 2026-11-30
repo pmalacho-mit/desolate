@@ -65,7 +65,7 @@ const UNREADABLE = {
     "has a # in its value with no space before it: dotenv ends the value there, a shell does not",
     q
       ? `put the value in ${q === "'" ? "single" : "double"} quotes: ${k}=${q}...${q}`
-      : "put a space before the # (a comment starts there), or take it out",
+      : `put the value in double quotes, with a backslash before each double quote in it: ${k}="..."`,
   ],
   open: (k, q) => [`opens a ${q} quote that never closes`, `close it, or write it as ${k}=value`],
   backquotes: (k) => [
@@ -73,7 +73,7 @@ const UNREADABLE = {
     `write it in single or double quotes: ${k}='...'`,
   ],
   backslash: (k) => [
-    "has a backslash before its closing quote: readers differ about whether the value ends there",
+    "has a backslash before its closing single or back quote: readers differ about whether the value ends there",
     `write it without quotes, where a backslash is only a backslash: ${k}=...`,
   ],
   tail: () => [
@@ -82,6 +82,16 @@ const UNREADABLE = {
   ],
   key: (_, what) => [`has a key that is ${what}`, "a key is a name: write it as NAME=value"],
 } satisfies Record<string, (k: string, q: string) => [string, string]>;
+
+/** Where a quoted value's closing quote is in `text`, from `from`, or -1. In double quotes a
+ *  backslash escapes the next character, as dotenv, python-dotenv and a shell read it; in
+ *  single or back quotes it is only a backslash. */
+const closeIn = (text: string, quote: string, from: number): number => {
+  for (let i = from; i < text.length; i++)
+    if (quote === '"' && text[i] === "\\") i++;
+    else if (text[i] === quote) return i;
+  return -1;
+};
 
 /** A .env, read whole. Each line is a blank, a `#` comment, or KEY=value, the value unquoted
  *  (to a ` #` comment) or in single or double quotes, over as many lines as it takes to its
@@ -127,19 +137,19 @@ export const parseEnv = (text: string): EnvLine[] => {
       lines.push({ ...entry, value: value!.trim(), spaced, raw, ...(comment ? { comment } : {}) });
       continue;
     }
-    // Over lines: each line looked at once, to the first that holds the quote.
+    // Over lines: each line looked at once, to the first that holds the closing quote.
     let last = at;
-    if (rest!.indexOf(quote, 1) < 0) {
+    if (closeIn(rest!, quote, 1) < 0) {
       for (let next = at + 1; next < raws.length && last === at; next++) {
         if (UNREAD.test(raws[next]!)) unread(next, key, "control");
-        if (raws[next]!.includes(quote)) last = next;
+        if (closeIn(raws[next]!, quote, 0) >= 0) last = next;
       }
       if (last === at) unread(at, key, "open", quote);
       if (quote === "`") unread(at, key, "backquotes");
     }
     const all = [rest!, ...raws.slice(at + 1, last + 1)].join("\n");
-    const end = all.indexOf(quote, 1);
-    if (all[end - 1] === "\\") unread(last, key, "backslash");
+    const end = closeIn(all, quote, 1);
+    if (quote !== '"' && all[end - 1] === "\\") unread(last, key, "backslash");
     if (INVISIBLE.test(all.slice(end + 1))) unread(last, undefined, "invisible");
     const tail = /^[ \t]*(#.*)?$/.exec(all.slice(end + 1)) ?? unread(last, key, "tail");
     const inner = all.slice(1, end);
@@ -249,7 +259,7 @@ declare namespace parseEnv {
     Caught<Invoke<typeof parseEnv, [text: "NOTE='a\\'\nb'"]>, Refusal>,
     "matches",
     {
-      message: "line 1 (NOTE) of the .env has a backslash before its closing quote: readers differ about whether the value ends there";
+      message: "line 1 (NOTE) of the .env has a backslash before its closing single or back quote: readers differ about whether the value ends there";
     }
   >;
 }
@@ -269,13 +279,12 @@ export type Decision =
 /** What the person may choose for a key desolate could not place (`asked`): the others keep
  *  it in clear text, which only `clear` says. */
 export const ASKED_KINDS = ["secret", "clear", "out"] as const;
-/** And for a key desolate placed itself: `value` keeps it as written. */
-export const PLACED_KINDS = ["secret", "value", "local", "out"] as const;
 
 export type PlanRow = {
   key: string;
   /** "ask": undecided, left out unless the person says. */
-  kind: "secret" | "value" | "local" | "ask" | "out" | "clear";
+  /** "named": already a secret (a .env desolate wrote): its line stays, and nothing is set. */
+  kind: "secret" | "value" | "local" | "ask" | "out" | "clear" | "named";
   /** desolate could not place it (nothing could tell, its holder writes as the person, it
    *  is a secret more than one line long, or the judge found one in its value): the choices
    *  are ASKED_KINDS. */
@@ -686,6 +695,15 @@ const classify = (
   return { key, kind: "value", by: "name", why: "not a secret, by its name", warnings: [] };
 };
 
+/** Whether a value is the name desolate writes in place of this key's secret: secretName,
+ *  or the numbered one keepApart gives it. */
+const ownName = (key: string, value: string): boolean => {
+  const base = secretName(key);
+  const n = /-(\d+)$/.exec(value)?.[1];
+  const numbered = n && `${base.slice(0, SECRET_NAME.most - n.length - 1).replace(/-+$/, "")}-${n}`;
+  return value === base || value === numbered;
+};
+
 /** An entry's own text, its trailing comment apart: what is written back when it is kept. */
 const entryText = (line: Extract<EnvLine, { kind: "entry" }>): string =>
   line.comment ? line.raw.slice(0, -line.comment.length).trimEnd() : line.raw;
@@ -703,14 +721,21 @@ export const planEnv = (lines: EnvLine[], remembered: Record<string, Decision> =
   for (const [key, entry] of entries) {
     const value = entry.value;
     const upper = key.toUpperCase();
+    // A .env desolate wrote, imported again: the key is already a secret, and its line stays.
+    if (ownName(key, value)) {
+      const why = "its value is the name desolate writes for its secret";
+      rows.push({ key, kind: "named", name: value, by: "value", why, warnings: [] });
+      continue;
+    }
     const judged = classify(key, value, entries);
     // A secret's value is one line: a value longer cannot be one (the root's store refuses it),
     // and a secret's that is longer is not placed.
     const long = /[\r\n]/.test(value);
     const placed = judged.kind !== "ask" && !(judged.kind === "secret" && long);
     const mine = Object.hasOwn(remembered, key) ? remembered[key] : undefined;
-    // Clear is never remembered: keeping such a key in clear text is said at each import.
-    const kinds: readonly string[] = placed ? PLACED_KINDS : ["secret", "out"];
+    // Clear and out are never remembered: keeping such a key in clear text, or leaving a key
+    // out, is said at each import.
+    const kinds: readonly string[] = placed ? ["secret", "value", "local"] : ["secret"];
     let row: PlanRow =
       mine && kinds.includes(mine.kind) && !(long && mine.kind === "secret")
         ? mine.kind === "secret"
@@ -1166,7 +1191,11 @@ declare namespace planEnv {
  *  row is out). A secret's value is replaced by its name; a key undecided, or left out, is a
  *  comment naming it; an earlier line of a key set again (dotenv reads the last) is left out.
  *  Everything else the .env says is offered to `emit`, the one place its text is written. */
-export const rewriteEnv = (lines: EnvLine[], rows: PlanRow[]): { env: string; left: PlanRow[] } => {
+export const rewriteEnv = (
+  lines: EnvLine[],
+  rows: PlanRow[],
+  inPlace = false,
+): { env: string; left: PlanRow[] } => {
   const last = new Map<string, EnvLine>();
   for (const line of lines) if (line.kind === "entry") last.set(line.key, line);
   const left: PlanRow[] = [];
@@ -1178,30 +1207,36 @@ export const rewriteEnv = (lines: EnvLine[], rows: PlanRow[]): { env: string; le
       left.push({ key: `line ${n}`, line: n, kind, by: "line", why: what, warnings: [] });
       return `# ${what}: left out by desolate`;
     };
-    // The one place text from the .env is written: a piece the judge passes, or a key the
-    // person chose in this import to keep as it is written. A comment it holds is left out; an
-    // entry the plan kept was judged the same way there (planEnv), so one it holds here is a
-    // bug, and nothing is written.
-    const emit = (text: string, what: "a comment" | "an entry", chosen = false) => {
-      const found = chosen ? null : held(text);
+    // The one place text from the .env is written: a piece the judge passes, or one kept as
+    // it is written by a choice made in this import, by being a secret's name, or, with
+    // --in-place, by being already in the person's own file. A comment it holds is left out;
+    // an entry the plan kept was judged the same way there (planEnv), so one it holds here is
+    // a bug, and nothing is written.
+    const emit = (text: string, what: "a comment" | "an entry", kept = false) => {
+      const found = kept ? null : held(text);
       if (found === null) return text;
       if (what === "an entry") throw new Error(`the plan kept line ${n}, which holds ${found}`);
       return leave(`${what} that holds ${found}`);
     };
-    if (line.kind !== "entry") return emit(line.raw, "a comment");
+    if (line.kind !== "entry") return emit(line.raw, "a comment", inPlace);
     const row = rows.find((r) => r.key === line.key);
-    const entry =
-      last.get(line.key) !== line
-        ? leave(
+    const keeps = ["value", "local", "clear", "named"].includes(row?.kind ?? "");
+    // An earlier line of a key set again is never read: left out, except, with --in-place,
+    // one of a key kept as written (the person's own file keeps it as it was).
+    if (last.get(line.key) !== line)
+      return inPlace && keeps
+        ? emit(line.raw, "an entry", true)
+        : leave(
             `an earlier line of ${line.key}, set again below`,
-            row?.kind === "out" ? "out" : "ask",
-          )
-        : row?.kind === "secret"
-          ? `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`
-          : row?.kind === "value" || row?.kind === "local" || row?.kind === "clear"
-            ? emit(entryText(line), "an entry", row.by === "chosen")
-            : `# ${line.key} left out by desolate${row?.kind === "out" ? ", as you chose" : ", undecided: import the .env again on your Mac and choose secret, clear or out for it"}`;
-    return line.comment ? `${entry} ${emit(line.comment, "a comment")}` : entry;
+            row?.kind === "out" || row?.kind === "secret" ? "out" : "ask",
+          );
+    if (row?.kind === "secret")
+      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`;
+    if (!keeps)
+      return `# ${line.key} left out by desolate${row?.kind === "out" ? ", as you chose" : ", undecided: import the .env again on your Mac and choose secret, clear or out for it"}`;
+    // Only a kept entry's own comment is written: a line rewritten or left out loses its own.
+    const entry = emit(entryText(line), "an entry", row!.by === "chosen" || row!.kind === "named");
+    return line.comment ? `${entry} ${emit(line.comment, "a comment", inPlace)}` : entry;
   });
   return { env: env.join("\n"), left };
 };

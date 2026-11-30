@@ -98,7 +98,7 @@ let planned = null; // { text, rows }
 const KINDS = [["secret", "secret"], ["value", "value"], ["local", "stays (the app's)"], ["out", "left out"]];
 // For a key desolate could not place (row.asked): keeping it in clear text is a word of its own.
 const ASKED = [["secret", "secret"], ["clear", "clear text"], ["out", "left out"]];
-const kept = ["secret", "value", "local", "clear"];
+const kept = ["secret", "value", "local", "clear", "named"];
 const showPlan = (rows) => {
   const out = $("plan-out");
   // One row per key, in a grid: the key, what it becomes, and (for a secret) its hosts and
@@ -108,6 +108,8 @@ const showPlan = (rows) => {
   const reads = [];
   for (const row of rows) {
     // A line left out, not a key (row.line): said, with nothing to choose; it is edited by hand.
+    // Already a secret (a .env desolate wrote): said, with nothing to choose.
+    if (row.kind === "named") { grid.append(el("div", row.key, "key mono"), el("div", "already a secret"), el("div", row.name, "mono"), el("div"), el("div", `${row.why}: its line stays as it is`, "why")); continue; }
     if (row.line) { grid.append(el("div", row.key, "key mono ask"), el("div", "left out"), el("div"), el("div"), el("div", `${row.why}: left out of the workspace's .env (edit that line by hand to keep it)`, "why")); continue; }
     const key = el("div", row.key, `key mono${row.kind === "ask" ? " ask" : ""}`);
     const kind = el("select");
@@ -138,7 +140,7 @@ const showPlan = (rows) => {
       $("env-out").hidden = false;
       const made = done.rows.filter((r) => r.kind === "secret").length;
       const left = done.rows.filter((r) => !kept.includes(r.kind)).length;
-      say(`${made} secret${made === 1 ? "" : "s"} held in the root for ${domain}${left ? `; ${left} left out of the workspace's .env (to have one, choose secret or clear text for it and import again)` : ""}. The workspace's .env is below.`);
+      say(`${made} secret${made === 1 ? "" : "s"} held in the root for ${domain}${left ? `; ${left} left out of the workspace's .env (each is marked in the plan above)` : ""}. The workspace's .env is below.`);
       $("env-out").scrollIntoView({ block: "nearest" });
     } catch (error) { say(`not imported: ${error.message}`); } finally { go.disabled = false; }
   };

@@ -172,7 +172,6 @@ const COMMENTED: [what: string, text: string, value: string][] = [
   ["after a value", `DEBUG=1 # ${T}`, T],
   ["after a value, ##", `DEBUG=1 ## GITHUB_TOKEN=${T}`, T],
   ["after a value, two entries", `DEBUG=1 # PORT=3000 GITHUB_TOKEN=${T}`, T],
-  ["after a secret", `OPENAI_KEY_2=${O2} # was sk-proj-${"e".repeat(32)}`, "e".repeat(32)],
   ["a hyphen in the key, name only", "# MY-API-KEY=abcd1234efgh5678", "abcd1234efgh5678"],
   ["a colon, hyphens, name only", "# STRIPE-SECRET-KEY: abcd1234efgh5678", "abcd1234efgh5678"],
   ["letters only, but long", "# MY_API_KEY=correct-horse-battery-staple", "correct-horse-battery"],
@@ -342,20 +341,12 @@ const REFUSED: [
     [`MY_SERVICE_TOKEN="-----BEGIN\n${T}\n-----END"`],
   ],
   [
-    "a backslash before a closing double quote",
+    "a backslash before what would close a double quote: it escapes it",
     'WIN_PATH="C:\\dir\\"',
     1,
     "WIN_PATH",
-    "write it without quotes, where a backslash is only a backslash: WIN_PATH=...",
+    "close it, or write it as WIN_PATH=value",
     ["WIN_PATH=C:\\dir\\"],
-  ],
-  [
-    "an escaped double quote",
-    'MSG="say \\"hi\\" now"',
-    1,
-    "MSG",
-    "write it without quotes, where a backslash is only a backslash: MSG=...",
-    ['MSG=say \\"hi\\" now'],
   ],
   [
     "a backslash before a single quote, over lines",
@@ -394,8 +385,8 @@ const REFUSED: [
     "X=a\"b'#c",
     1,
     "X",
-    "put a space before the # (a comment starts there), or take it out",
-    ["X=a\"b' #c"],
+    'put the value in double quotes, with a backslash before each double quote in it: X="..."',
+    ['X="a\\"b\'#c"'],
   ],
   [
     "a quote never closed",
@@ -473,6 +464,8 @@ describe("T1 a .env imported: what the judge finds a secret in is left out, and 
   it("the controls for the refusals: the file without the line, an empty value and its comment, and a byte-order mark first, are read", async () => {
     controls(await run(CONTROL));
     controls(await run(`EMPTY= # a note\n${CONTROL}`));
+    // Double quotes read as every reader reads them: a backslash escapes the next character.
+    controls(await run(`NOTE="say \\"hi\\" now"\nCONFIG="{\\"a\\":1}"\n${CONTROL}`));
     controls(await run(`﻿${CONTROL}`));
   });
 
@@ -510,18 +503,24 @@ describe("T1 a .env imported: what the judge finds a secret in is left out, and 
     assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
   });
 
-  it("imported again: the .env it gave is refused whole, and read the same with its secrets kept as values; the same file a second time, the same .env", async () => {
+  it("imported again: in the .env it gave, each secret's line is already a secret, kept, nothing set or remembered; the same file a second time, the same .env", async () => {
     const text = `${LEFT.map(([, t]) => t).join("\n")}\n${COMMENTED.map(([, t]) => t).join("\n")}\n${CONTROL}`;
     const first = await run(text);
     controls(first);
-    // The .env it gave names its secrets: as values of those keys, the root's store would
-    // refuse them, so the import is refused whole, before anything is set.
     const again = await run(first.env, [], { into: first.domain });
-    assert.match(again.refused!.message, / cannot be a secret: its value and the name .* overlap/);
-    assert.deepEqual(again.stored, []);
+    assert.equal(again.refused, null, again.refused?.message ?? "");
+    assert.equal(again.env, first.env);
+    assert.deepEqual(again.stored, [], "nothing is set for a key that is already a secret");
+    assert.equal(again.remembered, first.remembered);
+    assert.match(
+      again.said,
+      /^ {2}already OPENAI_API_KEY -> OPENAI-API-KEY: its value is the name desolate writes for its secret; nothing is set, and its line stays as it is$/m,
+    );
     assert.equal((await run(text, [], { into: first.domain })).env, first.env);
-    const kept = ["OPENAI_KEY_2=value", "OPENAI_API_KEY=value"];
-    assert.equal((await run(first.env, kept, { into: first.domain })).env, first.env);
+    // The control: the same key with a value that is not its name is a secret again.
+    assert.deepEqual((await run(CONTROL, [], { into: first.domain })).stored, [OPENAI]);
+    const chose = await run(first.env, ["OPENAI_API_KEY=value"], { into: first.domain });
+    assert.match(chose.refused!.message, /^OPENAI_API_KEY is already a secret \(OPENAI-API-KEY\)/);
   });
 });
 
@@ -567,37 +566,52 @@ describe("T1 keeping it in clear text is the word clear, said each time; value i
     assert.equal(twice.refused?.message, "GITHUB_TOKEN is chosen twice");
   });
 
-  it("--in-place: a key or a line left out undecided refuses before anything is set, with what to do for each; out, chosen, goes ahead", async () => {
-    const refused = await run(`${text}#OLD=${T}\n`, [], { inPlace: true });
+  it("--in-place never removes a value it does not store: a key left out, undecided or out, refuses; secret or clear goes ahead", async () => {
+    for (const choices of [[], ["GITHUB_TOKEN=out"]]) {
+      const refused = await run(text, choices, { inPlace: true });
+      assert.equal(
+        refused.refused?.message,
+        "--in-place would leave GITHUB_TOKEN out of the .env, and its value would then be in no file and no store",
+      );
+      assert.equal(
+        refused.refused!.fix,
+        "for GITHUB_TOKEN, --choose GITHUB_TOKEN=secret:<host> or --choose GITHUB_TOKEN=clear; or take its line out of the file yourself; or use --print-env instead of --in-place",
+      );
+      assert.deepEqual(refused.stored, []);
+    }
+    // A key desolate placed, out: the fix names value, not clear.
+    const placed = await run(CONTROL, ["OPENAI_API_KEY=out"], { inPlace: true });
+    assert.match(placed.refused!.fix ?? "", /--choose OPENAI_API_KEY=value;/);
+    // Each fix, followed.
+    controls(await run(text, ["GITHUB_TOKEN=secret:api.github.com"], { inPlace: true }));
+    controls(await run(text, ["GITHUB_TOKEN=clear"], { inPlace: true }));
+    controls(await run(CONTROL, [], { inPlace: true }));
+  });
+
+  it("--in-place keeps the person's comments as they are, and an earlier line of a key kept; an earlier line of a secret is replaced, and nothing refuses", async () => {
+    const comments = `# OPENAI_API_KEY=your-openai-api-key-here\n# Anthropic: get one at https://console.anthropic.com\n#OLD=${T}\nDEBUG=1 # was ${T}\nKEEP=1 # old ${T}\n`;
+    const got = await run(`${comments}DEBUG=2\nOPENAI_API_KEY=${O2}\n${CONTROL}`, [], {
+      inPlace: true,
+    });
+    controls(got);
+    assert.ok(got.env.startsWith(comments.replace("DEBUG=1 # was", "DEBUG=1 # was")), got.env);
     assert.match(
-      refused.refused!.message,
-      /: GITHUB_TOKEN; line 4 \(a comment that holds a GitHub token\)$/,
+      got.env,
+      /^# an earlier line of OPENAI_API_KEY, set again below: left out by desolate$/m,
     );
-    assert.equal(
-      refused.refused!.fix,
-      "choose for GITHUB_TOKEN (--choose KEY=secret:<host>, KEY=clear or KEY=out); take out or edit line 4 of the file by hand; or use --print-env instead of --in-place",
-    );
-    assert.deepEqual(refused.stored, []);
-    // Its fix, followed: GITHUB_TOKEN chosen, line 4 taken out by hand.
-    controls(await run(text, ["GITHUB_TOKEN=out"], { inPlace: true }));
-    // A comment alone, left out, is refused too; its line taken out, the import goes ahead.
-    const comment = await run(`# OLD_TOKEN=abcd1234efgh5678\n${CONTROL}`, [], { inPlace: true });
-    assert.match(
-      comment.refused!.message,
-      /: line 1 \(a comment that holds what reads as a secret's KEY=value\)$/,
-    );
-    assert.equal(
-      comment.refused!.fix,
-      "take out or edit line 1 of the file by hand; or use --print-env instead of --in-place",
-    );
+    // The control: for the workspace (no --in-place), the comments that hold a secret go.
+    nowhere(await run(`${comments}${CONTROL}`), T, "a comment, for the workspace");
+    // The file itself, through envFile.
     const file = path.join(work, "project.env");
-    fs.writeFileSync(file, text);
+    fs.writeFileSync(file, `${comments}${text}`);
     const opened = envFile(file, true, ENV_MAX, path.join(work, "home", "domains"));
-    const done = await run(opened.read(), ["GITHUB_TOKEN=out"], { inPlace: true });
+    const done = await run(opened.read(), ["GITHUB_TOKEN=secret:api.github.com"], {
+      inPlace: true,
+    });
     opened.rewrite(done.env);
     const now = fs.readFileSync(file, "utf8");
-    assert.ok(!now.includes(token(1)));
-    assert.match(now, /^# GITHUB_TOKEN left out by desolate, as you chose$/m);
+    assert.ok(now.startsWith(comments), "the comments, as they were");
+    assert.match(now, /^GITHUB_TOKEN=GITHUB-TOKEN$/m);
     assert.match(now, /^PORT=3000$/m, "the control");
   });
 });
@@ -624,7 +638,7 @@ describe("T1 a choice holds for what it was made on, and the import is applied w
     assert.ok(inPlace.refused, "--in-place refuses it, undecided");
   });
 
-  it("out on a key desolate could not place is not remembered, even where a secret was", async () => {
+  it("out is never remembered, for any key, even where a secret was", async () => {
     const d = `as${++domain}`;
     await run(`GITHUB_TOKEN=${T}\n`, ["GITHUB_TOKEN=secret:api.github.com@authorization"], {
       into: d,
@@ -632,6 +646,42 @@ describe("T1 a choice holds for what it was made on, and the import is applied w
     const out = await run(`GITHUB_TOKEN=${T}\n`, ["GITHUB_TOKEN=out"], { into: d });
     assert.match(out.env, /^# GITHUB_TOKEN left out by desolate, as you chose$/m);
     assert.doesNotMatch(out.remembered, /"out"/);
+    const placed = await run(CONTROL, ["OPENAI_API_KEY=out"]);
+    assert.equal(placed.remembered, "", "a key desolate placed, out: not remembered");
+    // An out remembered before is not taken: the key is a secret again.
+    const d2 = `old${++domain}`;
+    fs.mkdirSync(path.dirname(stateOf(d2)), { recursive: true });
+    fs.writeFileSync(stateOf(d2), JSON.stringify({ OPENAI_API_KEY: { kind: "out" } }));
+    controls(await run(CONTROL, [], { into: d2 }));
+  });
+
+  it("the comment of a line rewritten or left out is never written, whatever it holds; a kept line's own is judged", async () => {
+    const old = "QQold0123456789abcdef";
+    for (const text of [
+      `SERPAPI_API_KEY=${"s".repeat(30)} # old: ${old}`,
+      `SERPAPI_API_KEY=${"s".repeat(30)}\t# old: ${old}`,
+      `SERPAPI_API_KEY="${"s".repeat(30)}" # old: ${old}`,
+      `SERPAPI_API_KEY=${"t".repeat(30)} # old: ${old}\nSERPAPI_API_KEY=${"s".repeat(30)}`,
+      `GITHUB_TOKEN=${T} # old: ${old}`,
+    ]) {
+      const got = await run(`${text}\n${CONTROL}`);
+      controls(got);
+      nowhere(got, old, text);
+    }
+    // The control: a value's own comment, with nothing the judge holds, stays.
+    assert.match(
+      (await run(`DEBUG=1 # old: ${old}\n${CONTROL}`)).env,
+      new RegExp(`^DEBUG=1 # old: ${old}$`, "m"),
+    );
+  });
+
+  it("a value remembered for a key desolate could not place keeps nothing, however short", async () => {
+    const d = `mv${++domain}`;
+    fs.mkdirSync(path.dirname(stateOf(d)), { recursive: true });
+    fs.writeFileSync(stateOf(d), JSON.stringify({ MYSTERY_TOKEN: { kind: "value" } }));
+    const got = await run(`MYSTERY_TOKEN=QQSECabcdefgh\n${CONTROL}`, [], { into: d });
+    nowhere(got, "QQSECabcdefgh", "a short value, remembered value");
+    assert.ok(got.rows.some((r) => r.key === "MYSTERY_TOKEN" && r.kind === "ask"));
   });
 
   it("a key whose value is more than one line is not offered secret, and secret chosen for it refuses the import before any secret is set", async () => {

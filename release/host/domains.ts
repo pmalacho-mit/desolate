@@ -1240,10 +1240,10 @@ export const domainCommand = async (
       const done = await importEnv(secretOps, first, text, choices, values["in-place"] === true);
       const made = done.rows.filter((r) => r.kind === "secret").length;
       const left = done.rows.filter(
-        (r) => !["secret", "value", "local", "clear"].includes(r.kind),
+        (r) => !["secret", "value", "local", "clear", "named"].includes(r.kind),
       ).length;
       say(
-        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root${left ? `; ${left} left out of the workspace's .env (to have one, import again with --choose KEY=secret:<host> or --choose KEY=clear)` : ""}`,
+        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root${left ? `; ${left} left out of the workspace's .env (each is below, with what keeps it)` : ""}`,
       );
       for (const line of describePlan(done.rows)) say(line);
       // A .env in a workspace's checkout has been readable there, by anything in the domain.
@@ -1800,7 +1800,7 @@ declare namespace domainCommand {
         >,
         "matches",
         {
-          message: "--in-place would overwrite the .env without what is left out of it undecided, which is then in no file and no store: GITHUB_TOKEN";
+          message: "--in-place would leave GITHUB_TOKEN out of the .env, and its value would then be in no file and no store";
           code: 64;
         }
       >,

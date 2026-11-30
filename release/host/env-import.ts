@@ -229,6 +229,12 @@ export const decide = (
       refuse(`${choice.key} is chosen twice`, "choose each key once", EXIT.usage);
     seen.add(choice.key);
     const row = rows[at]!;
+    if (row.kind === "named")
+      refuse(
+        `${choice.key} is already a secret (${row.name}): there is nothing to choose for it`,
+        `leave --choose ${choice.key}=... out`,
+        EXIT.usage,
+      );
     const decision = checkChoice(choice);
     // An asked key takes secret (unless its value is more than one line), clear or out; a
     // placed one, anything but clear, whose word for "as written" is value.
@@ -251,10 +257,8 @@ export const decide = (
         (JSON.stringify(decision.hosts) === JSON.stringify(row.hosts) &&
           JSON.stringify(decision.headers) === JSON.stringify(row.headers ?? null)));
     if (same) continue;
-    // Out on an undecided key (the page's default), and clear (said at each import), are not
-    // remembered.
-    if (decision.kind !== "clear" && !(row.asked && decision.kind === "out"))
-      decided.set(choice.key, decision);
+    // Clear and out are said at each import, never remembered.
+    if (decision.kind !== "clear" && decision.kind !== "out") decided.set(choice.key, decision);
     rows[at] =
       decision.kind === "secret"
         ? {
@@ -293,7 +297,7 @@ export const decide = (
       : /[\r\n]/.test(value)
         ? "its value is more than one line"
         : value.includes(r.name!) || r.name!.includes(value)
-          ? `its value and the name ${r.name} overlap (a .env desolate wrote, imported again?)`
+          ? `its value and the name ${r.name} overlap`
           : null;
     if (why)
       refuse(
@@ -302,35 +306,20 @@ export const decide = (
         EXIT.usage,
       );
   }
-  // Every line left out is in the plan, beside the keys. With --in-place the file is
-  // overwritten, so what is left out undecided would be in no file and no store: refused,
-  // with what the person can do for each (a key is chosen; a line is edited by hand).
-  const { env, left } = rewriteEnv(lines, apart);
-  const plan = [...apart, ...left];
-  const undecided = plan.filter((r) => r.kind === "ask" && !r.line);
-  const keys = undecided.map((r) => r.key);
-  const at = plan.filter((r) => r.kind === "ask" && r.line).map((r) => r.line);
-  if (inPlace && keys.length + at.length)
+  // --in-place overwrites the person's own file: it never removes a value it does not store.
+  // Every key must end a secret (stored) or kept as written; a comment stays as it was.
+  const gone = apart.filter(
+    (r) => !["secret", "value", "local", "clear", "named"].includes(r.kind),
+  );
+  if (inPlace && gone.length)
     refuse(
-      `--in-place would overwrite the .env without what is left out of it undecided, which is then in no file and no store: ${plan
-        .filter((r) => r.kind === "ask")
-        .map((r) => (r.line ? `${r.key} (${r.why})` : r.key))
-        .join("; ")}`,
-      [
-        ...(keys.length
-          ? [
-              `choose for ${keys.join(", ")} (--choose ${undecided.some((r) => r.long) ? "" : "KEY=secret:<host>, "}KEY=clear or KEY=out)`,
-            ]
-          : []),
-        ...(at.length
-          ? [
-              `take out or edit ${at.length > 1 ? "lines" : "line"} ${at.join(", ")} of the file by hand`,
-            ]
-          : []),
-        "or use --print-env instead of --in-place",
-      ].join("; "),
+      `--in-place would leave ${gone.map((r) => r.key).join(", ")} out of the .env, and ${gone.length === 1 ? "its value" : "their values"} would then be in no file and no store`,
+      `${gone.map((r) => `for ${r.key}, ${r.long ? "" : `--choose ${r.key}=secret:<host> or `}--choose ${r.key}=${r.asked ? "clear" : "value"}`).join("; ")}; or take ${gone.length === 1 ? "its line" : "those lines"} out of the file yourself; or use --print-env instead of --in-place`,
       EXIT.usage,
     );
+  // Every line left out is in the plan, beside the keys.
+  const { env, left } = rewriteEnv(lines, apart, inPlace);
+  const plan = [...apart, ...left];
   return { rows: plan, decided: Object.fromEntries(decided), lines, env };
 };
 
@@ -407,8 +396,9 @@ declare namespace decide {
       }
     >
   >;
-  /** value remembered for such a key no longer answers: it is undecided again; PORT's
-   *  remembered local, a choice for a key desolate placed, is taken (the control) */
+  /** value remembered for such a key no longer answers: it is undecided again; nor does an
+   *  out remembered (never stored now); PORT's remembered local, a choice for a key desolate
+   *  placed, is taken (the control) */
   export type OldValue = Given<
     [
       Fresh,
@@ -433,7 +423,7 @@ declare namespace decide {
         rows: [
           { key: "GITHUB_TOKEN"; kind: "ask"; asked: true },
           { key: "PORT"; kind: "local"; by: "remembered" },
-          { key: "toString"; kind: "out"; by: "remembered" },
+          { key: "toString"; kind: "value"; by: "name" },
         ];
       }
     >
@@ -556,12 +546,20 @@ export const describePlan = (rows: PlanRow[]): string[] => {
     lines.push(`  stays   ${r.key}: ${r.why}. It stays readable in the workspace.`);
   for (const r of of("clear"))
     lines.push(`  clear   ${r.key}: ${r.why}. It stays in the workspace's .env in clear text.`);
-  // Every other key is left out (rewriteEnv), whatever its kind says.
-  for (const r of rows.filter((r) => !["secret", "local", "clear", "value"].includes(r.kind)))
+  for (const r of of("named"))
     lines.push(
-      r.kind === "out" || r.line
+      `  already ${r.key} -> ${r.name}: ${r.why}; nothing is set, and its line stays as it is`,
+    );
+  // Every other key is left out (rewriteEnv), with what keeps it, for that row.
+  for (const r of rows.filter(
+    (r) => !["secret", "local", "clear", "value", "named"].includes(r.kind),
+  ))
+    lines.push(
+      r.line
         ? `  out${r.kind === "out" ? " " : "?"}    ${r.key}: ${r.why}. Left out of the workspace's .env${r.kind === "out" ? "." : ": edit that line by hand to keep it"}`
-        : `  out?    ${r.key}: ${r.why}. Left out of the workspace's .env, undecided: ${r.long ? "" : `--choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, `}--choose ${r.key}=clear keeps it there in clear text, --choose ${r.key}=out leaves it out`,
+        : r.kind === "out"
+          ? `  out     ${r.key}: ${r.why}. Left out of the workspace's .env: --choose ${r.key}=${r.asked ? "clear" : "value"} keeps it there${r.long ? "" : `, --choose ${r.key}=secret:<host> makes it a secret`}`
+          : `  out?    ${r.key}: ${r.why}. Left out of the workspace's .env, undecided: ${r.long ? "" : `--choose ${r.key}=secret:${r.hosts ? `${r.hosts.join(",")}${r.headers ? `@${r.headers.join(",")}` : ""}` : "<host>[@<header>]"} makes it a secret, `}--choose ${r.key}=clear keeps it there in clear text, --choose ${r.key}=out leaves it out`,
     );
   const plain = of("value").map((r) => r.key);
   if (plain.length) lines.push(`  values  ${plain.join(", ")}`);
