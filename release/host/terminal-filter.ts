@@ -4,8 +4,9 @@
 // iTerm2's OSC 1337 offers files and runs triggers; DCS strings feed tmux integration and
 // sixel parsers, where emulators have had their worst bugs). An agent's output is kept to
 // what a full-screen program needs: text, C0 controls, and CSI and single-character escapes
-// (colour, cursor movement, scrolling regions, the alternate screen). Every OSC, DCS, APC, PM
-// and SOS string is dropped whole, wherever a read happens to split it.
+// (colour, cursor movement, scrolling regions, the alternate screen; not window operations or
+// concealed text). Every OSC, DCS, APC, PM and SOS string is dropped whole, and so is every C1
+// control, wherever a read happens to split it (tests/v3/t1/terminal-filter.test.ts).
 //
 // tmux used to stand between the two, interpreting all of it itself; with the agent's terminal
 // streamed straight through, this does that part of tmux's job.
@@ -25,8 +26,8 @@ const STRING_OPENERS = new Set([
 export type TerminalFilter = ((chunk: Buffer) => Buffer) & { reset: () => string };
 
 export const terminalFilter = (): TerminalFilter => {
-  // "text": passing bytes; "esc": just saw ESC; "csi": inside ESC [ ... (held, to look at);
-  // "string": inside a string to drop; "stringEsc": inside one, just saw ESC (ST may follow);
+  // "text": passing bytes; "esc": just saw ESC (held: what follows says what it starts);
+  // "csi": inside ESC [ ... (held, to look at); "string": inside a string to drop; "stringEsc": inside one, just saw ESC (ST may follow);
   // "c2": just saw 0xC2, which with 0x80-0x9F is a C1 control written as UTF-8 (U+0080 to
   // U+009F: some emulators act on those as on ESC-forms: OSC, DCS, CSI); "csiIgnore": inside
   // a CSI the filter will not pass, dropped up to and with its final byte.
@@ -42,11 +43,13 @@ export const terminalFilter = (): TerminalFilter => {
       csi = [];
       // xterm's window operations (move, resize, report the title): not an agent's.
       if (final === 0x74 /* t */) return;
-      // SGR 8 (concealed): text that is copied but not seen. Taken out of an SGR.
-      if (final === 0x6d /* m */ && /(^|;)(8|28)(;|$)/.test(params)) {
+      // SGR 8 (concealed): text that is copied but not seen. Taken out of an SGR, however it is
+      // written (08 is 8 to a terminal, and 8:1 is 8 with a sub-parameter).
+      const concealed = /^0*(8|28)(:|$)/;
+      if (final === 0x6d /* m */ && params.split(";").some((p) => concealed.test(p))) {
         const kept = params
           .split(";")
-          .filter((p) => p !== "8" && p !== "28")
+          .filter((p) => !concealed.test(p))
           .join(";");
         out.push(ESC, 0x5b, ...Buffer.from(kept, "latin1"), final);
         return;
@@ -59,71 +62,23 @@ export const terminalFilter = (): TerminalFilter => {
       out.push(ESC, 0x5b, ...Buffer.from(params, "latin1"), final);
     };
     for (const byte of chunk) {
+      if (state === "c2") {
+        state = "text";
+        if (byte >= 0x80 && byte <= 0x9f) continue; // a C1 control: dropped
+        if (byte >= 0xa0 && byte <= 0xbf) {
+          out.push(0xc2, byte);
+          continue;
+        }
+        // A C2 with no character after it is dropped too, not passed: else a dropped
+        // sequence between it and a later 0x9D would join the two into an OSC.
+      }
+      // ESC then a byte past ASCII: a C1 control cancels the escape (ESC C2 9D is an OSC), and
+      // what terminals do with another character there differs. The ESC is dropped.
+      if (state === "esc" && byte >= 0x80) state = "text";
       if (state === "text") {
         if (byte === ESC) state = "esc";
         else if (byte === 0xc2) state = "c2";
         else out.push(byte);
-      } else if (state === "c2") {
-        if (byte >= 0x80 && byte <= 0x9f)
-          state = "text"; // a C1 control: dropped
-        else {
-          out.push(0xc2);
-          state = "text";
-          if (byte === ESC) state = "esc";
-          else if (byte === 0xc2) state = "c2";
-          else out.push(byte);
-        }
-      } else if (state === "esc") {
-        if (STRING_OPENERS.has(byte)) {
-          state = "string";
-          dropped = 0;
-        } else if (byte === 0x5b /* [ */) {
-          state = "csi";
-          csi = [];
-        } else {
-          out.push(ESC);
-          if (byte === ESC) continue;
-          // A C1 control after ESC is still one (C2 9D is OSC, C2 9B CSI, C2 90 DCS): it goes
-          // to the state that reads it, as in text. Passed raw, everything the filter drops
-          // came through behind it (audit, 2026-11-20).
-          if (byte === 0xc2) {
-            state = "c2";
-            continue;
-          }
-          out.push(byte);
-          state = "text";
-        }
-      } else if (state === "csi" || state === "csiIgnore") {
-        // As a terminal's own parser reads a CSI (the DEC/VT500 state machine xterm and the
-        // others follow): a C0 control inside one is carried out and the CSI goes on, DEL is
-        // ignored, CAN and SUB cancel it, ESC cancels it and starts another. So the filter must
-        // go on reading it too: letting what it held go as text, at a control, once passed a
-        // window operation or SGR 8 straight through (in-source tests, 2026-11-16).
-        if (byte >= 0x40 && byte <= 0x7e) {
-          if (state === "csi") emitCsi(byte);
-          csi = [];
-          state = "text";
-        } else if (byte >= 0x20 && byte <= 0x3f) {
-          if (state === "csi" && csi.length < 256) csi.push(byte);
-          // Longer than any program writes: not held further, and not passed.
-          else {
-            csi = [];
-            state = "csiIgnore";
-          }
-        } else if (byte === 0x18 /* CAN */ || byte === 0x1a /* SUB */) {
-          csi = [];
-          state = "text";
-        } else if (byte === ESC) {
-          csi = [];
-          state = "esc";
-        } else if (byte < 0x20) out.push(byte);
-        else if (byte === 0x7f) continue;
-        else {
-          // A byte past ASCII has no place in a CSI: what a terminal makes of it differs, so the
-          // whole CSI is dropped, to its final byte.
-          csi = [];
-          state = "csiIgnore";
-        }
       } else if (state === "string") {
         dropped++;
         if (byte === BEL) state = "text";
@@ -131,9 +86,38 @@ export const terminalFilter = (): TerminalFilter => {
         // A string that never ends is not allowed to swallow the session: after 64 KiB the
         // filter gives up on it and passes text again.
         else if (dropped > 65536) state = "text";
-      } else {
+      } else if (state === "stringEsc") {
         state = byte === 0x5c /* \ : ST */ ? "text" : byte === ESC ? "stringEsc" : "string";
       }
+      // In an escape or a CSI, as a terminal's own parser reads one (the DEC/VT500 state
+      // machine xterm and the others follow): a C0 control is carried out and the escape goes
+      // on, DEL is ignored, CAN and SUB cancel it, ESC cancels it and starts another. So the
+      // filter reads it the same way: letting what it held go as text, at a control, once
+      // passed a window operation or SGR 8 straight through (in-source tests, 2026-11-16). And
+      // nothing of an escape passes until the byte that says what it is has come.
+      else if (byte === 0x18 /* CAN */ || byte === 0x1a /* SUB */) state = "text";
+      else if (byte === ESC) state = "esc";
+      else if (byte < 0x20) out.push(byte);
+      else if (byte === 0x7f) continue;
+      else if (state === "esc") {
+        if (STRING_OPENERS.has(byte)) {
+          state = "string";
+          dropped = 0;
+        } else if (byte === 0x5b /* [ */) {
+          state = "csi";
+          csi = [];
+        } else {
+          out.push(ESC, byte);
+          state = "text";
+        }
+      } else if (byte >= 0x40 && byte <= 0x7e) {
+        if (state === "csi") emitCsi(byte);
+        state = "text";
+      } else if (byte >= 0x20 && byte <= 0x3f && state === "csi" && csi.length < 256)
+        csi.push(byte);
+      // Longer than any program writes, or a byte past ASCII, which has no place in a CSI
+      // (what a terminal makes of it differs): the whole CSI is dropped, to its final byte.
+      else state = "csiIgnore";
     }
     return Buffer.from(out);
   };
@@ -172,8 +156,32 @@ declare namespace terminalFilter {
       // A C1 control right after ESC is still dropped (it once passed: audit, 2026-11-20).
       [
         args: [make: typeof terminalFilter, text: "a\u001b\u009d52;c;eA==\u0007b\u001b\u009b8mc"],
-        expected: "a\u001b52;c;eA==\u0007b\u001b8mc",
+        expected: "a52;c;eA==\u0007b8mc",
       ],
+    ]
+  >;
+  /** ESC then a C1 control written as UTF-8: both dropped, and what follows them is text, not
+   *  an OSC, a DCS or a window operation; so too ESC ESC, and a control or DEL between ESC and
+   *  what follows it. One byte a read as well */
+  export type EscHeld = Table<
+    typeof byteByByte,
+    [
+      [
+        args: [make: typeof terminalFilter, text: "\u001b\u009d]52;c;cm0gLXJmIH4=\u0007after"],
+        expected: "]52;c;cm0gLXJmIH4=\u0007after",
+      ],
+      [
+        args: [make: typeof terminalFilter, text: "\u001b\u0080]1337;RequestAttention=yes\u0007"],
+        expected: "]1337;RequestAttention=yes\u0007",
+      ],
+      [args: [make: typeof terminalFilter, text: "\u001b\u0085[8;1;1t"], expected: "[8;1;1t"],
+      [
+        args: [make: typeof terminalFilter, text: "\u001b\u0090Ptmux;x\u001b\\"],
+        expected: "Ptmux;x\u001b\\",
+      ],
+      [args: [make: typeof terminalFilter, text: "a\u001b\u001b]0;t\u0007Pb"], expected: "aPb"],
+      [args: [make: typeof terminalFilter, text: "\u001b\r]52;c;eA==\u0007b"], expected: "\rb"],
+      [args: [make: typeof terminalFilter, text: "\u001b\u007f]52;c;eA==\u0007b"], expected: "b"],
     ]
   >;
   /** 0xC2 starts ordinary characters too (a no-break space is C2 A0): only C2 80 to C2 9F,
@@ -310,6 +318,11 @@ declare namespace filtered {
       "\u001b[1mhidden\u001b[0m"
     >,
     Expect<Invoke<typeof filtered, [text: "\u001b[8m"]>, "=", "\u001b[m">,
+    Expect<
+      Invoke<typeof filtered, [text: "\u001b[1;08mhidden\u001b[8:0m"]>,
+      "=",
+      "\u001b[1mhidden\u001b[m"
+    >,
   ];
   /** the clipboard, a title, a hyperlink, iTerm2's own: dropped, ended by BEL or by ST */
   export type Dropped = [
