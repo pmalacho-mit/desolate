@@ -464,24 +464,36 @@ const text = ({ code, notes }: Line) =>
  * `Expect`, a `Throws`, a table row's check), as `shorthand` writes them. Every
  * other line (a mock, a setup, an alias, an effect) is what the test sets up.
  */
-export const claimLines = (
-  { written, ...t }: TestCase,
-  lookup: Lookup = () => null,
-): string[] =>
-  written
-    ? claimLines(written, lookup)
-    : t.mode === "test.todo"
-      ? []
-      : t.body.flatMap((s) =>
+export const claimLines = (t: TestCase, lookup: Lookup = () => null) =>
+  t.mode === "test.todo"
+    ? []
+    : t.body.flatMap((s) =>
         s.kind === "assert"
           ? [text(line(lookup, (scope) => assertionLine(s, scope)))]
           : [],
       );
 
+// A started test read as written, every alias with its call where the test names
+// it, but each claim and alias that is still there as settled: a check of the
+// started call says what it checks (a rejection). `pending` is the printer's.
+const asWritten = ({ written, ...t }: TestCase): TestCase =>
+  written
+    ? {
+        ...written,
+        body: written.body.map((s, i) =>
+          s.kind === "assert" ? t.body[i]! : s,
+        ),
+        bindings: written.bindings.map((b) => {
+          const now = t.bindings.find((n) => n.name === b.name);
+          return now && !now.pending ? { ...b, value: now.value } : b;
+        }),
+      }
+    : t;
+
 /** A test, in shorthand: a line per mock, setup, alias, effect and claim, in the order they run. */
 export function shorthand(t: TestCase, lookup: Lookup = () => null): string[] {
   // what the author wrote: a call started for fake time is the printer's business
-  if (t.written) return shorthand(t.written, lookup);
+  if (t.written) return shorthand(asWritten(t), lookup);
   if (t.mode === "test.todo") return [];
   const at = (render: (scope: Scope) => string) => line(lookup, render);
   const before = placed(t);
@@ -664,21 +676,39 @@ declare namespace shorthand {
       type FF = F;
       type A = Invoke<typeof later, [ms: 10, v: "done"]>;
       type AA = A;
+      type C = Caught<F>;
       export type Unused = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<1, "=", 1>>;
       export type OfAlias = Given<[FakeTimers, FF, AdvanceTimers<10>], Throws<FF, "late">>;
       export type Named = Given<[FakeTimers, AA, AdvanceTimers<10>], Expect<AA, "=", "done">>;
+      export type Checked = Given<[FakeTimers, F, AdvanceTimers<10>], Expect<C, "matches", { message: "late" }>>;
     }
   `;
 
   /**
    * a test started for fake time reads as written: every alias with its call,
    * where the test first names it (the call is under `pending` only in the
-   * printed test; the shorthand had lost F, FF and AA, and moved A)
+   * printed test; the shorthand had lost F, FF and AA, and moved A). A check
+   * of the started call says what it checks: a rejection (it read "throws",
+   * and "thrown", as the test written with nothing started would)
    */
   export type AsWritten = [
     Expect<Invoke<typeof harness.shorthandOf, [Started, "Unused"]>, "=", [["fakeTimers()","F = fails(ms: 10, m: \"late\")","F","advanceTimers(10)","1 → 1"]]>,
-    Expect<Invoke<typeof harness.shorthandOf, [Started, "OfAlias"]>, "=", [["fakeTimers()","F = fails(ms: 10, m: \"late\")","FF = F","FF","advanceTimers(10)","FF throws /late/"]]>,
+    Expect<Invoke<typeof harness.shorthandOf, [Started, "OfAlias"]>, "=", [["fakeTimers()","F = fails(ms: 10, m: \"late\")","FF = F","FF","advanceTimers(10)","FF rejects /late/"]]>,
     Expect<Invoke<typeof harness.shorthandOf, [Started, "Named"]>, "=", [["fakeTimers()","A = later(ms: 10, v: \"done\")","AA = A","AA","advanceTimers(10)","AA → \"done\""]]>,
+    Expect<
+      Invoke<typeof harness.shorthandOf, [Started, "Checked"]>,
+      "=",
+      [
+        [
+          "fakeTimers()",
+          'F = fails(ms: 10, m: "late")',
+          "F",
+          "advanceTimers(10)",
+          "C = rejection(F)",
+          'C matches { message: "late" }',
+        ],
+      ]
+    >,
   ];
 }
 
