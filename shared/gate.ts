@@ -4,7 +4,8 @@
 // check is for is said in editor-gate.ts, where it was first worked out.
 //
 // In shared/, not workspace/: the host daemon serves two of those pages, and restarts itself
-// when the code it runs changes, by a hash of host/, host/vm/ and shared/ (daemon.ts).
+// when the code it runs changes, by a hash of host/, host/vm/ and shared/ (daemon-client.ts
+// codeOf).
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
