@@ -33,7 +33,7 @@ import {
   ROOT,
 } from "./layout.ts";
 import { readHead } from "../shared/status.ts";
-import { proxyUserOf } from "./proxy/as-proxy.ts";
+import { asProxy, proxyUserOf } from "./proxy/as-proxy.ts";
 import { SECRETS_DIR } from "./proxy/secret-store.ts";
 import * as domains from "./domains.ts";
 import { branchesOf, refusalsOf } from "./outbox.ts";
@@ -682,15 +682,15 @@ export const ops: Record<string, Op> = {
         : `${notRoots.join(", ")} could be changed by someone other than root`,
       "desolate bootstrap (root/start.sh gives them back)",
     );
-    // Each domain's proxies run as a user of that domain's own (proxy/as-proxy.ts): asked,
-    // for every one of them, of every other domain's directory too.
-    const members = (
-      spawnSync("getent", ["group", "desolate-proxies"], { encoding: "utf8" })
-        .stdout.trim()
-        .split(":")[3] ?? ""
-    )
-      .split(",")
-      .filter(Boolean);
+    // Each domain's proxies run as a user of that domain's own (proxy/as-proxy.ts): asked of
+    // each of them, as it, through the one thing the root's user may run as it (`check`).
+    const members = new Set(
+      (
+        spawnSync("getent", ["group", "desolate-proxies"], { encoding: "utf8" })
+          .stdout.trim()
+          .split(":")[3] ?? ""
+      ).split(","),
+    );
     const mine = new Set(spawnSync("id", ["-G"], { encoding: "utf8" }).stdout.trim().split(/\s+/));
     const domainDirs = (() => {
       try {
@@ -700,43 +700,27 @@ export const ops: Record<string, Op> = {
       }
     })();
     const wrong: string[] = [];
-    for (const member of members) {
-      const groups = spawnSync("sudo", ["-n", "-u", member, "id", "-G"], {
+    for (const domain of domainDirs.filter((d) => members.has(proxyUserOf(d)))) {
+      const member = proxyUserOf(domain);
+      const asked = spawnSync("sudo", asProxy(domain, "check"), {
         encoding: "utf8",
         timeout: ASKED_MS,
       });
-      if (groups.status !== 0) {
-        wrong.push(`${member}: the root's user cannot start a program as it`);
+      let seen: { groups: number[]; reaches: string[] } | null = null;
+      try {
+        seen = asked.status === 0 ? JSON.parse(asked.stdout) : null;
+      } catch {
+        /* said below */
+      }
+      if (!seen) {
+        wrong.push(`${member}: the root's user cannot ask it what it reaches`);
         continue;
       }
       const own = spawnSync("id", ["-g", member], { encoding: "utf8" }).stdout.trim();
-      const shared = groups.stdout
-        .trim()
-        .split(/\s+/)
-        .filter((group) => group !== own && mine.has(group));
+      const shared = seen.groups.map(String).filter((group) => group !== own && mine.has(group));
       if (shared.length > 0)
         wrong.push(`${member} shares the root's user's group(s) ${shared.join(", ")}`);
-      // Whether `member` can do what `test` asks; one that did not answer is no "no", and is
-      // said as that.
-      const can = (...test: string[]) => {
-        const asked = spawnSync("sudo", ["-n", "-u", member, "test", ...test], {
-          timeout: ASKED_MS,
-        });
-        if (asked.status === null)
-          wrong.push(
-            `${member}: \`test ${test.join(" ")}\` did not answer in ${ASKED_MS / 1000} s`,
-          );
-        return asked.status === 0;
-      };
-      if (can("-x", "/desolate/root")) wrong.push(`${member} can reach the shares`);
-      for (const other of domainDirs) {
-        if (proxyUserOf(other) === member) continue;
-        if (
-          can("-r", `${ROOT.proxies}/domains/${other}`) ||
-          can("-x", `${ROOT.proxies}/domains/${other}`)
-        )
-          wrong.push(`${member} can reach the domain ${other}'s directory`);
-      }
+      if (seen.reaches.length > 0) wrong.push(`${member} can reach ${seen.reaches.join(", ")}`);
     }
     add(
       "root: each domain's proxies run as that domain's own user",
@@ -746,27 +730,45 @@ export const ops: Record<string, Op> = {
         : "none shares a group with the root's user, reaches the shares, or reaches another domain's secrets",
       "desolate bootstrap (root/start.sh, root/proxy-user.sh)",
     );
-    // Secret values are root's, and their domain's proxies' to read (proxy/secret-store.ts).
-    const readable: string[] = [];
+    // Secret values are root's, and their domain's proxies' to read (proxy/secret-store.ts):
+    // tried as the root's user would, directly and through sudo as their proxies' user, which
+    // must refuse that and any program at all (it runs only as-proxy.ts's verbs).
+    const found: string[] = [];
     try {
       for (const name of fs
         .readdirSync(SECRETS_DIR)
-        .filter((n) => n.endsWith(".json") && !n.endsWith(".index.json")))
+        .filter((n) => n.endsWith(".json") && !n.endsWith(".index.json"))) {
         try {
           fs.accessSync(`${SECRETS_DIR}/${name}`, fs.constants.R_OK);
-          readable.push(name);
+          found.push(`it can read ${name}`);
         } catch {
           /* refused, as it must be */
         }
+        const domain = name.slice(0, -".json".length);
+        if (!isSlug(domain)) continue;
+        const user = proxyUserOf(domain);
+        for (const argv of [["cat", `${SECRETS_DIR}/${name}`], ["true"]]) {
+          const tried = spawnSync("sudo", ["-n", "-u", user, ...argv], {
+            stdio: "ignore",
+            timeout: ASKED_MS,
+          });
+          if (tried.status === null)
+            found.push(`\`sudo -u ${user} ${argv[0]}\` did not answer in ${ASKED_MS / 1000} s`);
+          else if (tried.status === 0)
+            found.push(
+              argv[0] === "cat"
+                ? `it can read ${name} as ${user}, through sudo`
+                : `it can run any program as ${user}, through sudo`,
+            );
+        }
+      }
     } catch {
       /* no secrets yet */
     }
     add(
       "root: secret values are unreadable to the root's own user",
-      readable.length === 0,
-      readable.length === 0
-        ? `${SECRETS_DIR}: root's, and each domain's proxies'`
-        : `it can read ${readable.join(", ")}`,
+      found.length === 0,
+      found.length === 0 ? `${SECRETS_DIR}: root's, and each domain's proxies'` : found.join("; "),
       "desolate bootstrap",
     );
     let gitconfig = "";

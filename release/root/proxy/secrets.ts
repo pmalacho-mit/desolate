@@ -1,10 +1,11 @@
 // A domain's secrets (section 4.3, Phase 4): where they are kept, and the one process that
 // can use them.
 //
-// A secret's VALUE lives here, in the root, in a file only the root's user reads. A
-// workspace holds the secret's NAME, a placeholder it sends in place of the value. The
-// domain's secrets proxy (mitmproxy with secrets_addon.py, one per domain that has any)
-// swaps name for value on the way out, for the hosts the secret names and no others.
+// A secret's VALUE lives here, in the root, in a file root writes and only the domain's
+// proxies read (secret-store.ts). A workspace holds the secret's NAME, a placeholder it sends
+// in place of the value. The domain's secrets proxy (mitmproxy with secrets_addon.py, one
+// per domain that has any) swaps name for value on the way out, for the hosts the secret
+// names and no others.
 // Workspaces reach it only through their own proxy (proxy.ts), and only for those hosts;
 // everything else they send stays end-to-end TLS.
 //
@@ -19,8 +20,8 @@ import { readJson, writeJson } from "../../shared/json.ts";
 import { define, mebibytes, valueOf } from "../../shared/settings.ts";
 import { ROOT } from "../layout.ts";
 import { inbox } from "../outbox.ts";
-import { auditDir, auditEnv } from "./audit.ts";
-import { indexFile, storeFile } from "./secret-store.ts";
+import { AUDIT_MIB } from "./audit.ts";
+import { indexFile } from "./secret-store.ts";
 import type { Indexed } from "./secret-store.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke } from "../../../suede.nests/dsl.import.meta.vitest.ts";
@@ -36,13 +37,12 @@ import type {
 } from "../../.harness/root-state.ts";
 import {
   alive,
+  confdir,
   ensureLinkToken,
   hasProxyUser,
-  linkTokenFile,
   listenerUid,
-  PROXY_CODE,
+  MITMDUMP,
   proxyDomainDir,
-  proxyOutDir,
   proxyUid,
   spawnAsProxy,
   stopProxy,
@@ -65,7 +65,6 @@ export const HELD_MIB = define({
   parse: mebibytes(1, 1024),
   why: "How much of one request or response a domain's secrets proxy holds in the root VM's memory to put a secret in or take one out; past it a body streams, and a request past it that names a secret is refused. A domain may set its own: desolate domain <d> net hold <size>.",
 });
-const MITMDUMP = "/opt/desolate/proxy-venv/bin/mitmdump";
 type Store = { domain: string; secrets: Record<string, Omit<Indexed, "name">> };
 export type Running = { port: number; pid: number; hosts: string[] };
 
@@ -74,9 +73,6 @@ export type Running = { port: number; pid: number; hosts: string[] };
 /** Where its secrets proxy listens, for its workspaces' proxies. */
 export const runningFile = (domain: string) =>
   path.join(proxyDomainDir(domain), "secrets-proxy.json");
-/** The domain's CA and mitmproxy's own state: the domain's proxies' (as-proxy.ts). Made by
- *  mitmproxy, as that user, in the directory root made for it. */
-const confdir = (domain: string) => path.join(proxyOutDir(domain), "ca");
 const store = (domain: string): Store => ({
   domain,
   secrets: Object.fromEntries(
@@ -330,36 +326,8 @@ export const ensure = async (domain: string): Promise<Running | null> => {
   const log = fs.openSync(path.join(DIR, "logs", `secrets-${domain}.log`), "a");
   const child = spawnAsProxy(
     domain,
-    MITMDUMP,
-    [
-      "--mode",
-      "regular",
-      "--listen-host",
-      "127.0.0.1",
-      "--listen-port",
-      String(port),
-      "--set",
-      `confdir=${confdir(domain)}`,
-      // Upstream certificates are checked against this VM's own trust store.
-      "--set",
-      "ssl_verify_upstream_trusted_ca=/etc/ssl/certs/ca-certificates.crt",
-      "--set",
-      "flow_detail=0",
-      "--set",
-      "termlog_verbosity=warn",
-      "-s",
-      path.join(PROXY_CODE, "root", "proxy", "secrets_addon.py"),
-    ],
-    {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: confdir(domain),
-      DESOLATE_SECRETS: storeFile(domain),
-      DESOLATE_POLICY: path.join(proxyDomainDir(domain), "policy.json"),
-      DESOLATE_AUDIT: auditDir(domain),
-      ...auditEnv(),
-      [HELD_MIB.env]: String(valueOf(HELD_MIB)),
-      DESOLATE_LINK_TOKEN: linkTokenFile(domain),
-    },
+    "secrets",
+    [String(port), String(valueOf(AUDIT_MIB)), String(valueOf(HELD_MIB))],
     log,
   );
   fs.closeSync(log);

@@ -45,13 +45,18 @@ for rule in /etc/sudoers.d/*; do
   case $rule in */99-desolate) continue ;; esac
   [ -f "$rule" ] && grep -qE "^[[:space:]]*\"?$USER_NAME\"?[[:space:]]" "$rule" && rm -f "$rule"
 done
-# The one thing it may do: run programs as a domain's proxies' user (proxy/as-proxy.ts),
-# each of which reaches less than it does. That line comes last, so it is what matches for
+# The one thing it may do: start and stop a domain's proxies, as that domain's proxies' user,
+# through root's copy of proxy/as-proxy.ts, which builds each command and its environment
+# itself. The words are matched as one string, so the file's path comes right after node:
+# nothing can be read by node as an option. No environment passes (env_reset, never setenv,
+# here whatever the image's defaults say). That line comes last, so it is what matches for
 # those users alone. (The group is made here, so the rule never names a group that is not.)
 getent group desolate-proxies >/dev/null || groupadd --system desolate-proxies
-printf '# desolate (root/start.sh): this user runs what reads a domain'"'"'s data. It is never root.\n%s ALL=(ALL) !ALL\n%s ALL=(%%desolate-proxies) NOPASSWD: ALL\n' "$USER_NAME" "$USER_NAME" >/etc/sudoers.d/99-desolate.new
+printf '# desolate (root/start.sh): this user runs what reads a domain'"'"'s data. It is never root.\nDefaults:%s env_reset, !setenv\n%s ALL=(ALL) !ALL\n%s ALL=(%%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *\n' "$USER_NAME" "$USER_NAME" "$USER_NAME" >/etc/sudoers.d/99-desolate.new
 chmod 0440 /etc/sudoers.d/99-desolate.new
-visudo -qcf /etc/sudoers.d/99-desolate.new && mv /etc/sudoers.d/99-desolate.new /etc/sudoers.d/99-desolate
+# A rule visudo refuses is not left as the one before it: nothing starts.
+visudo -qcf /etc/sudoers.d/99-desolate.new || { echo "start.sh: the sudo rule for $USER_NAME does not parse; refusing to start anything that reads a domain's data" >&2; exit 1; }
+mv /etc/sudoers.d/99-desolate.new /etc/sudoers.d/99-desolate
 for group in sudo admin wheel docker lxd; do
   id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$group" && gpasswd -d "$USER_NAME" "$group" >/dev/null
 done
@@ -160,7 +165,9 @@ if [ "$(cat "$SYS/code" 2>/dev/null)" != "$CODE" ]; then
     sleep 0.1
   done
 fi
-install -d -m 0755 -o "$USER_NAME" -g "$USER_GROUP" "$STATE"
+# The user's alone, and its group's (the keyring): no domain's proxies, the pusher or the
+# reviewer read another domain's issues, requests or logs here.
+install -d -m 0750 -o "$USER_NAME" -g "$USER_GROUP" "$STATE"
 # A root from before the layouts of 2026-11-11 and 2026-11-12 kept the keys, each domain's
 # policy and its secret values where the root's user writes. They are not moved across any
 # more: refused, rather than read as none (a domain with no policy file is open, and one
@@ -198,8 +205,9 @@ as_user bash -c '
   mkdir -p -m 0755 push-locks
   chmod 0700 approvals proxy/running
   chmod 0700 proxy' _ "$STATE"
-# Secret values are root's (proxy/secret-store.ts).
+# Secret values are root's (proxy/secret-store.ts), and each domain's index its root's user's.
 install -d -m 0755 -o root -g root /var/lib/desolate-proxies/secrets
+find /var/lib/desolate-proxies/secrets -maxdepth 1 -type f -name '*.index.json' -exec chown root:"$USER_GROUP" {} + -exec chmod 0640 {} +
 # The root's git settings, for desolate's own commands and for the person's shell alike.
 # The root's clones hold commits that agents wrote. Nothing here trusts what a commit
 # contains:
@@ -300,6 +308,9 @@ if ! bash "$HERE/wall.sh" apply; then
   [ -f "$SYS/wall-required" ] && { echo "start.sh: the Mac's loopback could not be walled off; nothing that reads a domain's data is started" >&2; exit 1; }
   echo "start.sh: the Mac's loopback could not be walled off here (not a real VM)" >&2
 fi
+# Root's services' logs name every domain's repositories and requests: root's alone (the host
+# reads them as root).
+for log in keyring pusher reviewer; do touch "$SYS/$log.log" && chmod 0640 "$SYS/$log.log"; done
 if ! alive "$RUN/keyring.pid"; then
   setsid runuser -u desolate-keyring -g "$USER_GROUP" -- \
     $NODE "$HERE/keyring.ts" >>"$SYS/keyring.log" 2>&1 </dev/null &

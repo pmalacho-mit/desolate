@@ -553,13 +553,15 @@ reached from one domain read every domain's secrets. Now:
 - **`dsp-<10 hex>`, one per domain** (`root/proxy-user.sh`, run by root: by start.sh for
   every domain there is, and by the host, through its own way in, when a domain's proxies
   are first wanted). Each is in the group `desolate-proxies` and in no group of the root's
-  user, so the keyring's sockets refuse it. The root's user may run programs as any member
-  of that group (`<user> ALL=(%desolate-proxies) NOPASSWD: ALL`, the last line of
-  `99-desolate`): safe in that direction, since the root's user holds all any of them holds.
+  user, so the keyring's sockets refuse it. The root's user may run one thing as a member of
+  that group (the last line of `99-desolate`): node on root's copy of `proxy/as-proxy.ts`,
+  whose verbs start or stop that domain's proxies, or say what its user reaches, building the
+  command and environment themselves. A domain's secret values are its proxies' alone: the
+  root's user cannot read them, directly or as those users (doctor and T4 try both).
 - **Two directories per domain, in root's `/var/lib/desolate-proxies`**, where nothing of
   the root's user's is on the way: `domains/<d>` (the root's user's, group: the domain's
-  proxies, 2750) holds the policy, the secret values, where the secrets proxy listens and a
-  handoff token; `out/<d>` (the domain's proxies', group: the root's user's, 2750) holds
+  proxies, 2750) holds the policy, where the secrets proxy listens and a handoff token (the
+  values are root's, in `secrets/`, group: the domain's proxies, 0640); `out/<d>` (the domain's proxies', group: the root's user's, 2750) holds
   their audit log and the domain's CA.
 - **The handoff token.** A secrets proxy listens on the root VM's loopback, where any user
   can connect. It opens a tunnel only for a connection that shows its domain's token, which
