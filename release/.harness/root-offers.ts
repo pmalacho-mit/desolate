@@ -1,6 +1,6 @@
 // Harness for in-source tests of a domain's offers (root/offers.ts): several processes of the
 // root changing them at once, as rootd, the state service, the CLI channel and a push do.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,4 +93,31 @@ export const offered = (domain: string, offers: [branch: string, commit: string]
       })),
     ),
   );
+};
+
+/** The root clone of acme/app (where `Mock<"./layout.ts", typeof mirrorsAndClonesHere>` puts
+ *  it), holding three commits made the same way each time, so their ids are always these:
+ *  a (2c83d89d0b5e), b on a (e9a7226230fa), and s on a beside b (5e5c3a3bfbb8). */
+export const aCloneOfAcmeApp = () => {
+  const dir = path.join(process.env.DESOLATE_HOME!, "root-vm", "clones", "acme", "app");
+  fs.mkdirSync(dir, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_AUTHOR_DATE: "2026-11-16T12:00:00Z",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_DATE: "2026-11-16T12:00:00Z",
+  };
+  const sh = (args: string[], input = "") =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env, input }).trim();
+  sh(["init", "-q", "--object-format=sha1", "-b", "main"]);
+  const tree = sh(["mktree"]);
+  const a = sh(["commit-tree", tree, "-m", "a"]);
+  const b = sh(["commit-tree", tree, "-p", a, "-m", "b"]);
+  const s = sh(["commit-tree", tree, "-p", a, "-m", "s"]);
+  return { a, b, s };
 };

@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { catchUp, parseApproval, squashedFrom } from "../shared/approval.ts";
-import { isBranch, repoId } from "../shared/names.ts";
+import { isBranch, isCommit, repoId } from "../shared/names.ts";
 import { isDownstream } from "../shared/suede.ts";
 import type { Repo } from "../shared/names.ts";
 import { git } from "./git.ts";
@@ -28,7 +28,7 @@ import type {
   Mock,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { offered } from "../.harness/root-offers.ts";
+import type { aCloneOfAcmeApp, offered } from "../.harness/root-offers.ts";
 import type { pushedList, waiting } from "./pushed.ts";
 import type {
   aDomain,
@@ -179,10 +179,14 @@ const UNSAID_MS = 20 * 60_000;
  *  however it was asked for (a raw push, above; `desolate push`, push.ts): the root's records,
  *  and the pull request's page. It decides nothing about what was pushed.
  *
- *  Moot now, and withdrawn: every domain's offer of this branch at exactly `commit` (one left
- *  under "Needs you" asked the person to approve what was already pushed). An offer of the
- *  branch at another commit (made while the push ran, or other work), and one of the commit
- *  on another branch, are still the person's to push: they stay. */
+ *  Moot now, and withdrawn: every domain's offer of this branch whose commit is `commit` or
+ *  an ancestor of it, its work on the remote now (one left under "Needs you" asked the person
+ *  to approve what was already pushed). An offer of the branch at a commit `commit` does not
+ *  contain (other work, or newer work made while the push ran), and one on another branch,
+ *  are still the person's to push: they stay. So does one whose commit the root clone lacks,
+ *  or that git could not place: never withdrawn on doubt, it stays until dismissed or offered
+ *  again. (A squash is compared by the commit squashed: its work is on the remote.)
+ *  The pull request's base is the first such offer's `--base`, in domain order. */
 export const pushed = async (
   repo: Repo,
   commit: string,
@@ -191,16 +195,23 @@ export const pushed = async (
   say: (line: string) => void,
 ): Promise<void> => {
   const name = repoId(repo);
-  const moot = allOffers().filter(
-    (o) => o.repo === name && o.branch === branch && o.commit === commit,
-  );
-  // The base a pull request goes into: what an offer of this commit named, else the default.
+  const contained = async (offered: string) =>
+    offered === commit ||
+    (isCommit(offered) &&
+      (
+        await git(clonePath(repo), ["merge-base", "--is-ancestor", offered, commit]).catch(() => ({
+          code: 1,
+        }))
+      ).code === 0);
+  const moot = [];
+  for (const o of allOffers())
+    if (o.repo === name && o.branch === branch && (await contained(o.commit))) moot.push(o);
   const base = moot[0]?.base ?? repos.registry().repos[name]?.defaultBranch ?? null;
-  // Recorded first: a repository with a push recorded and not yet landed is fetched now and
-  // then by rootd (pushed.ts, `waiting`), so a fetch below that fails is made again there.
+  // Recorded first: a push recorded for a base and not yet landed is fetched now and then by
+  // rootd (pushed.ts, `waiting`), so a fetch below that fails is made again there.
   const link = afterPush({ repo: name, branch, commit: sent, base }, say);
   for (const o of moot)
-    await withdraw(o.domain, name, branch, commit).catch((error: Error) =>
+    await withdraw(o.domain, name, branch, o.commit).catch((error: Error) =>
       say(
         `desolate: pushed, but ${o.domain}'s offer of it was not withdrawn (${error.message}): dismiss it`,
       ),
@@ -212,44 +223,51 @@ export const pushed = async (
 };
 
 declare namespace pushed {
-  /** whichever way it was asked for, a push withdraws every domain's offer of exactly what it
-   *  pushed: another domain's offer of it stayed under "Needs you" after a `desolate push`.
-   *  The controls: an offer of the branch at another commit stays, and so does an offer of the
-   *  same commit on another branch. Its fetch fails here (there is no forge): the push is
-   *  recorded first, for a base, so rootd fetches the repository again (`waiting`) */
+  /** whichever way it was asked for, a push of b withdraws every domain's offer of the branch
+   *  that b contains: acme's of a (b is on a), as after its agent committed b on top, and
+   *  beta's of a. The controls stay: gamma's of s (beside b, on a), acme's of b on another
+   *  branch, and delta's of a commit the root clone does not have (no error). Its fetch fails
+   *  here (there is no forge): the push is recorded first, for a base, so rootd fetches the
+   *  repository again (`waiting`) */
   export type Withdraws = Given<
     [
       Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
       Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
       Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>,
       Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
       Invoke<typeof aDomain, [slug: "beta", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "delta", repos: ["acme/app"]]>,
       Invoke<typeof aDomain, [slug: "gamma", repos: ["acme/app"]]>,
       Invoke<
         typeof offered,
         [
           domain: "acme",
           offers: [
-            ["fix", "0123456789abcdef0123456789abcdef01234567"],
-            ["fix-2", "0123456789abcdef0123456789abcdef01234567"],
+            ["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5"],
+            ["fix-2", "e9a7226230fa87012e3b560af804587d2acddd4b"],
           ],
         ]
       >,
       Invoke<
         typeof offered,
-        [domain: "beta", offers: [["fix", "0123456789abcdef0123456789abcdef01234567"]]]
+        [domain: "beta", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5"]]]
       >,
       Invoke<
         typeof offered,
-        [domain: "gamma", offers: [["fix", "89abcdef0123456789abcdef0123456789abcdef"]]]
+        [domain: "delta", offers: [["fix", "89abcdef0123456789abcdef0123456789abcdef"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "gamma", offers: [["fix", "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4"]]]
       >,
       Invoke<
         typeof pushed,
         [
           repo: { owner: "acme"; name: "app" },
-          commit: "0123456789abcdef0123456789abcdef01234567",
+          commit: "e9a7226230fa87012e3b560af804587d2acddd4b",
           branch: "fix",
-          sent: "0123456789abcdef0123456789abcdef01234567",
+          sent: "e9a7226230fa87012e3b560af804587d2acddd4b",
           say: typeof console.error,
         ]
       >,
@@ -259,8 +277,9 @@ declare namespace pushed {
         Invoke<typeof allOffers>,
         "matches",
         [
-          { domain: "acme"; branch: "fix-2"; commit: "0123456789abcdef0123456789abcdef01234567" },
-          { domain: "gamma"; branch: "fix"; commit: "89abcdef0123456789abcdef0123456789abcdef" },
+          { domain: "acme"; branch: "fix-2"; commit: "e9a7226230fa87012e3b560af804587d2acddd4b" },
+          { domain: "delta"; branch: "fix"; commit: "89abcdef0123456789abcdef0123456789abcdef" },
+          { domain: "gamma"; branch: "fix"; commit: "5e5c3a3bfbb8d98659033947215f87d96f5f0ea4" },
         ]
       >,
       Expect<
@@ -270,7 +289,7 @@ declare namespace pushed {
           {
             repo: "acme/app";
             branch: "fix";
-            commit: "0123456789abcdef0123456789abcdef01234567";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
             base: "main";
           },
         ]
