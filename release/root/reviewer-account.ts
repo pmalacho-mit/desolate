@@ -29,6 +29,7 @@ import type {
 } from "../shared/review-account.ts";
 import { SUEDE_CORE } from "../shared/suede.ts";
 import { printable } from "../shared/text.ts";
+import { forgeAddress } from "./forge-pin.ts";
 import { ask } from "./keyring-client.ts";
 import { KEYRING, PINNED_FORGE, REVIEWER } from "./layout.ts";
 import {
@@ -62,15 +63,7 @@ const remoteOf = async (repo: Repo, dir: string) => {
   const identity = path.join(identities, `read-${randomBytes(6).toString("hex")}.pub`);
   fs.writeFileSync(identity, `${String(reply.pubkey).trim()}\n`, { mode: 0o600, flag: "wx" });
   try {
-    const f = JSON.parse(fs.readFileSync(PINNED_FORGE.config, "utf8")) as {
-      ssh: { user: string; host: string; port: number };
-    };
-    if (
-      !/^[a-z_][a-z0-9_-]*$/.test(f.ssh.user) ||
-      !/^[A-Za-z0-9.-]+$/.test(f.ssh.host) ||
-      !Number.isInteger(f.ssh.port)
-    )
-      throw new Error("the forge's address is not well formed");
+    const forge = forgeAddress();
     const ssh = [
       "ssh",
       "-F",
@@ -95,7 +88,7 @@ const remoteOf = async (repo: Repo, dir: string) => {
       [
         "ls-remote",
         "--symref",
-        `ssh://${f.ssh.user}@${f.ssh.host}:${f.ssh.port}/${repo.owner}/${repo.name}.git`,
+        `ssh://${forge.user}@${forge.host}:${forge.port}/${repo.owner}/${repo.name}.git`,
         "HEAD",
         "refs/heads/*",
       ],

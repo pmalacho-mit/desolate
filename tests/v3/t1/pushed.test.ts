@@ -90,6 +90,8 @@ describe("T1 what was pushed, and whether it landed", () => {
 
   it("the record: the newest push of a branch replaces the last; settle marks what landed; a newer commit is not marked", async () => {
     const tip = branch("feature", "h.txt", "h\n");
+    // The push of solo made it on the remote: a fetch's settle finds it there, fetched.
+    sh("branch", "solo", tip);
     recordPushed({ repo: "acme/app", branch: "feature", commit: "1".repeat(40), base: "main" });
     recordPushed({ repo: "acme/app", branch: "feature", commit: tip, base: "main" });
     recordPushed({ repo: "acme/app", branch: "solo", commit: tip, base: "solo" }); // a branch into itself: no base

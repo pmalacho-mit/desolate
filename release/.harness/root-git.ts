@@ -127,3 +127,23 @@ export const originMoves = async (of: (clone: string) => string, change: OriginC
   if (change === "a domain's branch moved") sh("update-ref", "refs/remotes/acme/work", second);
   return of(dir) !== before;
 };
+
+/** `git` (as aRepoWhere gives it) that, the first time it runs, records `entry` pushed again
+ *  (a second push of the same commit to the same branch, a moment later), as if it were
+ *  recorded while a fetch's settle was reading the mirror. */
+export const recordingAgainOnce = (
+  git: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
+  entry: { repo: string; branch: string; commit: string; base: string | null },
+) => {
+  let done = false;
+  return async (args: string[]) => {
+    if (!done) {
+      done = true;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      // (Imported here, not at the top: layout.ts reads where the root's state is when it is
+      // first imported, which root-state.ts sets.)
+      (await import("../root/pushed.ts")).recordPushed(entry);
+    }
+    return git(args);
+  };
+};

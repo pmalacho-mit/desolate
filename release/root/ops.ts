@@ -16,6 +16,7 @@ import * as limits from "../shared/limits.ts";
 import { bundleRefusal } from "./intake.ts";
 import { pushCommit } from "./raw-push.ts";
 import type { Forge } from "./git.ts";
+import { addressOf } from "./forge-pin.ts";
 import { ask } from "./keyring-client.ts";
 import { withReviewer } from "./review-client.ts";
 import { parseApproval } from "../shared/approval.ts";
@@ -110,12 +111,8 @@ export const ops: Record<string, Op> = {
       !forge.knownHosts
     )
       throw new Error("forge.set needs {kind, ssh:{user,host,port}, knownHosts}");
-    if (
-      !/^[A-Za-z0-9.-]+$/.test(forge.ssh.host) ||
-      !/^[a-z_][a-z0-9_-]*$/.test(forge.ssh.user) ||
-      !Number.isInteger(forge.ssh.port)
-    )
-      throw new Error("forge.set: bad ssh user, host or port");
+    // The one rule for a forge's address, as root pins it for the pusher (forge-pin.ts).
+    if (!addressOf(forge.ssh)) throw new Error("forge.set: bad ssh user, host or port");
     writeJson(FORGE, forge);
     writeKnownHosts(forge);
     return { kind: forge.kind, host: forge.ssh.host };
