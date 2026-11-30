@@ -39,7 +39,7 @@ import * as issues from "./issues.ts";
 import * as repos from "./repos.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { importsFor } from "../.harness/root-imports.ts";
+import type { importsFor, nextTryAfterTheList } from "../.harness/root-imports.ts";
 import type {
   aDomain,
   aWorkspace,
@@ -936,7 +936,13 @@ const log = (line: string) => process.stderr.write(`${new Date().toISOString()} 
  *  2026-11-29 an import that failed was not tried again until the domain's branches moved,
  *  and the dashboard's count of them stayed "not reached the root yet" (stated.ts). */
 const IMPORT_GAP_MS = 3000;
-const imported = new Map<string, { mtime: number; folder: number; at: number }>();
+/** The longest gap between tries of an import that fails the same way while nothing about
+ *  its repository changes (the gap doubles from IMPORT_GAP_MS at each try): two minutes,
+ *  what the state service's recount gave before 2026-11-29, and a broken clone is nothing
+ *  that waiting two minutes makes worse; a change in the list or its folder tries at once. */
+const IMPORT_RETRY_MOST_MS = 120_000;
+type Import = { mtime: number; folder: number; at: number; wait: number; done: boolean };
+const imported = new Map<string, Import>();
 const importChanged = async (slug: string, repoList: string[], fetch = fetchDomain) => {
   for (const id of repoList) {
     const repo = parseRepo(id);
@@ -954,10 +960,11 @@ const importChanged = async (slug: string, repoList: string[], fetch = fetchDoma
     }
     const key = `${slug}\0${id}`;
     const last = imported.get(key);
-    if (last && Date.now() - last.at < IMPORT_GAP_MS) continue;
+    const moved = !last || last.mtime !== mtime || last.folder !== folderAt;
+    if (last && Date.now() - last.at < (moved ? IMPORT_GAP_MS : last.wait)) continue;
     // The folder's names are read only when it has changed since an import began: a bundle
     // the import took is one gone from it. (Names only: the helper opens it, checked.)
-    if (last?.mtime === mtime && (last.folder === folderAt || !bundleWaits(folder))) {
+    if (last?.done && last.mtime === mtime && (last.folder === folderAt || !bundleWaits(folder))) {
       last.folder = folderAt;
       continue;
     }
@@ -967,7 +974,8 @@ const importChanged = async (slug: string, repoList: string[], fetch = fetchDoma
       () => true,
       () => refusalsOf(slug).some((r) => r.repo === id && Date.parse(r.at) >= at),
     );
-    imported.set(key, done ? { mtime, folder: folderAt, at } : { mtime: -1, folder: -1, at });
+    const wait = done || moved ? IMPORT_GAP_MS : Math.min(last.wait * 2, IMPORT_RETRY_MOST_MS);
+    imported.set(key, { mtime, folder: folderAt, at, wait, done });
   }
 };
 const bundleWaits = (folder: string) => {
@@ -979,21 +987,35 @@ const bundleWaits = (folder: string) => {
 };
 
 declare namespace importChanged {
-  /** an import that failed is tried again, at the pace of the gap between imports and no
-   *  faster; a bundle written after the list it is beside is imported once it is there;
-   *  one that ended well is not repeated, nor one the helper refused, until the domain
-   *  writes its list again
+  /** an import that failed is tried again, the gap doubling while it fails the same way
+   *  (3, 6, 12 s ... up to two minutes: 3 tries in 10 s, 15 in 20 minutes, where a try every
+   *  3 s was 400); a bundle written after the list it is beside is imported once it is
+   *  there; one that ended well is not repeated, nor one the helper refused, until the
+   *  domain writes its list again
    *  @control "succeeds" and "refused" import once */
   export type TriedAgain = Table<
     typeof importsFor,
     [
-      [args: [run: typeof importChanged, story: "succeeds"], expected: 1],
-      [args: [run: typeof importChanged, story: "fails once"], expected: 2],
-      [args: [run: typeof importChanged, story: "fails always"], expected: 4],
-      [args: [run: typeof importChanged, story: "bundle after the list"], expected: 2],
-      [args: [run: typeof importChanged, story: "refused"], expected: 1],
-      [args: [run: typeof importChanged, story: "refused, then written again"], expected: 2],
+      [args: [run: typeof importChanged, story: "succeeds", seconds: 10], expected: 1],
+      [args: [run: typeof importChanged, story: "fails once", seconds: 10], expected: 2],
+      [args: [run: typeof importChanged, story: "fails always", seconds: 10], expected: 3],
+      [args: [run: typeof importChanged, story: "fails always", seconds: 1200], expected: 15],
+      [args: [run: typeof importChanged, story: "bundle after the list", seconds: 10], expected: 2],
+      [args: [run: typeof importChanged, story: "refused", seconds: 10], expected: 1],
+      [
+        args: [run: typeof importChanged, story: "refused, then written again", seconds: 10],
+        expected: 2,
+      ],
     ]
+  >;
+  /** after six failures, a 189 s run of them, the list written again a second after the
+   *  last is tried again 2 s later, the gap's 3 s after that try, not the two minutes the
+   *  failures had come to
+   *  @control "fails always" over 1200 s: two minutes between tries by then */
+  export type ChangeTriesSoon = Expect<
+    Invoke<typeof nextTryAfterTheList, [run: typeof importChanged]>,
+    "=",
+    2000
   >;
 }
 
