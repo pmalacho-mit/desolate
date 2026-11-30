@@ -84,8 +84,31 @@ import { pushCommit } from "./raw-push.ts";
 import * as secrets from "./proxy/secrets.ts";
 import * as repos from "./repos.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { aDomain, emptyRoot, pathIn, writeIn, writeJsonIn } from "../.harness/root-state.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Mock,
+  Table,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  aDomain,
+  aRegistry,
+  emptyRoot,
+  mirrorsAndClonesHere,
+  pathIn,
+  writeIn,
+  writeJsonIn,
+} from "../.harness/root-state.ts";
+import type {
+  aCloneOfAcmeApp,
+  dashboardPushDone,
+  devHasFixAtB,
+  forgeTakes,
+  keyringApproves,
+  offered,
+  reviewerTakes,
+} from "../.harness/root-offers.ts";
 import type { originMoves } from "../.harness/root-git.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -1411,7 +1434,8 @@ const push = (
     said(action, text.split("\n"));
     changed();
   };
-  // Waited for as long as the person takes (R4): the approval page's Refuse ends it.
+  // Waited for as long as the person takes (R4): the approval page's Refuse ends it. Its
+  // domain is the one whose offer was found above: its own offer's --base is the base.
   void pushCommit(
     repo,
     kept.commit,
@@ -1420,6 +1444,7 @@ const push = (
     "a push from the dashboard",
     say,
     new AbortController().signal,
+    kept.domain,
   )
     .catch((error: Error) => error.message)
     .then((failed) => {
@@ -1529,6 +1554,68 @@ declare namespace push {
         {
           error: "fix is no longer offered at 89abcdef0123: it moved, or was withdrawn. Review it again.";
         }
+      >,
+    ]
+  >;
+  /** a push from the dashboard takes its base from the offer it pushes, of the domain it
+   *  named, through the real pushCommit: not from another domain's offer of the same commit,
+   *  or of one under it, with a base of its own and a name that sorts first. (The keyring,
+   *  the reviewer and the pusher stand in, each saying yes at once.) */
+  export type OwnBase = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Mock<"./keyring-client.ts", typeof keyringApproves>,
+      Mock<"./review-client.ts", typeof reviewerTakes>,
+      Mock<"./send.ts", typeof forgeTakes>,
+      Mock<"./outbox.ts", typeof devHasFixAtB>,
+      Fresh,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { defaultBranch: "main" } }]>,
+      Invoke<typeof aDomain, [slug: "aaa", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "aab", repos: ["acme/app"]]>,
+      Invoke<typeof aDomain, [slug: "dev", repos: ["acme/app"]]>,
+      Invoke<
+        typeof offered,
+        [domain: "aaa", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "evil"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "aab", offers: [["fix", "2c83d89d0b5ed236b41958f40c75658e1695b4a5", "worse"]]]
+      >,
+      Invoke<
+        typeof offered,
+        [domain: "dev", offers: [["fix", "e9a7226230fa87012e3b560af804587d2acddd4b", "develop"]]]
+      >,
+      Invoke<
+        typeof act,
+        [
+          kind: "offer.push",
+          args: {
+            domain: "dev";
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+          },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof dashboardPushDone>,
+        "=",
+        "pushed acme/app fix at e9a7226230fa87012e3b560af804587d2acddd4b"
+      >,
+      Expect<
+        Invoke<typeof pushedList>,
+        "matches",
+        [
+          {
+            repo: "acme/app";
+            branch: "fix";
+            commit: "e9a7226230fa87012e3b560af804587d2acddd4b";
+            base: "develop";
+          },
+        ]
       >,
     ]
   >;

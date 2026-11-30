@@ -68,6 +68,24 @@ const changing = async (domain: string, change: (offers: Offer[]) => Offer[]) =>
   });
 };
 export const offersOf = (domain: string): Offer[] => readJson<Offer[]>(file(domain), []);
+/** The same, or why the file is not a list of offers (none is a list: no file, no offers):
+ *  for what must say so rather than take a damaged file for no offers (raw-push.ts, pushed). */
+export const offersRead = (domain: string): Offer[] | string => {
+  let text: string;
+  try {
+    text = fs.readFileSync(file(domain), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return `${domain}'s offers could not be read (${(error as Error).message})`;
+  }
+  try {
+    const list = JSON.parse(text) as unknown;
+    if (Array.isArray(list)) return list.filter((o) => o && typeof o === "object") as Offer[];
+  } catch {
+    // (Said below.)
+  }
+  return `${domain}'s offers are not a list of offers`;
+};
 export const allOffers = (only?: string): Offer[] =>
   domains()
     .filter((d) => !only || d.slug === only)
@@ -898,7 +916,6 @@ const targetOf = async (
   branch: unknown,
   againstArg: unknown,
   fetch: boolean,
-  signal?: AbortSignal,
 ): Promise<Target> => {
   const against = againstOf(againstArg);
   const d = domainOf(domain);
@@ -1009,7 +1026,7 @@ export const review = async (
   againstArg: unknown = "origin",
   signal?: AbortSignal,
 ): Promise<Review> => {
-  const t = await targetOf(domain, repoArg, branch, againstArg, true, signal);
+  const t = await targetOf(domain, repoArg, branch, againstArg, true);
   const { clone, commit, base, against } = t;
   const commits = await commitsIn(clone, base ? `${base}..${commit}` : commit, 0);
   const changes = await changesBetween(clone, base || EMPTY, commit, signal);
@@ -1165,7 +1182,7 @@ export const more = async (
   | { commit: string; commits: Listed<Commit> }
   | { commit: string; changes: Listed<Change>; of: number; pick?: { from: string; to: string } }
 > => {
-  const t = await targetOf(domain, repoArg, branch, againstArg, false, signal);
+  const t = await targetOf(domain, repoArg, branch, againstArg, false);
   const from = placeOf(ask?.from);
   if (ask?.list === "commits")
     return {
@@ -1344,7 +1361,7 @@ export const diff = async (
   }
 > => {
   // Asked for whole (`desolate review --diff`, with nothing said): the branch as it is now.
-  const t = await targetOf(domain, repoArg, branch, against, ask === null, signal);
+  const t = await targetOf(domain, repoArg, branch, against, ask === null);
   const { left, right, pick } = await picked(t, ask?.pickFrom, ask?.pickTo);
   const paths = [ask?.file, ask?.was].map(textOf).filter(Boolean);
   if (paths.some((p) => p.includes("\0"))) refuse("that is not a file's path", "name a file");

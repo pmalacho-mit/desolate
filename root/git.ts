@@ -185,6 +185,13 @@ const baseEnv = (): NodeJS.ProcessEnv => ({
   // The root's global config is desolate's file, not a dotfile anything else writes.
   GIT_CONFIG_GLOBAL: GITCONFIG,
   GIT_LFS_SKIP_SMUDGE: process.env.GIT_LFS_SKIP_SMUDGE,
+  // What the root reads of a history (an offer's commit under a pushed one, a push landed in
+  // its base) is the commits' own: a replace ref would have merge-base answer for its stand-in.
+  // Set as the pusher and the reviewer set it. It does not stop a grafts file or a shallow
+  // file, which change those answers too: none is in a mirror or a root clone, where a
+  // domain's work comes in only as its branches (refs/remotes/<domain>/*, offers.ts), never
+  // as a file of the repository's own.
+  GIT_NO_REPLACE_OBJECTS: "1",
 });
 
 /** The directory must be under the mirrors or the root clones. Checked on every call, so a
