@@ -33,7 +33,15 @@ import {
   ROOT,
 } from "./layout.ts";
 import { readHead } from "../shared/status.ts";
-import { asProxy, proxyUserOf } from "./proxy/as-proxy.ts";
+import {
+  asProxy,
+  grantsBeyond,
+  LAUNCHER,
+  MITMDUMP,
+  NODE,
+  PROXY_CODE,
+  proxyUserOf,
+} from "./proxy/as-proxy.ts";
 import { SECRETS_DIR } from "./proxy/secret-store.ts";
 import * as domains from "./domains.ts";
 import { branchesOf, refusalsOf } from "./outbox.ts";
@@ -666,6 +674,11 @@ export const ops: Record<string, Op> = {
       "/bin",
       "/sbin",
       process.execPath,
+      // And what the root's user may run as a domain's proxies' user, every directory on its way.
+      NODE,
+      ...["/opt", "/opt/desolate", PROXY_CODE, `${PROXY_CODE}/root`, path.dirname(LAUNCHER)],
+      LAUNCHER,
+      ...[path.dirname(path.dirname(MITMDUMP)), path.dirname(MITMDUMP), MITMDUMP],
     ].filter((file) => {
       try {
         const stat = fs.statSync(file);
@@ -700,8 +713,12 @@ export const ops: Record<string, Op> = {
       }
     })();
     const wrong: string[] = [];
-    for (const domain of domainDirs.filter((d) => members.has(proxyUserOf(d)))) {
+    for (const domain of domainDirs) {
       const member = proxyUserOf(domain);
+      if (!members.has(member)) {
+        wrong.push(`${member}, the domain ${domain}'s, is not in the group desolate-proxies`);
+        continue;
+      }
       const asked = spawnSync("sudo", asProxy(domain, "check"), {
         encoding: "utf8",
         timeout: ASKED_MS,
@@ -733,7 +750,12 @@ export const ops: Record<string, Op> = {
     // Secret values are root's, and their domain's proxies' to read (proxy/secret-store.ts):
     // tried as the root's user would, directly and through sudo as their proxies' user, which
     // must refuse that and any program at all (it runs only as-proxy.ts's verbs).
-    const found: string[] = [];
+    // What sudo itself says this user may do: start.sh's rule and nothing beyond it.
+    const listed = spawnSync("sudo", ["-n", "-l"], { encoding: "utf8", timeout: ASKED_MS });
+    const found =
+      listed.status === null
+        ? [`\`sudo -n -l\` did not answer in ${ASKED_MS / 1000} s`]
+        : grantsBeyond(listed.stdout);
     try {
       for (const name of fs
         .readdirSync(SECRETS_DIR)

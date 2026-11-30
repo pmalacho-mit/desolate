@@ -146,9 +146,18 @@ export const auditWriter = (dir: string, budget: number) => {
  *  not one a proxy wrote, and is skipped. */
 export async function* auditLines(dir: string): AsyncGenerator<Record<string, unknown>> {
   for (const name of auditFiles(dir)) {
+    // The directory is the domain's proxies': a plain file there, as long as it was when
+    // opened, and never one a link leads to or a FIFO that would hold the read.
     let stream: fs.ReadStream;
     try {
-      stream = fs.createReadStream(path.join(dir, name));
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+      const fd = fs.openSync(path.join(dir, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      const info = fs.fstatSync(fd);
+      if (!info.isFile() || info.size === 0) {
+        fs.closeSync(fd);
+        continue;
+      }
+      stream = fs.createReadStream("", { fd, end: info.size - 1 });
     } catch {
       continue;
     }

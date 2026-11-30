@@ -554,9 +554,10 @@ reached from one domain read every domain's secrets. Now:
   every domain there is, and by the host, through its own way in, when a domain's proxies
   are first wanted). Each is in the group `desolate-proxies` and in no group of the root's
   user, so the keyring's sockets refuse it. The root's user may run one thing as a member of
-  that group (the last line of `99-desolate`): node on root's copy of `proxy/as-proxy.ts`,
-  whose verbs start or stop that domain's proxies, or say what its user reaches, building the
-  command and environment themselves. A domain's secret values are its proxies' alone: the
+  that group (the last line of `99-desolate`): root's copy of `proxy/as-proxy.ts`, named by
+  its path alone with no words (sudo matches a rule's words as one string, so a wildcard in
+  them admits a single word that names another script to node), started by its first line. Its verbs start or stop that domain's proxies, or say what its user
+  reaches, building the command and environment themselves. A domain's secret values are its proxies' alone: the
   root's user cannot read them, directly or as those users (doctor and T4 try both).
 - **Two directories per domain, in root's `/var/lib/desolate-proxies`**, where nothing of
   the root's user's is on the way: `domains/<d>` (the root's user's, group: the domain's

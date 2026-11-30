@@ -49,6 +49,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 
 from mitmproxy import http
@@ -83,13 +84,23 @@ TOKEN_PATH = os.environ.get("DESOLATE_LINK_TOKEN", "")
 
 
 def _read_token() -> str:
+    """As as-proxy.ts's readLinkToken: the directory is the root's user's, so only a plain
+    file named there (no link, no second name, no FIFO to hold the read), and only a token's
+    shape (its LINK_TOKEN; T1 runs this function beside that one)."""
     try:
-        with open(TOKEN_PATH) as handle:
-            token = handle.read().strip()
-        # as-proxy.ts's LINK_TOKEN (T1 compares them)
+        fd = os.open(TOKEN_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128:
+            return ""
+        token = os.read(fd, 129).decode("ascii", "replace").strip()
         return token if re.fullmatch(r"[0-9a-f]{64}", token) else ""
     except OSError:
         return ""
+    finally:
+        os.close(fd)
 
 
 LINK_TOKEN = _read_token()

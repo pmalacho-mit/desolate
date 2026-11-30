@@ -47,15 +47,17 @@ for rule in /etc/sudoers.d/*; do
 done
 # The one thing it may do: start and stop a domain's proxies, as that domain's proxies' user,
 # through root's copy of proxy/as-proxy.ts, which builds each command and its environment
-# itself. The words are matched as one string, so the file's path comes right after node:
-# nothing can be read by node as an option. No environment passes (env_reset, never setenv,
+# itself. The rule names that file alone, with no words: sudo then takes any words, but only
+# after it, and the kernel starts it by its first line (node and one option), so no word is
+# node's option or the program node runs. No environment passes (env_reset, never setenv,
 # here whatever the image's defaults say). That line comes last, so it is what matches for
 # those users alone. (The group is made here, so the rule never names a group that is not.)
 getent group desolate-proxies >/dev/null || groupadd --system desolate-proxies
-printf '# desolate (root/start.sh): this user runs what reads a domain'"'"'s data. It is never root.\nDefaults:%s env_reset, !setenv\n%s ALL=(ALL) !ALL\n%s ALL=(%%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *\n' "$USER_NAME" "$USER_NAME" "$USER_NAME" >/etc/sudoers.d/99-desolate.new
+printf '# desolate (root/start.sh): this user runs what reads a domain'"'"'s data. It is never root.\nDefaults:%s env_reset, !setenv\n%s ALL=(ALL) !ALL\n%s ALL=(%%desolate-proxies) NOPASSWD: /opt/desolate/proxy-code/root/proxy/as-proxy.ts\n' "$USER_NAME" "$USER_NAME" "$USER_NAME" >/etc/sudoers.d/99-desolate.new
 chmod 0440 /etc/sudoers.d/99-desolate.new
-# A rule visudo refuses is not left as the one before it: nothing starts.
-visudo -qcf /etc/sudoers.d/99-desolate.new || { echo "start.sh: the sudo rule for $USER_NAME does not parse; refusing to start anything that reads a domain's data" >&2; exit 1; }
+# A rule visudo refuses leaves no rule, not the one before it: the user has no sudo at all, and
+# nothing starts.
+visudo -qcf /etc/sudoers.d/99-desolate.new || { rm -f /etc/sudoers.d/99-desolate /etc/sudoers.d/99-desolate.new; echo "start.sh: the sudo rule for $USER_NAME does not parse; it has no sudo now, and nothing that reads a domain's data is started" >&2; exit 1; }
 mv /etc/sudoers.d/99-desolate.new /etc/sudoers.d/99-desolate
 for group in sudo admin wheel docker lxd; do
   id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$group" && gpasswd -d "$USER_NAME" "$group" >/dev/null
@@ -100,6 +102,8 @@ install -d -m 0755 -o root -g root "$PROXY_CODE.new/root"
 cp -R "$HERE/." "$PROXY_CODE.new/root/"
 cp -R "$HERE/../shared" "$PROXY_CODE.new/shared"
 chown -R root:root "$PROXY_CODE.new" && chmod -R u=rwX,go=rX "$PROXY_CODE.new"
+# The proxies' launcher is run by its first line (the sudo rule above names it).
+chmod 0755 "$PROXY_CODE.new/root/proxy/as-proxy.ts"
 rm -rf "$PROXY_CODE" && mv "$PROXY_CODE.new" "$PROXY_CODE"
 # The keyring runs with the root user's GROUP, so the sockets it creates are connectable by
 # the root's user (which must be able to ask for signatures) at mode 0660. Its keys (0600 in

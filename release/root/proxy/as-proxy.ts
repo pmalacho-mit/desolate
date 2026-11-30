@@ -1,3 +1,4 @@
+#!/usr/local/bin/node --disable-warning=ExperimentalWarning
 // Each domain's proxies run as a user of that domain's own (dsp-<hash>), not as the root's
 // ordinary user, and not as one user for every domain.
 //
@@ -12,9 +13,9 @@
 //
 // The users and their directories are made by root (root/proxy-user.sh, which the host runs
 // when a domain's proxies are first wanted). The root's user, which parses every domain's
-// data, may run one thing as them (root/start.sh's sudo rule): node on this file, whose verbs
-// (`launch`) build the whole command and environment themselves, and only as the domain's
-// own user. So it starts and stops proxies, and cannot read what they read: a domain's
+// data, may run one thing as them (root/start.sh's sudo rule): this file, by its path, whose
+// verbs (`launch`) build the whole command and environment themselves, and only as the
+// domain's own user with its own groups. So it starts and stops proxies, and cannot read what they read: a domain's
 // secret values are its proxies' alone.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -69,11 +70,12 @@ export const proxyOutDir = (domain: string) => `${ROOT.proxies}/out/${domain}`;
  *  root that starts a proxy (manage.ts) and by the proxy itself (proxy.ts). */
 export const VM_NAME = /^[a-z0-9-]{1,60}$/;
 
-/** What root/start.sh's sudo rule lets the root's user run as a domain's proxies' user, word
- *  for word: node, then this file, then a verb and its words. Nothing can come between node
- *  and the file, so nothing is read by node as an option. All of it is root's: node, and root's
- *  copy of the release's root/ and shared/ (start.sh), which holds everything this file imports
- *  and everything its verbs run but mitmproxy, which is root's in the image. */
+/** What root/start.sh's sudo rule lets the root's user run as a domain's proxies' user: this
+ *  file, by its path alone, so any words but only after it. The kernel starts it by its first
+ *  line (node, one fixed option, then this path), so no word of the caller's is node's option
+ *  or the program node runs: each is a word for `launch`. All of it is root's: node, and
+ *  root's copy of the release's root/ and shared/ (start.sh), which holds everything this file
+ *  imports and everything its verbs run but mitmproxy, which is root's in the image. */
 export const NODE = "/usr/local/bin/node";
 export const LAUNCHER = path.join(PROXY_CODE, "root", "proxy", "as-proxy.ts");
 export const MITMDUMP = "/opt/desolate/proxy-venv/bin/mitmdump";
@@ -82,7 +84,7 @@ export const MITMDUMP = "/opt/desolate/proxy-venv/bin/mitmdump";
 export const confdir = (domain: string) => path.join(proxyOutDir(domain), "ca");
 /** The `sudo` words that run this file's `verb` for `domain`, as its proxies' user. */
 export const asProxy = (domain: string, verb: string, words: string[] = []) =>
-  ["-n", "-u", proxyUserOf(domain), NODE, LAUNCHER, verb, domain].concat(words);
+  ["-n", "-u", proxyUserOf(domain), LAUNCHER, verb, domain].concat(words);
 
 /** A verb of this file, as `launch` takes it, its proxies' output to `log`, detached. The pid
  *  is sudo's, which waits for the command (this file, replaced by what it runs) and ends with
@@ -500,10 +502,128 @@ export const proxyUid = (domain: string): number | null => {
   return found.status === 0 ? Number(found.stdout.trim()) : null;
 };
 
+/** Whether a process's groups (`have`: its supplementary groups and its own) are exactly its
+ *  user's (`own`): what sudo gives it, unless asked to keep the caller's (`sudo -P`), which
+ *  would hand a domain's proxies the root's user's groups. */
+export const sameGroups = (have: number[], own: number[]) =>
+  new Set(have).size === new Set(own).size && have.every((gid) => own.includes(gid));
+
+declare namespace sameGroups {
+  export type Groups = Table<
+    typeof sameGroups,
+    [
+      /** its own groups, in any order and repeated: as sudo leaves them
+       *  @control */
+      [args: [have: [998, 997, 998], own: [997, 998]], expected: true],
+      /** the caller's kept (`sudo -P`): one more, or another in place of its own */
+      [args: [have: [998, 997, 501], own: [997, 998]], expected: false],
+      [args: [have: [998, 501], own: [997, 998]], expected: false],
+      [args: [have: [998], own: [997, 998]], expected: false],
+    ]
+  >;
+}
+
+/** What `sudo -n -l` (`listing`, as the root's user sees it) says that user may do beyond
+ *  start.sh's rule: any other command, as anyone; an environment it keeps (`setenv`, no
+ *  `env_reset`, a node or Python variable kept or checked); defaults for one command. Each is
+ *  said; none is the rule as start.sh writes it. */
+export const grantsBeyond = (listing: string): string[] => {
+  const sections = new Map<string, string[]>();
+  let heading = "";
+  for (const line of listing.split("\n").filter((each) => each.trim()))
+    if (/^\s/.test(line)) sections.get(heading)?.push(line.trim());
+    else sections.set((heading = line.trim()), []);
+  const under = (start: string) =>
+    [...sections].filter(([h]) => h.startsWith(start)).flatMap(([, lines]) => lines);
+  const defaults = under("Matching Defaults entries").join(", ");
+  const runs = under("User ");
+  const allowed = ["(ALL) !ALL", `(%desolate-proxies) NOPASSWD: ${LAUNCHER}`];
+  return [
+    ...(runs.length === 0 ? ["sudo -n -l lists nothing it may run"] : []),
+    ...runs.filter((run) => !allowed.includes(run)).map((run) => `sudo lets it run ${run}`),
+    ...(/(^|[\s,])env_reset\b/.test(defaults) && !/!env_reset/.test(defaults)
+      ? []
+      : ["sudo keeps its environment (no env_reset)"]),
+    ...(/(^|[\s,])setenv\b/.test(defaults) ? ["sudo lets it set the environment (setenv)"] : []),
+    ...(/NODE_|PYTHON/.test(defaults) ? ["sudo keeps a node or Python variable"] : []),
+    ...(under("Runas and Command-specific defaults").length > 0
+      ? ["sudo has defaults for one command or user to run as"]
+      : []),
+  ];
+};
+
+declare namespace grantsBeyond {
+  /** what Ubuntu 24.04's sudo is expected to say for start.sh's rule (to be checked against
+   *  the real output from a root VM) */
+  type Listed =
+    "Matching Defaults entries for lima on dsl-t-root:\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty, env_reset, !setenv\n\nUser lima may run the following commands on dsl-t-root:\n    (ALL) !ALL\n    (%desolate-proxies) NOPASSWD: /opt/desolate/proxy-code/root/proxy/as-proxy.ts\n";
+  /** the rule as start.sh writes it: nothing beyond it
+   *  @control */
+  export type TheRule = Expect<Invoke<typeof grantsBeyond, [listing: Listed]>, "=", []>;
+  /** another grant beside it (cloud-init's, back), or the launcher behind node with a wildcard */
+  export type Beyond = Table<
+    typeof grantsBeyond,
+    [
+      [
+        args: [listing: `${Listed}    (ALL) NOPASSWD: ALL\n`],
+        expected: ["sudo lets it run (ALL) NOPASSWD: ALL"],
+      ],
+      [
+        args: [
+          listing: "Matching Defaults entries for lima on h:\n    env_reset\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n    (%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *\n",
+        ],
+        expected: [
+          "sudo lets it run (%desolate-proxies) NOPASSWD: /usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts *",
+        ],
+      ],
+    ]
+  >;
+  /** an environment that passes: node's options kept, setenv, or no env_reset */
+  export type Environment = Table<
+    typeof grantsBeyond,
+    [
+      [
+        args: [
+          listing: "Matching Defaults entries for lima on h:\n    env_reset, env_keep+=NODE_OPTIONS\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
+        ],
+        expected: ["sudo keeps a node or Python variable"],
+      ],
+      [
+        args: [
+          listing: "Matching Defaults entries for lima on h:\n    env_reset, setenv\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
+        ],
+        expected: ["sudo lets it set the environment (setenv)"],
+      ],
+      [
+        args: [
+          listing: "Matching Defaults entries for lima on h:\n    !env_reset\n\nUser lima may run the following commands on h:\n    (ALL) !ALL\n",
+        ],
+        expected: ["sudo keeps its environment (no env_reset)"],
+      ],
+      [
+        args: [listing: ""],
+        expected: [
+          "sudo -n -l lists nothing it may run",
+          "sudo keeps its environment (no env_reset)",
+        ],
+      ],
+    ]
+  >;
+}
+
 /** Run as the domain's proxies' user, through sudo: the program `launch` says, in place of
  *  this one (so sudo's pid is still the proxy's parent), from /, with only its environment. */
 const main = () => {
-  const plan = launch(process.argv.slice(2), os.userInfo().username);
+  const user = os.userInfo().username;
+  const plan = launch(process.argv.slice(2), user);
+  const own = spawnSync("/usr/bin/id", ["-G", user], { encoding: "utf8" }).stdout;
+  if (
+    !sameGroups([...process.getgroups!(), process.getegid!()], own.trim().split(/\s+/).map(Number))
+  )
+    refuse(
+      `this runs with ${user}'s own groups only, not the caller's (sudo -P)`,
+      "desolate bootstrap (the root starts a domain's proxies through this file)",
+    );
   if ("check" in plan) return void process.stdout.write(JSON.stringify(reaches(plan.check)) + "\n");
   process.chdir("/");
   process.execve!(plan.file, plan.args, plan.env);

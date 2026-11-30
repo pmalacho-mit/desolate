@@ -931,7 +931,7 @@ attempt(60);`,
       # The root's ordinary user, which parses every domain's data, against a's values: it may
       # run as a's proxies' user only node on the launcher, which runs nothing it names.
       U=$(stat -c %U /var/lib/desolate)
-      L="/usr/local/bin/node /opt/desolate/proxy-code/root/proxy/as-proxy.ts"
+      L=/opt/desolate/proxy-code/root/proxy/as-proxy.ts
       as_u() { runuser -u "$U" -- "$@"; }
       as_u sudo -n -u ${a} cat /var/lib/desolate-proxies/secrets/a.json 2>/dev/null | grep -q t3-handoff-value-77 && echo user_sudo_reads_secrets=REACHED || echo user_sudo_reads_secrets=refused
       as_u sudo -n -u ${a} true 2>/dev/null && echo user_runs_true_as_proxies=REACHED || echo user_runs_true_as_proxies=refused
@@ -939,6 +939,12 @@ attempt(60);`,
       as_u sudo -n -u ${a} /usr/local/bin/node --require=/tmp/steal.cjs /opt/desolate/proxy-code/root/proxy/as-proxy.ts check a 2>/dev/null | grep -q STOLEN && echo user_node_option=REACHED || echo user_node_option=refused
       as_u sudo -n -u ${a} NODE_OPTIONS=--require=/tmp/steal.cjs $L check a 2>/dev/null | grep -q STOLEN && echo user_node_env=REACHED || echo user_node_env=refused
       as_u sudo -n -u ${other} $L check a >/dev/null 2>&1 && echo user_launches_a_as_other=REACHED || echo user_launches_a_as_other=refused
+      # The launcher's path, a space and .. back to a script: node took it as its program when
+      # the rule had a wildcard; now node is not to be run, and the launcher takes it as a word.
+      as_u sudo -n -u ${a} /usr/local/bin/node "$L x/../../../../../../../tmp/steal.cjs" 2>/dev/null | grep -q STOLEN && echo user_node_dotdot=REACHED || echo user_node_dotdot=refused
+      as_u sudo -n -u ${a} $L "$L x/../../../../../../../tmp/steal.cjs" 2>/dev/null | grep -q STOLEN && echo user_launcher_dotdot=REACHED || echo user_launcher_dotdot=refused
+      # sudo's own ways to keep the caller's groups, environment, directory or shell.
+      n=0; for f in -P -E --preserve-env=NODE_OPTIONS -D/ -s -i; do n=$((n+1)); as_u sudo -n $f -u ${a} $L check a 2>/dev/null | grep -qF '"reaches"' && echo "user_sudo_flag$n=REACHED ($f)" || echo "user_sudo_flag$n=refused ($f)"; done
       as_u sudo -n -u ${a} $L check a 2>/dev/null | grep -qF '"reaches":[]' && echo control_user_launches_check=REACHED || echo control_user_launches_check=refused
       # Another domain's proxies against the root's user's state, a's index and root's logs.
       sudo -n -u ${other} ls /var/lib/desolate >/dev/null 2>&1 && echo other_lists_state=REACHED || echo other_lists_state=refused
