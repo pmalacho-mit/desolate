@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { readJson, writeJson } from "../shared/json.ts";
 import { isBranch, repoId } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
-import { refuse } from "../shared/exit.ts";
+import { EXIT, refuse } from "../shared/exit.ts";
 import { withLock } from "../shared/lock.ts";
 import { downstreamRefusal } from "../shared/suede.ts";
 import {
@@ -306,6 +306,7 @@ const fetchNow = async (repo: Repo, log: (line: string) => void, signal?: AbortS
       record.anonymous
         ? "check the repository is public"
         : `check its read deploy key is registered: desolate keys ${repoId(repo)}`,
+      EXIT.unfetched,
     );
 
   // The remote's default branch becomes the mirror's HEAD, so clones check it out. A forge

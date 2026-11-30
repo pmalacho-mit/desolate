@@ -62,6 +62,8 @@ doctor: all checks passed.
 
 ## new workspace in another repository's environment
 
+## new workspace without a fetch
+
 ## resize from the dashboard
 
 ## review and push
