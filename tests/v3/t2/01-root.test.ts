@@ -110,8 +110,19 @@ describe("T2 phase 1: the root VM", () => {
     assert.equal(planted.code, 0, planted.stderr);
     // The pages' tokens are made new at every bootstrap: an address from before opens nothing,
     // and a wait the approval page's script held open on the old sign-in is ended.
-    for (const [host] of PAGES) await page(host, "/"); // each page's token made, if not yet
-    const before = PAGES.map(([host, file]) => [host, tokenIn(file)] as const);
+    // A page with no token yet has nothing old to refuse: the approval page's and the
+    // dashboard's are there by now (bootstrap and `ui` made them); the git terminal's only once
+    // something has used it, so it is checked when it is there, and with an invented one after.
+    const opened = [];
+    for (const [host] of PAGES) opened.push(`${host}: ${(await page(host, "/")).status}`);
+    const before = PAGES.filter(([, file]) =>
+      fs.existsSync(path.join(stack.home, "state", file)),
+    ).map(([host, file]) => [host, tokenIn(file)] as const);
+    assert.deepEqual(
+      before.map(([host]) => host).filter((host) => host !== "desolate-git.localhost"),
+      ["desolate-approve.localhost", "desolate.localhost"],
+      `the two pages that have a token by now (the pages, opened: ${opened.join(", ")})`,
+    );
     for (const [host, token] of before)
       assert.equal((await page(host, `/?tkn=${token}`)).status, 200, `control: ${host} takes it`);
     const signedIn = await page("desolate-approve.localhost", `/?tkn=${before[0]![1]}`);
@@ -136,6 +147,11 @@ describe("T2 phase 1: the root VM", () => {
     assert.match(second.stdout, /^ {2}= the pages' tokens are made new at every bootstrap/m);
     for (const [host, token] of before)
       assert.equal((await page(host, `/?tkn=${token}`)).status, 403, `${host}: the old token`);
+    assert.equal(
+      (await page("desolate-git.localhost", `/?tkn=${"5".repeat(48)}`)).status,
+      403,
+      "the git terminal: a token that is not its own",
+    );
     assert.equal((await wait).closed, true, "the wait held on the old sign-in is ended");
     assert.equal(
       (await page("desolate-approve.localhost", "/pending", asScript)).status,
