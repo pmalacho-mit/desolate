@@ -1,10 +1,12 @@
 // Starting and stopping each workspace's proxy, and a domain's network rules.
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { connect } from "node:net";
 import * as path from "node:path";
 import { refuse } from "../../shared/exit.ts";
 import { readJson, writeJson } from "../../shared/json.ts";
 import { listed, PAGE } from "../../shared/listed.ts";
+import { withLock } from "../../shared/lock.ts";
 import { valueOf } from "../../shared/settings.ts";
 import type { Listed } from "../../shared/listed.ts";
 import { isSlug } from "../../shared/names.ts";
@@ -13,19 +15,27 @@ import { printable } from "../../shared/text.ts";
 import { ROOT } from "../layout.ts";
 import {
   alive,
+  asProxy,
   hasProxyUser,
+  PROXY_CODE,
   proxyDomainDir,
   proxyOutDir,
-  spawnAsProxy,
+  proxyUid,
   stopProxy,
   VM_NAME,
 } from "./as-proxy.ts";
-import { AUDIT_MIB, auditDir, auditDomains, auditLines } from "./audit.ts";
+import { AUDIT_MIB, auditDir, auditDomains, auditLines, spawnLogged } from "./audit.ts";
 import { hostAllowed } from "./proxy.ts";
 import { HELD_MIB } from "./secrets.ts";
 import type { Policy } from "./proxy.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Given, Invoke, Throws } from "../../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Table,
+  Throws,
+} from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../../.harness/refusal.ts";
 import type { emptyRoot, makeDirIn, readJsonIn, writeIn } from "../../.harness/root-state.ts";
 
@@ -49,25 +59,44 @@ const answers = (socket: string) =>
     probe.once("error", () => resolve(false));
   });
 
+/** A workspace's proxy, started once: the record (`running/<vm>.json`) is the truth of what
+ *  runs. Starts are one at a time, under a lock every process of the root's user takes (the
+ *  daemon's start-up and bootstrap's reconnect both start each running workspace's, and two
+ *  at once each spawned one: the record named the second, and the first ran on, 91 MB, for
+ *  a workspace stopped five days before). The record is written as the proxy is spawned, not
+ *  once it answers, so a stop in that wait finds it. Each start also drops a record whose
+ *  proxy has ended and stops a proxy of the domain's user that no record names. */
 export const start = async (
   vm: string,
   domain: string,
   workspace: string,
 ): Promise<{ socket: string }> => {
   if (!VM_NAME.test(vm)) throw new Error("not a VM name");
-  const existing = readJson<Running | null>(file(vm), null);
-  if (existing && alive(existing.pid) && typeof existing.socket === "string")
-    return { socket: existing.socket };
   if (!hasProxyUser(domain)) notMade(domain);
-  fs.mkdirSync(path.join(DIR, "running"), { recursive: true });
-  const socket = path.join(proxyOutDir(domain), `${vm}.sock`);
-  const log = fs.openSync(path.join(DIR, "proxy.log"), "a");
-  const child = spawnAsProxy(domain, "proxy", [vm, workspace, String(valueOf(AUDIT_MIB))], log);
-  fs.closeSync(log);
-  for (let waited = 0; !(await answers(socket)) && waited < 5000; waited += 50)
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  writeJson(file(vm), { socket, pid: child.pid, domain, workspace });
-  return { socket };
+  return withLock(path.join(DIR, "start.lock"), async () => {
+    const existing = readJson<Running | null>(file(vm), null);
+    if (existing && alive(existing.pid) && typeof existing.socket === "string")
+      return { socket: existing.socket };
+    fs.mkdirSync(path.join(DIR, "running"), { recursive: true });
+    const recorded: number[] = [];
+    for (const name of fs
+      .readdirSync(path.join(DIR, "running"))
+      .filter((n) => n.endsWith(".json"))) {
+      const record = readJson<Running | null>(path.join(DIR, "running", name), null);
+      if (record && alive(record.pid)) recorded.push(record.pid);
+      else fs.rmSync(path.join(DIR, "running", name), { force: true });
+    }
+    const listing = spawnSync("ps", ["-e", "-ww", "-o", "uid=,ppid=,args="], { encoding: "utf8" });
+    for (const pid of strays(listing.stdout ?? "", proxyUid(domain), recorded))
+      stopProxy(domain, pid);
+    const socket = path.join(proxyOutDir(domain), `${vm}.sock`);
+    const words = [vm, workspace, String(valueOf(AUDIT_MIB))];
+    const child = spawnLogged(asProxy(domain, "proxy", words), path.join(DIR, "proxy.log"));
+    writeJson(file(vm), { socket, pid: child.pid, domain, workspace });
+    for (let waited = 0; !(await answers(socket)) && waited < 5000; waited += 50)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    return { socket };
+  });
 };
 
 declare namespace start {
@@ -85,6 +114,45 @@ declare namespace start {
   export type AVm = Throws<
     Invoke<typeof start, [vm: "dsl-t-1", domain: "acme", workspace: "w1"]>,
     "the domain acme has no proxies' user yet"
+  >;
+}
+
+/** The workspace proxies run as `uid` in `listing` (`ps -e -o uid=,ppid=,args=`) that no
+ *  record names, each by its parent: the sudo that started it, which the record names and the
+ *  launcher's stop takes (as-proxy.ts). Its domain's secrets proxy is not one (mitmdump). */
+export const strays = (listing: string, uid: number | null, recorded: number[]): number[] =>
+  listing.split("\n").flatMap((line) => {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    const proxy = path.join(PROXY_CODE, "root", "proxy", "proxy.ts");
+    if (!row || Number(row[1]) !== uid || !row[3]!.split(" ").includes(proxy)) return [];
+    return recorded.includes(Number(row[2])) ? [] : [Number(row[2])];
+  });
+
+declare namespace strays {
+  type Proxy =
+    "/usr/local/bin/node --disable-warning=ExperimentalWarning /opt/desolate/proxy-code/root/proxy/proxy.ts /var/lib/desolate-proxies/out/acme/dsl-a-1.sock acme w1";
+  export type Found = Table<
+    typeof strays,
+    [
+      /** a proxy of the domain's user whose sudo no record names: stopped, by that sudo */
+      [args: [listing: ` 1001  4242 ${Proxy}\n`, uid: 1001, recorded: []], expected: [4242]],
+      /** one a record names is left alone
+       *  @control */
+      [args: [listing: ` 1001  4242 ${Proxy}\n`, uid: 1001, recorded: [4242]], expected: []],
+      /** another domain's user's is never this domain's to stop, recorded or not */
+      [args: [listing: ` 1002  4242 ${Proxy}\n`, uid: 1001, recorded: []], expected: []],
+      /** the domain's secrets proxy, and a process that only names proxy.ts in a longer word */
+      [
+        args: [
+          listing: " 1001  77 /opt/desolate/proxy-venv/bin/mitmdump --mode=regular\n 1001  78 node /opt/desolate/proxy-code/root/proxy/proxy.tsx\n",
+          uid: 1001,
+          recorded: [],
+        ],
+        expected: [],
+      ],
+      /** no proxies' user: nothing is anyone's */
+      [args: [listing: ` 1001  4242 ${Proxy}\n`, uid: null, recorded: []], expected: []],
+    ]
   >;
 }
 

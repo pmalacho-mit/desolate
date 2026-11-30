@@ -4,10 +4,14 @@
 # root's user; the pusher and the reviewer, as root), with its output in the service's log.
 #
 #   kept.sh <name> <always|once> <count file, or ""> <command...>
+#   kept.sh log <file> <command...>
 #
 #   always  the service is meant never to end: every end is a failure.
 #   once    the service answers one request and ends with 0 (pusher.ts, reviewer.ts): then it
 #           is started again at once, and any other end is a failure.
+#   log     <command>, in this process's place (its pid is this one's), its output and errors
+#           in <file>: every log on the root VM's disk is written this way (start.sh, and the
+#           proxies, proxy/audit.ts spawnLogged).
 #
 # A failure is said in the log, with when and how, and counted in <count file> (start.sh reads
 # it: a service that failed while start.sh waited for its socket did not start). The next
@@ -19,7 +23,34 @@
 # prints each time, until the disk was full. A minute, both times: a service that was up that
 # long did not fail to start; and what kept one from starting (a full disk, a share not there
 # yet) is found mended within a minute.
+#
+# A log is held to twice MOST by what writes it: past MOST bytes, <file> becomes <file>.1 (the
+# one before goes) and a new <file> is begun. What a service is made to say is a domain's to
+# drive (a workspace that wrote junk requests had rootd write a line for each: 1.4 to 5 GB a
+# day into the disk every domain's pushes and imports need), and no reader of a log needs
+# more than its last few MiB. The writer is this shell and head, about 4 MB beside the
+# service; a node one would be 36 MB for each log. It is given no terminal's hang-up, and
+# nothing of the caller's output: it lives as long as the log has a writer.
 set -u
+MOST=16777216
+if [ "$1" = log ]; then
+  file=$2
+  shift 2
+  writes() {
+    exec >/dev/null 2>&1
+    trap '' HUP
+    umask 027
+    while :; do
+      size=$(wc -c <"$file") || size=0
+      [ "$size" -lt "$MOST" ] || { mv -f "$file" "$file.1"; size=0; }
+      room=$((MOST - size))
+      # head stops at room bytes or at the end of the input: fewer is the end.
+      [ "$(head -c "$room" | tee -a "$file" | wc -c)" -eq "$room" ] || exit 0
+    done
+  }
+  exec > >(writes) 2>&1
+  exec "$@"
+fi
 name=$1 ends=$2 count=$3
 shift 3
 pause=0 failures=0
