@@ -11,6 +11,9 @@ import type { Expect, Invoke, Repeat, Table } from "../../suede.nests/dsl.import
 import type { reposOf } from "../.harness/shared-actions.ts";
 
 type Args = Record<string, string | undefined>;
+/** The one yes-or-no argument an action takes, by kind: JSON's own true or false, and
+ *  anything else (text, a number, null) refuses the action. Every other argument is text. */
+const YES_NO: Record<string, string> = { "workspace.up": "fetch" };
 
 /** What the dashboard's Create domain takes (R7: the root's ordinary user, which a domain's
  *  data passes through, writes the request; the host runs it). `repos`: the repositories a
@@ -43,7 +46,8 @@ const argumentMost = (key: string) =>
  *  long one is counted. */
 const fits = (key: string, value: string) =>
   value.length <= argumentMost(key) || characters(value) <= argumentMost(key);
-export const HOST_ACTIONS: Record<string, (a: Args) => string[] | null> = {
+type Build = (a: Args, yes: Record<string, boolean>) => string[] | null;
+export const HOST_ACTIONS: Record<string, Build> = {
   "workspace.start": (a) =>
     isSlug(a.domain) && isSlug(a.workspace) ? ["start", `${a.domain}/${a.workspace}`] : null,
   "workspace.stop": (a) =>
@@ -75,7 +79,11 @@ export const HOST_ACTIONS: Record<string, (a: Args) => string[] | null> = {
       : null,
   // `checkouts`: comma-separated, when New workspace was given another repository's
   // environment: every checkout named, that one's first (whose devcontainer `up` runs).
-  "workspace.up": (a) => {
+  // `fetch`: the box under New workspace. The root fetches each repository first, so the
+  // workspace starts from the remote as it is now, not from a mirror days old (three testers
+  // started from stale commits); false, from what the root already has. Absent fetches: a
+  // page opened before the box existed sends none, and its tooltip promised the remote's.
+  "workspace.up": (a, yes) => {
     const checkouts = a.checkouts ? checkoutsOf(a.checkouts.split(",")) : [];
     return checkouts &&
       isSlug(a.domain) &&
@@ -85,6 +93,7 @@ export const HOST_ACTIONS: Record<string, (a: Args) => string[] | null> = {
           a.domain,
           ...(a.workspace ? ["--name", a.workspace] : []),
           ...checkouts.flatMap((c) => ["--checkout", c]),
+          ...(yes.fetch === false ? [] : ["--fetch"]),
         ]
       : null;
   },
@@ -170,13 +179,17 @@ export const hostArgv = (kind: unknown, args: unknown): string[] | null => {
   )
     return null;
   const clean: Args = {};
+  const yes: Record<string, boolean> = {};
   // (Absent is absent: a key whose value is undefined was not given.)
   for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
     if (value === undefined) continue;
-    if (typeof value !== "string" || !fits(key, value)) return null;
-    clean[key] = value;
+    if (YES_NO[kind] === key) {
+      if (typeof value !== "boolean") return null;
+      yes[key] = value;
+    } else if (typeof value !== "string" || !fits(key, value)) return null;
+    else clean[key] = value;
   }
-  return HOST_ACTIONS[kind]!(clean);
+  return HOST_ACTIONS[kind]!(clean, yes);
 };
 
 /** Why hostArgv refuses this action, as a sentence (R3: a bound that was hit is named, with
@@ -191,6 +204,10 @@ export const actionRefusal = (kind: unknown, args: unknown): string | null => {
   const given = args as Record<string, unknown>;
   for (const [key, value] of Object.entries(given)) {
     if (value === undefined) continue;
+    if (YES_NO[kind] === key) {
+      if (typeof value !== "boolean") return `its ${key} is not true or false`;
+      continue;
+    }
     if (typeof value !== "string") return `its ${printable(key, 40)} is not text`;
     if (!fits(key, value))
       return over(`its ${printable(key, 40)}`, argumentMost(key), characters(value), "characters");
@@ -238,6 +255,10 @@ declare namespace actionRefusal {
         expected: "its domain is 201 characters, over the 200 allowed",
       ],
       [
+        args: [kind: "workspace.up", args: { domain: "dev"; fetch: "true" }],
+        expected: "its fetch is not true or false",
+      ],
+      [
         args: [kind: "workspace.rm", args: {}],
         expected: "'workspace.rm' is not something the host does",
       ],
@@ -262,10 +283,10 @@ declare namespace hostArgv {
         args: [kind: "workspace.stop", args: { domain: "dev"; workspace: "w1" }],
         expected: ["stop", "dev/w1"],
       ],
-      [args: [kind: "workspace.up", args: { domain: "dev" }], expected: ["up", "dev"]],
+      [args: [kind: "workspace.up", args: { domain: "dev" }], expected: ["up", "dev", "--fetch"]],
       [
         args: [kind: "workspace.up", args: { domain: "dev"; workspace: "issue-12" }],
-        expected: ["up", "dev", "--name", "issue-12"],
+        expected: ["up", "dev", "--name", "issue-12", "--fetch"],
       ],
       [
         args: [
@@ -281,6 +302,7 @@ declare namespace hostArgv {
           "acme/web=main",
           "--checkout",
           "acme/api=worktree:w2",
+          "--fetch",
         ],
       ],
       [
@@ -359,6 +381,34 @@ declare namespace hostArgv {
       ],
       [
         args: [kind: "workspace.resize", args: { domain: "dev"; workspace: "w1"; cpus: "4" }],
+        expected: null,
+      ],
+    ]
+  >;
+  /** New workspace's box: ticked (or absent, from a page opened before the box) the root
+   *  fetches first; unticked, it starts from what the root has. `--fetch` is the code's own:
+   *  the box is JSON's true or false, and text (even "true"), a number or null refuses it, as
+   *  does a yes-or-no given to an action that takes none */
+  export type Fetch = Table<
+    typeof hostArgv,
+    [
+      [
+        args: [kind: "workspace.up", args: { domain: "dev"; workspace: "w1"; fetch: true }],
+        expected: ["up", "dev", "--name", "w1", "--fetch"],
+      ],
+      [
+        args: [kind: "workspace.up", args: { domain: "dev"; workspace: "w1"; fetch: false }],
+        expected: ["up", "dev", "--name", "w1"],
+      ],
+      [
+        args: [kind: "workspace.up", args: { domain: "dev"; workspace: "w1" }],
+        expected: ["up", "dev", "--name", "w1", "--fetch"],
+      ],
+      [args: [kind: "workspace.up", args: { domain: "dev"; fetch: "true" }], expected: null],
+      [args: [kind: "workspace.up", args: { domain: "dev"; fetch: 1 }], expected: null],
+      [args: [kind: "workspace.up", args: { domain: "dev"; fetch: null }], expected: null],
+      [
+        args: [kind: "workspace.start", args: { domain: "dev"; workspace: "w1"; fetch: true }],
         expected: null,
       ],
     ]

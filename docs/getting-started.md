@@ -141,7 +141,10 @@ workspace** on its card makes another, with the name you type (`w1`, `w2`... if 
 repository on a new branch of that name from its default branch; the line under it says so
 before you click, and whose `devcontainer.json` it runs: when more than one repository has
 one, choose there (the default is the domain's, which `desolate domain <d> env --from <repo>`
-sets). Or, for a branch you name:
+sets). Both fetch each repository from the remote first (`--fetch`, a few seconds each), so
+the workspace starts from the remote as it is now; untick **Fetch first** under New workspace
+to start from what the root already has, as when the remote cannot be reached. `desolate up`
+fetches only with `--fetch`. Or, for a branch you name:
 
 ```bash
 desolate up you--app --name greet --branch feature/greet-by-name

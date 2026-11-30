@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Readable } from "node:stream";
 import { Refusal } from "../shared/exit.ts";
-import { replyOf } from "../host/replies.ts";
+import { refusalIn, replyOf } from "../host/replies.ts";
 import type { Op } from "../host/replies.ts";
 
 const file = (name: string) => path.join(process.env.DESOLATE_HOME!, `nests-${name}.json`);
@@ -43,6 +43,9 @@ const answer = (op: Op, args: Record<string, unknown>, as: string = op) => {
   fs.writeFileSync(file("asked"), JSON.stringify([...rootAsked(), { op: as, args }]));
   const answers = read<Record<string, unknown>>("answers", {});
   if (!(as in answers)) throw new Refusal(`the root did not answer '${as}'`, "desolate doctor");
+  // `{ ok: false, error, fix, code }`: the root's own refusal, taken as the real channel takes it.
+  const given = answers[as] as { ok?: unknown } | null;
+  if (given !== null && typeof given === "object" && given.ok === false) throw refusalIn(given);
   return replyOf(op, answers[as], args);
 };
 const rootctl = async (op: Op, args: Record<string, unknown> = {}) => answer(op, args);

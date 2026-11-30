@@ -1113,7 +1113,7 @@ const firstWorkspace = (d) => {
   return el("div", { class: "empty-ws", "data-first-workspace": d.slug },
     el("div", {}, el("b", {}, "No workspaces yet."), " Start with the default branch: the domain's own checkout of each repository, where its work lands."),
     branches.length > 1 ? el("div", { class: "line warn" }, "Its repositories' default branches differ: ", defaults.map((x, i) => [i ? ", " : "", el("span", { class: "mono" }, x.repo), " on ", el("span", { class: "mono" }, x.branch)]), `. The workspace, named ${name}, has each on its own.`) : null,
-    el("button", { disabled: busy.has(key), "data-default-workspace": name, title: `desolate up ${d.slug} --name ${name}: a workspace with ${branches.length > 1 ? "each repository on its default branch" : `${branches[0]} checked out`}, named ${name}`, onclick: () => act(key, "workspace.up", { domain: d.slug, workspace: name }) },
+    el("button", { disabled: busy.has(key), "data-default-workspace": name, title: `desolate up ${d.slug} --name ${name} --fetch: a workspace with ${branches.length > 1 ? "each repository on its default branch" : `${branches[0]} checked out`}, from the remote as it is now (fetched first), named ${name}`, onclick: () => act(key, "workspace.up", { domain: d.slug, workspace: name, fetch: true }) },
       busy.has(key) ? "Starting..." : `Workspace on ${branches.join(" + ")}`));
 };
 
@@ -1124,6 +1124,7 @@ const firstWorkspace = (d) => {
  *  2026-11-21). */
 const newNames = new Map(); // slug -> the name typed
 const newEnvs = new Map(); // slug -> the repository whose environment was chosen
+const noFetch = new Set(); // slugs whose Fetch first was unticked: ticked again once used
 const newWorkspace = (d) => {
   let name = newNames.get(d.slug) || "";
   for (let n = 1; !name; n++) if (!d.workspaces.some((w) => w.workspace === `w${n}`)) name = `w${n}`;
@@ -1139,6 +1140,8 @@ const newCheckouts = (d) => {
   const repos = [env, ...d.repos.filter((r) => r !== env)];
   return repos.map((repo) => `${repo}=${held(repo) ? `worktree:${name}` : "main"}`).join(",");
 };
+/** When the root last fetched the least fresh of a domain's repositories, if it ever did. */
+const fetchedOf = (d) => d.repos.map((repo) => (state.repos.find((r) => r.repo === repo) || {}).fetchedAt).filter(Boolean).sort()[0];
 const newWorkspaceSays = (d) => {
   const { name, held, env } = newWorkspace(d);
   return el("div", { class: "line sub", "data-new-workspace-says": d.slug }, `New workspace makes ${name}: `,
@@ -1188,13 +1191,18 @@ const domainCard = (d) => {
       (state.issues || []).filter((i) => i.domain === d.slug && i.state === "published").map((i, n) => [n ? ", " : "", i.url && /^https:\/\/github\.com\//.test(i.url) ? el("a", { href: i.url, target: "_blank", rel: "noopener noreferrer" }, i.title) : i.title])) : null,
     branchList(d),
     d.repos.length ? el("form", { class: "inline", onsubmit: (event) => { event.preventDefault();
-      const args = newWorkspace(d).chosen ? { domain: d.slug, workspace: newWorkspace(d).name, checkouts: newCheckouts(d) } : { domain: d.slug, workspace: event.target.elements.name.value.trim() };
-      event.target.reset(); newNames.delete(d.slug); newEnvs.delete(d.slug);
+      const args = { ...(newWorkspace(d).chosen ? { domain: d.slug, workspace: newWorkspace(d).name, checkouts: newCheckouts(d) } : { domain: d.slug, workspace: event.target.elements.name.value.trim() }), fetch: !noFetch.has(d.slug) };
+      event.target.reset(); newNames.delete(d.slug); newEnvs.delete(d.slug); noFetch.delete(d.slug);
       act(key, "workspace.up", args); } },
       el("input", { name: "name", placeholder: "name (optional)", pattern: slugPattern(), "aria-label": "workspace name", oninput: (event) => { newNames.set(d.slug, event.target.value.trim()); render(); } }),
       d.env && d.env.choices.length > 1 ? el("select", { name: "env", "aria-label": "whose devcontainer it runs", title: "Whose devcontainer the workspace runs: each repository with one", "data-new-workspace-env-choice": d.slug, onchange: (event) => { newEnvs.set(d.slug, event.target.value); render(); } },
         d.env.choices.map((repo) => el("option", { value: repo, selected: repo === newWorkspace(d).env }, `${repo}'s environment`))) : null,
-      el("button", { class: firstOne ? "quiet" : "", disabled: busy.has(key), title: "A workspace of its own: a VM with the repositories. The first takes each one's default branch (brought up to the remote's when it has nothing of its own); each after it, a branch named after it" }, busy.has(key) ? "Starting..." : "New workspace")) : null,
+      el("button", { class: firstOne ? "quiet" : "", disabled: busy.has(key), title: "A workspace of its own: a VM with the repositories. The first takes each one's default branch (brought up to the remote's when it has nothing of its own); each after it, a branch named after it. With Fetch first, that is the remote as it is now; without, as the root last fetched it" }, busy.has(key) ? "Starting..." : "New workspace"),
+      // Ticked each time: a mirror days old gave three testers stale commits. One fetch took
+      // 3.7 s on the M1, and up fetches each repository in turn.
+      el("label", { class: "sub", title: `Unticked, it starts from what the root already has, as last fetched${fetchedOf(d) ? ` (${ago(fetchedOf(d))})` : ""}: no network, but it may be behind the remote` },
+        el("input", { type: "checkbox", name: "fetch", checked: !noFetch.has(d.slug), "data-new-workspace-fetch": d.slug, onchange: (event) => { if (event.target.checked) noFetch.delete(d.slug); else noFetch.add(d.slug); } }),
+        " Fetch first: from the remote as it is now, about 4 s a repository")) : null,
     d.repos.length ? newWorkspaceSays(d) : null,
     // Adding a repository is set apart from making a workspace: it changes the domain.
     d.home ? [el("hr", { class: "split" }), el("div", { class: "inline sub", "data-home-note": "" }, "This is ", el("span", { class: "mono" }, d.home), "'s home domain: it holds that repository alone. ",

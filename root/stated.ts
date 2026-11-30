@@ -268,7 +268,7 @@ type HostFacts = {
 type Action = {
   id: string;
   kind: string;
-  args: Record<string, string>;
+  args: Record<string, string | boolean>;
   command: string;
   state: "queued" | "running" | "done" | "failed";
   lines: string[];
@@ -1297,7 +1297,7 @@ const act = (
     return { error: `'${kind}' is asked for by a workspace, not from the dashboard` };
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   // A push keeps its four names; any other action, the arguments hostArgv took.
-  const record = (command: string, kept: Record<string, string>): Action => {
+  const record = (command: string, kept: Action["args"]): Action => {
     const action: Action = {
       id,
       kind,
@@ -1332,7 +1332,7 @@ const act = (
   const shown = `desolate ${argv.map(quote).join(" ")}`;
   const action = record(
     shown.length > 600 ? `${shown.slice(0, 599)}${CUT}` : shown,
-    args as Record<string, string>,
+    args as Action["args"],
   );
   for (const wake of [...waiters]) wake();
   return action;
