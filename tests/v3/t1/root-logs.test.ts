@@ -145,6 +145,35 @@ PATH=\${PATH#*:} exec dd "$@"
     heldToBound(flood(50 * 1024 * 1024, "gnu.log", `${gnu}:${process.env.PATH}`));
   });
 
+  /** The modes of `name` and the file before it, and what `name` holds, once a writer started
+   *  on it (its service says "after") has ended. `wide`: both were there first, 0644. */
+  const started = (name: string, wide: boolean) => {
+    const log = path.join(work, name);
+    if (wide)
+      for (const file of [log, `${log}.1`]) {
+        fs.writeFileSync(file, "before\n");
+        fs.chmodSync(file, 0o644);
+      }
+    // The fourth pipe, as in flood: spawnSync returns once the writer has ended.
+    const run = spawnSync("bash", [KEPT, "log", log, "echo", "after"], {
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    });
+    assert.equal(run.status, 0, String(run.stderr));
+    const mode = (file: string) => (fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : null);
+    return { now: mode(log), before: mode(`${log}.1`), text: fs.readFileSync(log, "utf8") };
+  };
+  it("a log already there at 0644 (as an older desolate made it) is 0640 once its writer has started, and so is the file before it", () => {
+    assert.deepEqual(started("wide.log", true), {
+      now: 0o640,
+      before: 0o640,
+      text: "before\nafter\n",
+    });
+  });
+
+  it("the control: a log not there yet is made 0640, with no file before it", () => {
+    assert.deepEqual(started("new.log", false), { now: 0o640, before: null, text: "after\n" });
+  });
+
   it("under its bound, every byte is kept as it came (the control)", () => {
     const { input, now, before } = flood(1024 * 1024, "under.log");
     assert.equal(before.length, 0);

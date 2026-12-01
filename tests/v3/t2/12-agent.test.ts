@@ -354,6 +354,143 @@ describe("T2 desolate agent: kept running, attached to, stopped", () => {
       stack.desolate("agent", "stop", `dev/${name}`);
   });
 
+  it("the Claude recipe: Claude started with the token's name, auto mode and the task, its first run answered, in a workspace with no devcontainer", async () => {
+    // These workspaces are their VMs (acme/widgets has no devcontainer.json): no
+    // /desolate/bin/node there, only the VM's node, as on a Mac for such a project.
+    const recipe = (...args: string[]) => {
+      const ran = spawnSync(path.join(REPO_ROOT, "release", "recipes", "claude.sh"), args, {
+        env: stack.env,
+        encoding: "utf8",
+      });
+      return { code: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+    };
+    // A stand-in for Claude Code: it writes down what it was given, then waits.
+    const standIn = `#!/bin/sh
+python3 -I -c 'import json, os, sys
+with open(os.path.expanduser("~/stand-in.new"), "w") as f: json.dump({"args": sys.argv[1:], "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"),
+  "outranking": [k for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if k in os.environ],
+  "dir": os.getcwd()}, f)
+os.replace(os.path.expanduser("~/stand-in.new"), os.path.expanduser("~/stand-in.json"))' "$@"
+exec sleep 3600
+`;
+    const VALUE = "sk-ant-oat01-made-up-for-t2";
+    const vmOf = (target: string) =>
+      (
+        JSON.parse(stack.quiet("list", "dev", "--json").stdout) as {
+          workspaces: { workspace: string; vm: string }[];
+        }[]
+      )[0]!.workspaces.find((w) => `dev/${w.workspace}` === target)!.vm;
+    const claudeIn = async (target: string) => {
+      let agents: { name: string; state: string }[] = [];
+      for (let i = 0; i < 40 && !agents.some((a) => a.name === "claude"); i++) {
+        agents = JSON.parse(stack.quiet("agent", "list", target, "--json").stdout || "[]");
+        if (!agents.some((a) => a.name === "claude")) await sleep(250);
+      }
+      let given = "";
+      for (let i = 0; i < 40 && !given; i++) {
+        given = stack.quiet("exec", target, "--", "sh", "-c", "cat ~/stand-in.json").stdout;
+        if (!given) await sleep(250);
+      }
+      assert.ok(given, `${target}: the stand-in never ran`);
+      const config = JSON.parse(
+        stack.quiet("exec", target, "--", "sh", "-c", "cat ~/.claude.json").stdout,
+      ) as {
+        hasCompletedOnboarding?: boolean;
+        projects?: Record<string, { hasTrustDialogAccepted?: boolean }>;
+      };
+      return {
+        given: JSON.parse(given) as {
+          args: string[];
+          token: string;
+          outranking: string[];
+          dir: string;
+        },
+        state: agents.find((a) => a.name === "claude")?.state,
+        config,
+      };
+    };
+    const orders =
+      "First read /desolate/release/AGENTS.md: this is a desolate workspace.\nWork until it is done and seen to work.";
+
+    // No domain holds the token: refused before anything, with the two commands that mend it.
+    const refused = recipe("dev", "Greet the user by name", "--name", "w1", "--existing");
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.match(
+      refused.stderr,
+      /^no domain holds CLAUDE-OAUTH\. Once, on this Mac: claude setup-token, then\n {2}desolate domain dev secret set CLAUDE-OAUTH --hosts api\.anthropic\.com --headers authorization\n$/m,
+    );
+    assert.ok(!stack.quiet("agent", "list", "dev/w1").stdout.includes("claude"));
+
+    // The token, as a person sets it; Claude on the workspace's PATH, as a project's
+    // devcontainer feature would put it.
+    const set = spawnSync(
+      path.join(REPO_ROOT, "release", "cli.sh"),
+      ["domain", "dev", "secret", "set", "CLAUDE-OAUTH"].concat([
+        "--hosts",
+        "api.anthropic.com",
+        "--headers",
+        "authorization",
+      ]),
+      { env: stack.env, input: `${VALUE}\n`, encoding: "utf8" },
+    );
+    assert.equal(set.status, 0, set.stderr);
+    const put = stack.inVm(
+      vmOf("dev/w1"),
+      ["sh", "-c", "cat >/usr/local/bin/claude && chmod 0755 /usr/local/bin/claude"],
+      { root: true, input: standIn },
+    );
+    assert.equal(put.code, 0, put.stderr);
+
+    const existing = recipe("dev", "Greet the user by name", "--name", "w1", "--existing");
+    assert.equal(existing.code, 0, existing.stderr);
+    assert.match(existing.stdout, /^dev\/w1: Claude is working on it\.\n/m);
+    assert.doesNotMatch(existing.stdout, /installing/, "Claude was there: nothing is installed");
+    const one = await claudeIn("dev/w1");
+    assert.equal(one.state, "running");
+    assert.deepEqual(one.given.args.slice(0, 2), ["--permission-mode", "auto"]);
+    const task = `Greet the user by name\n\n${orders}`;
+    assert.equal(one.given.args[2]!.slice(0, task.length), task, "the task, then its orders");
+    assert.equal(one.given.args.length, 3);
+    // Its token is the secret's NAME (the proxy puts the value in). Nothing that would outrank
+    // it is set: nothing in these workspaces sets one either, so this sees the recipe's
+    // `env -u` only where a project's environment has one.
+    assert.equal(one.given.token, "CLAUDE-OAUTH");
+    assert.deepEqual(one.given.outranking, []);
+    assert.ok(!JSON.stringify(one).includes(VALUE), "the value is nowhere in the workspace");
+    // Its first run answered, for the folder it runs in.
+    assert.equal(one.config.hasCompletedOnboarding, true);
+    assert.equal(one.config.projects?.[one.given.dir]?.hasTrustDialogAccepted, true);
+    assert.match(one.given.dir, /^\/workspaces\/acme\/widgets\/\.worktrees\/task-one$/);
+    assert.equal(
+      stack.quiet("exec", "dev/w1", "--", "test", "-e", "/desolate/cache/claude-code").code,
+      1,
+      "nothing was installed into the domain's cache",
+    );
+
+    // A workspace made by the recipe: Claude from the domain's cache, where an earlier run of
+    // the recipe installed it, which every workspace of the domain shares.
+    const cached = stack.quiet(
+      ...["exec", "dev/w1", "--", "sh", "-c"],
+      "mkdir -p /desolate/cache/claude-code/bin && cp /usr/local/bin/claude /desolate/cache/claude-code/bin/claude",
+    );
+    assert.equal(cached.code, 0, cached.stderr);
+    const fresh = recipe("dev", "Say goodbye too", "--name", "c-fresh");
+    assert.equal(fresh.code, 0, fresh.stderr);
+    assert.match(fresh.stdout, /^dev\/c-fresh: Claude is working on it, on task\/c-fresh\.\n/m);
+    assert.doesNotMatch(fresh.stdout, /installing/);
+    const two = await claudeIn("dev/c-fresh");
+    assert.equal(two.state, "running");
+    assert.deepEqual(two.given.args.slice(0, 2), ["--permission-mode", "auto"]);
+    const onBranch = `Say goodbye too\n\nYour branch, task/c-fresh, is checked out here. ${orders}`;
+    assert.equal(two.given.args[2]!.slice(0, onBranch.length), onBranch);
+    assert.equal(two.given.token, "CLAUDE-OAUTH");
+    assert.deepEqual(two.given.outranking, []);
+    assert.equal(two.config.hasCompletedOnboarding, true);
+    assert.equal(two.config.projects?.[two.given.dir]?.hasTrustDialogAccepted, true);
+    for (const w of ["dev/w1", "dev/c-fresh"])
+      stack.quiet("agent", "stop", w, "--name", "claude", "--kill");
+  });
+
   it("the issues recipe reads every labelled issue, and stops an agent only for an issue GitHub says is closed", async () => {
     // GitHub, through a stand-in for the person's gh (tests/v3/forge/gh.sh): 120 labelled open
     // issues, newest first, so #20 is the 101st; #130 open without the label; #150 closed.
