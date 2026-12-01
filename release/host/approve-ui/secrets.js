@@ -95,7 +95,10 @@ load();
 // ---- Import a .env: plan it (the Mac judges each entry and sends back keys, hosts and why,
 // never a value), change what is wrong, import, and take the .env with names.
 let planned = null; // { text, rows }
-const KINDS = [["secret", "secret"], ["value", "value"], ["local", "stays (the app's)"]];
+const KINDS = [["secret", "secret"], ["value", "value"], ["local", "stays (the app's)"], ["out", "left out"]];
+// For a key desolate could not place (row.asked): keeping it in clear text is a word of its own.
+const ASKED = [["secret", "secret"], ["clear", "clear text"], ["out", "left out"]];
+const kept = ["secret", "value", "local", "clear", "named"];
 const showPlan = (rows) => {
   const out = $("plan-out");
   // One row per key, in a grid: the key, what it becomes, and (for a secret) its hosts and
@@ -104,16 +107,21 @@ const showPlan = (rows) => {
   for (const title of ["Key", "Becomes", "Hosts it may go to", "Only in headers"]) grid.append(el("div", title, "head"));
   const reads = [];
   for (const row of rows) {
+    // A line left out, not a key (row.line): said, with nothing to choose; it is edited by hand.
+    // Already a secret (a .env desolate wrote): said, with nothing to choose.
+    if (row.kind === "named") { grid.append(el("div", row.key, "key mono"), el("div", "already a secret"), el("div", row.name, "mono"), el("div"), el("div", `${row.why}: its line stays as it is`, "why")); continue; }
+    if (row.line) { grid.append(el("div", row.key, "key mono ask"), el("div", "left out"), el("div"), el("div"), el("div", `${row.why}: left out of the workspace's .env (edit that line by hand to keep it)`, "why")); continue; }
     const key = el("div", row.key, `key mono${row.kind === "ask" ? " ask" : ""}`);
     const kind = el("select");
-    for (const [value, label] of KINDS) { const o = el("option", label); o.value = value; o.selected = value === (row.kind === "ask" ? "value" : row.kind); kind.append(o); }
+    // A value over several lines cannot be a secret (row.long): not offered.
+    for (const [value, label] of (row.asked ? ASKED : KINDS).filter(([v]) => !(row.long && v === "secret"))) { const o = el("option", label); o.value = value; o.selected = value === (row.kind === "ask" ? "out" : row.kind); kind.append(o); }
     kind.setAttribute("aria-label", `what ${row.key} becomes`);
     const hosts = el("input"); hosts.value = (row.hosts || []).join(", "); hosts.className = "mono"; hosts.placeholder = "api.example.com"; hosts.setAttribute("aria-label", `where ${row.key} may go`);
     const headers = el("input"); headers.value = (row.headers || []).join(", "); headers.className = "mono"; headers.placeholder = "anywhere"; headers.setAttribute("aria-label", `the headers ${row.key} may go in`);
     const sync = () => { const secret = kind.value === "secret"; hosts.classList.toggle("unused", !secret); headers.classList.toggle("unused", !secret); hosts.disabled = headers.disabled = !secret; };
     kind.addEventListener("change", sync); sync();
     const why = el("div", undefined, "why");
-    why.append(el("span", row.kind === "ask" ? `${row.why}: left a value unless you make it a secret and name its hosts` : row.why));
+    why.append(el("span", row.kind === "ask" ? `${row.why}: left out of the workspace's .env unless you make it a secret (and name its hosts) or choose clear text` : row.why));
     if (row.name) why.append(el("span", `  ${row.key}=${row.name} in the workspace`, "mono"));
     for (const w of row.warnings) why.append(el("div", w, "warn"));
     grid.append(key, kind, hosts, headers, why);
@@ -131,12 +139,13 @@ const showPlan = (rows) => {
       $("env-new").value = done.env;
       $("env-out").hidden = false;
       const made = done.rows.filter((r) => r.kind === "secret").length;
-      say(`${made} secret${made === 1 ? "" : "s"} held in the root for ${domain}. The workspace's .env is below.`);
+      const left = done.rows.filter((r) => !kept.includes(r.kind)).length;
+      say(`${made} secret${made === 1 ? "" : "s"} held in the root for ${domain}${left ? `; ${left} left out of the workspace's .env (each is marked in the plan above)` : ""}. The workspace's .env is below.`);
       $("env-out").scrollIntoView({ block: "nearest" });
     } catch (error) { say(`not imported: ${error.message}`); } finally { go.disabled = false; }
   };
   const counts = (kind) => rows.filter((r) => r.kind === kind).length;
-  out.replaceChildren(el("p", `${counts("secret")} would become secrets, ${counts("local")} stay values the app uses itself, ${counts("ask")} could not be told${counts("ask") ? " (marked ?)" : ""}, ${counts("value")} are not secrets.`, "hint"), grid, go);
+  out.replaceChildren(el("p", `${counts("secret")} would become secrets, ${counts("local")} stay values the app uses itself, ${rows.filter((r) => !kept.includes(r.kind)).length} are left out of the workspace's .env${counts("ask") ? ` (${counts("ask")} undecided: marked ?)` : ""}, ${counts("value")} are not secrets.`, "hint"), grid, go);
 };
 $("plan").addEventListener("click", async () => {
   const text = $("env").value;

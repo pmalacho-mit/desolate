@@ -1583,7 +1583,8 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
               typeof c === "object" &&
               c !== null &&
               typeof (c as Choice).key === "string" &&
-              ["secret", "value", "local"].includes((c as Choice).kind),
+              // Any word: one that is not a choice is refused by checkChoice, never dropped.
+              typeof (c as Choice).kind === "string",
           );
           const done = await importer.apply(asked.domain, text, choices);
           log(
@@ -2385,7 +2386,8 @@ declare namespace handler {
       }
     >
   >;
-  /** and the import answers the .env with the secret's name in place of its value */
+  /** and the import answers the .env with the secret's name in place of its value, and a key
+   *  the page chose to leave out as a comment (beside the secret, the control) */
   export type ImportAnswersEnv = Given<
     HasToken,
     Expect<
@@ -2400,14 +2402,66 @@ declare namespace handler {
             body: {
               domain: "acme";
               text: "OPENAI_API_KEY=sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaa\nPORT=3000\n";
-              choices: [];
+              choices: [{ key: "PORT"; kind: "out" }];
             };
           },
         ]
       >,
       "matches",
-      { status: 200; json: { env: "OPENAI_API_KEY=OPENAI-API-KEY\nPORT=3000\n" } }
+      {
+        status: 200;
+        json: {
+          env: "OPENAI_API_KEY=OPENAI-API-KEY\n# PORT left out by desolate, as you chose\n";
+        };
+      }
     >
+  >;
+  /** what a page opened before clear existed sends for a key desolate leaves out (value), and
+   *  a kind no one knows: each refused, never taken as a value */
+  export type ImportOldWords = Given<
+    HasToken,
+    [
+      Expect<
+        Invoke<
+          typeof ask,
+          [
+            handler: Secrets,
+            request: {
+              method: "POST";
+              url: "/secrets/import/apply";
+              headers: Script;
+              body: {
+                domain: "acme";
+                text: "GITHUB_TOKEN=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+                choices: [{ key: "GITHUB_TOKEN"; kind: "value" }];
+              };
+            },
+          ]
+        >,
+        "matches",
+        { status: 400 }
+      >,
+      Expect<
+        Invoke<
+          typeof ask,
+          [
+            handler: Secrets,
+            request: {
+              method: "POST";
+              url: "/secrets/import/apply";
+              headers: Script;
+              body: {
+                domain: "acme";
+                text: "PORT=3000\n";
+                choices: [{ key: "PORT"; kind: "valu" }];
+              };
+            },
+          ]
+        >,
+        "matches",
+        { status: 400; json: { error: "PORT: not a choice desolate knows" } }
+      >,
+    ]
   >;
   /** nothing pasted: said */
   export type ImportEmpty = Given<

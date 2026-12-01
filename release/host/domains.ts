@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { andMore, PAGE } from "../shared/listed.ts";
 import type { Listed } from "../shared/listed.ts";
 import { ANYWHERE_COST } from "./envfile.ts";
+import type { PlanRow } from "./envfile.ts";
+import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
 import { guest, paths } from "./paths.ts";
@@ -102,6 +104,60 @@ declare namespace askHeaders {
   export type Anywhere = Given<
     Invoke<typeof repliesAre, [answers: ["", "Anywhere"]]>,
     Expect<Invoke<typeof askHeaders, [ask: typeof reply]>, "=", []>
+  >;
+}
+
+/** On a terminal, each key of an import that desolate leaves out unless the person chooses:
+ *  hosts make it a secret; a word is that choice (clear, out; decide refuses value and any
+ *  other); Enter leaves it undecided, and left out. */
+export const askChoices = async (
+  rows: PlanRow[],
+  ask: (question: string) => Promise<string>,
+): Promise<Choice[]> => {
+  const choices: Choice[] = [];
+  for (const r of rows.filter((r) => r.kind === "ask" && !r.line)) {
+    const said = (
+      await ask(
+        `${[`${r.key}: ${r.why}.`, ...r.warnings.map((w) => `  ! ${w}`)].join("\n")}\n  The hosts it may be sent to (comma-separated) to make it a secret, clear to keep it in clear text, out to leave it out, or Enter to leave it out undecided: `,
+      )
+    ).trim();
+    if (!said) continue;
+    if (!/[.,]/.test(said)) choices.push({ key: r.key, kind: said as Choice["kind"] });
+    else {
+      const hosts = said.split(",").map((h) => h.trim());
+      choices.push({ key: r.key, kind: "secret", hosts, headers: await askHeaders(ask) });
+    }
+  }
+  return choices;
+};
+
+declare namespace askChoices {
+  type Ask<K extends string> = { key: K; kind: "ask"; by: "name"; why: "w"; warnings: [] };
+  /** Enter keeps nothing (the key stays undecided, left out); clear, hosts and any other word
+   *  are the person's, for decide; a key desolate placed is not asked (the control) */
+  export type Answers = Given<
+    Invoke<typeof repliesAre, [answers: ["", "clear", "api.x.example", "authorization", "value"]]>,
+    Expect<
+      Invoke<
+        typeof askChoices,
+        [
+          rows: [
+            Ask<"A">,
+            { key: "PORT"; kind: "value"; by: "name"; why: "w"; warnings: [] },
+            Ask<"B">,
+            Ask<"C">,
+            Ask<"D">,
+          ],
+          ask: typeof reply,
+        ]
+      >,
+      "=",
+      [
+        { key: "B"; kind: "clear" },
+        { key: "C"; kind: "secret"; hosts: ["api.x.example"]; headers: ["authorization"] },
+        { key: "D"; kind: "value" },
+      ]
+    >
   >;
 }
 
@@ -1139,8 +1195,8 @@ export const domainCommand = async (
       );
     if (action === "import") {
       // desolate domain <d> secret import <file> [--dry-run] [--print-env | --in-place]
-      //   [--choose KEY=secret:host[,host][@header[,header]] | KEY=value | KEY=local]...
-      const how = `desolate domain ${first} secret import <path/to/.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value]`;
+      //   [--choose KEY=secret:host[,host][@header[,header]] | KEY=clear | KEY=out | KEY=value | KEY=local]...
+      const how = `desolate domain ${first} secret import <path/to/.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=clear | KEY=out | KEY=value]`;
       if (!name) refuse("import which .env?", how, EXIT.usage);
       if (values["print-env"] === true && values["in-place"] === true)
         refuse("--print-env or --in-place, not both", how, EXIT.usage);
@@ -1158,26 +1214,15 @@ export const domainCommand = async (
           ? []
           : [values.choose];
       const choices = given.map((c) => parseChoose(String(c)));
-      // What nothing could tell, asked on a terminal (and remembered for the domain).
+      // What nothing could tell, asked on a terminal (and remembered for the domain); left out
+      // of the workspace's .env unless the person answers.
       if (values["dry-run"] !== true && process.stdin.isTTY && process.stderr.isTTY) {
         const unknown = decide(first, text, choices).rows.filter((r) => r.kind === "ask");
         if (unknown.length) {
           const { createInterface } = await import("node:readline/promises");
           const asker = createInterface({ input: process.stdin, output: process.stderr });
           try {
-            for (const r of unknown) {
-              const hosts = csv(
-                await asker.question(
-                  `${[`${r.key}: ${r.why}.`, ...r.warnings.map((w) => `  ! ${w}`)].join("\n")}\n  The hosts it may be sent to (comma-separated), or Enter to keep it a value: `,
-                ),
-              );
-              if (!hosts.length) {
-                choices.push({ key: r.key, kind: "value" });
-                continue;
-              }
-              const headers = await askHeaders((q) => asker.question(q));
-              choices.push({ key: r.key, kind: "secret", hosts, headers });
-            }
+            choices.push(...(await askChoices(unknown, (q) => asker.question(q))));
           } finally {
             asker.close();
           }
@@ -1188,13 +1233,17 @@ export const domainCommand = async (
           `${name}: what importing it into the domain ${first} would do (--dry-run: nothing is set)`,
         );
         const others = (await secretOps.list(first)).map((s) => s.name);
-        for (const line of describePlan(decide(first, text, choices, others).rows)) say(line);
+        const plan = decide(first, text, choices, others, values["in-place"] === true);
+        for (const line of describePlan(plan.rows)) say(line);
         return;
       }
-      const done = await importEnv(secretOps, first, text, choices);
+      const done = await importEnv(secretOps, first, text, choices, values["in-place"] === true);
       const made = done.rows.filter((r) => r.kind === "secret").length;
+      const left = done.rows.filter(
+        (r) => !["secret", "value", "local", "clear", "named"].includes(r.kind),
+      ).length;
       say(
-        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root`,
+        `${name} into the domain ${first}: ${made} secret${made === 1 ? "" : "s"} held in the root${left ? `; ${left} left out of the workspace's .env (each is below, with what keeps it)` : ""}`,
       );
       for (const line of describePlan(done.rows)) say(line);
       // A .env in a workspace's checkout has been readable there, by anything in the domain.
@@ -1723,6 +1772,65 @@ declare namespace domainCommand {
             code: 1;
           }
         >
+      >,
+    ]
+  >;
+  type Mine = Invoke<typeof scratch, [name: "mine/.env"]>;
+  /** --in-place with a key left out undecided: refused before anything is set, and the file is
+   *  as it was; --dry-run with --in-place says the same; --print-env goes ahead (the control) */
+  export type ImportInPlace = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof rootAnswers, [answers: { "secret.list": [] }]>,
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "mine/.env", text: "GITHUB_TOKEN=ghp_x\nPORT=1\n"]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [
+              args: ["acme", "secret", "import", Mine],
+              values: { "in-place": true },
+              out: typeof collect,
+            ],
+          ]
+        >,
+        "matches",
+        {
+          message: "--in-place would leave GITHUB_TOKEN out of the .env, and its value would then be in no file and no store";
+          code: 64;
+        }
+      >,
+      Expect<Invoke<typeof readScratch, [name: "mine/.env"]>, "=", "GITHUB_TOKEN=ghp_x\nPORT=1\n">,
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [
+              args: ["acme", "secret", "import", Mine],
+              values: { "in-place": true; "dry-run": true },
+              out: typeof collect,
+            ],
+          ]
+        >,
+        "matches",
+        { code: 64 }
+      >,
+      Expect<
+        Invoke<
+          typeof domainCommand,
+          [
+            args: ["acme", "secret", "import", Mine],
+            values: { "print-env": true },
+            out: typeof collect,
+          ]
+        >,
+        "=",
+        undefined
       >,
     ]
   >;

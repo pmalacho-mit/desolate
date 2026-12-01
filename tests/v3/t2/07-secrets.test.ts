@@ -624,7 +624,7 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.match(dry.stdout, /^ {2}stays {3}JWT_SECRET_KEY: this app signs with it/m);
     assert.match(
       dry.stdout,
-      /^ {2}value\? {2}UPSTREAM_TOKEN: looks like a secret, but where it goes is not known/m,
+      /^ {2}out\? {4}UPSTREAM_TOKEN: looks like a secret, but where it goes is not known/m,
     );
     assert.ok(
       !stack.quiet("domain", "dev", "secret", "list").stdout.includes("UPSTREAM-TOKEN"),

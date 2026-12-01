@@ -12,14 +12,16 @@
 // How an entry is judged, first to answer: what the person chose before (remembered, per
 // domain); the value's own shape (sk-ant-, xoxb-, AKIA...); an OAuth client secret's token
 // URL in the same file; a table of known keys by name; the name's ending. What none of these
-// can tell is asked, or left a value. Values are read here and never shown: a plan names keys,
-// hosts and reasons only.
+// can tell is asked, or left out of the workspace's .env. Values are read here and never
+// shown: a plan names keys, hosts and reasons only.
 import { createHash } from "node:crypto";
+import { EXIT, refuse } from "../shared/exit.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Caught, Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Refusal } from "../shared/exit.ts";
 
-/** One line of a .env: an entry, or anything else (a comment, a blank, what is not an
- *  entry), kept as it was. */
+/** One line of a .env, as desolate read it: an entry (all its lines, if its value goes over
+ *  several), or a blank line or a comment. */
 export type EnvLine =
   | {
       kind: "entry";
@@ -27,47 +29,144 @@ export type EnvLine =
       value: string;
       /** How it was written, for writing it back the same way. */
       exported: boolean;
-      quote: "" | '"' | "'";
+      quote: "" | '"' | "'" | "`";
       /** Spaces around `=` (`KEY =value`): read, and pointed out (some parsers do not). */
       spaced: boolean;
       raw: string;
+      /** The `#` comment after its value, if any. */
+      comment?: string;
     }
   | { kind: "other"; raw: string };
 
-const ENTRY = /^(\s*)(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)(\s*)=(\s*)(.*)$/;
+const ENTRY = /^[ \t]*(export[ \t]+)?([A-Za-z_][A-Za-z0-9_.]*)([ \t]*)=([ \t]*)(.*)$/;
+/** What some reader ends a line at and another does not (dotenv's `$` ends one at U+2028), or
+ *  what a reader written in C stops at. */
+const UNREAD = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]/;
+/** Outside quotes, a blank that is not a space or a tab, or a character that shows nothing:
+ *  some readers take it as a blank (dotenv's \s), others as text. */
+const INVISIBLE = /[^\S \t]|\p{Cf}/u;
+/** Why a line is refused, and what the person can do about it, each fix one that imports when
+ *  followed (k: its key, q: a quote, or what a key was found to be). */
+const UNREADABLE = {
+  control: () => [
+    "holds a control character or a line separator, where readers differ about where its line ends",
+    "write it as KEY=value with none, on one line",
+  ],
+  invisible: () => [
+    "has a blank other than a space or a tab, or an invisible character, outside quotes, which readers take differently",
+    "write it with plain spaces, or put the value in quotes",
+  ],
+  // Not "make it a comment": a comment is written into the workspace's .env.
+  entry: () => [
+    "is not KEY=value, a comment or a blank line, and a program's reader may still load it",
+    "write it as KEY=value, or take the line out",
+  ],
+  hash: (k, q) => [
+    "has a # in its value with no space before it: dotenv ends the value there, a shell does not",
+    q
+      ? `put the value in ${q === "'" ? "single" : "double"} quotes: ${k}=${q}...${q}`
+      : `put the value in double quotes, with a backslash before each double quote in it: ${k}="..."`,
+  ],
+  open: (k, q) => [`opens a ${q} quote that never closes`, `close it, or write it as ${k}=value`],
+  backquotes: (k) => [
+    "has a value in back quotes over several lines: readers differ about whether back quotes quote at all",
+    `write it in single or double quotes: ${k}='...'`,
+  ],
+  backslash: (k) => [
+    "has a backslash before its closing single or back quote: readers differ about whether the value ends there",
+    `write it without quotes, where a backslash is only a backslash: ${k}=...`,
+  ],
+  tail: () => [
+    "has text after its closing quote: readers differ about what the value is",
+    "end the line at the closing quote (a # comment may follow)",
+  ],
+  key: (_, what) => [`has a key that is ${what}`, "a key is a name: write it as NAME=value"],
+} satisfies Record<string, (k: string, q: string) => [string, string]>;
 
-/** A .env, line by line. A value: unquoted (to a ` #` comment, trimmed), or in single or
- *  double quotes on one line (double quotes take \n, \", \\). A quote that does not close on
- *  its line leaves the line as it is: not an entry desolate changes. */
-export const parseEnv = (text: string): EnvLine[] =>
-  text.split(/\r?\n/).map((raw): EnvLine => {
-    const match = ENTRY.exec(raw);
-    if (!match || raw.trimStart().startsWith("#")) return { kind: "other", raw };
-    const [, , exported, key, before, after, rest] = match;
+/** Where a quoted value's closing quote is in `text`, from `from`, or -1. In double quotes a
+ *  backslash escapes the next character, as dotenv, python-dotenv and a shell read it; in
+ *  single or back quotes it is only a backslash. */
+const closeIn = (text: string, quote: string, from: number): number => {
+  for (let i = from; i < text.length; i++)
+    if (quote === '"' && text[i] === "\\") i++;
+    else if (text[i] === quote) return i;
+  return -1;
+};
+
+/** A .env, read whole. Each line is a blank, a `#` comment, or KEY=value, the value unquoted
+ *  (to a ` #` comment) or in single or double quotes, over as many lines as it takes to its
+ *  closing quote, which ends its line (a comment may follow); back quotes on one line. Lines
+ *  end at \n, \r\n or \r. Anything else is refused, by its line and key, never its value: what
+ *  desolate cannot read it cannot judge, and a program's reader (dotenv reads `KEY: value`, a
+ *  key on its own line with its value on the next) may still load it. So is what readers
+ *  disagree on, and a key that is itself a secret (the judge, `held`). Linear in the text. */
+export const parseEnv = (text: string): EnvLine[] => {
+  const raws = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
+  const lines: EnvLine[] = [];
+  const unread = (at: number, key: string | undefined, why: keyof typeof UNREADABLE, q = "") => {
+    const named = key && !held(key) ? key : undefined;
+    const [said, fix] = UNREADABLE[why](named ?? "KEY", q);
+    return refuse(
+      `line ${at + 1}${named ? ` (${named})` : ""} of the .env ${said}`,
+      fix,
+      EXIT.usage,
+    );
+  };
+  for (let at = 0; at < raws.length; at++) {
+    const raw = raws[at]!;
+    if (UNREAD.test(raw)) unread(at, undefined, "control");
+    if (/^[ \t]*(#|$)/.test(raw)) {
+      lines.push({ kind: "other", raw });
+      continue;
+    }
+    // A line that is not an entry is named by its number only: what looks like its key may
+    // be a value's.
+    const match = ENTRY.exec(raw) ?? unread(at, undefined, "entry");
+    const [, exported, key, before, after, rest] = match;
+    const shape = held(key!);
+    if (shape) unread(at, undefined, "key", shape);
+    const quote = (/^["'`]/.exec(rest!)?.[0] ?? "") as "" | '"' | "'" | "`";
+    const entry = { kind: "entry", key: key!, exported: Boolean(exported), quote } as const;
     const spaced = before!.length > 0 || after!.length > 0;
-    const quote = rest!.startsWith('"') ? '"' : rest!.startsWith("'") ? "'" : "";
-    let value: string;
-    if (quote) {
-      let end = -1;
-      for (let i = 1; i < rest!.length; i++) {
-        if (quote === '"' && rest![i] === "\\") {
-          i++;
-          continue;
-        }
-        if (rest![i] === quote) {
-          end = i;
-          break;
-        }
+    if (!quote) {
+      // A comment starts at a # after a blank, the blanks after = included (`KEY= # note`).
+      const [, value, comment] = /^(.*?)(?:[ \t]+(#.*))?$/.exec(`${after ? " " : ""}${rest}`)!;
+      if (INVISIBLE.test(rest!)) unread(at, undefined, "invisible");
+      if (value!.includes("#"))
+        unread(at, key, "hash", ["'", '"'].find((q) => !value!.includes(q)) ?? "");
+      lines.push({ ...entry, value: value!.trim(), spaced, raw, ...(comment ? { comment } : {}) });
+      continue;
+    }
+    // Over lines: each line looked at once, to the first that holds the closing quote.
+    let last = at;
+    if (closeIn(rest!, quote, 1) < 0) {
+      for (let next = at + 1; next < raws.length && last === at; next++) {
+        if (UNREAD.test(raws[next]!)) unread(next, key, "control");
+        if (closeIn(raws[next]!, quote, 0) >= 0) last = next;
       }
-      if (end < 0) return { kind: "other", raw };
-      const inner = rest!.slice(1, end);
-      value =
+      if (last === at) unread(at, key, "open", quote);
+      if (quote === "`") unread(at, key, "backquotes");
+    }
+    const all = [rest!, ...raws.slice(at + 1, last + 1)].join("\n");
+    const end = closeIn(all, quote, 1);
+    if (quote !== '"' && all[end - 1] === "\\") unread(last, key, "backslash");
+    if (INVISIBLE.test(all.slice(end + 1))) unread(last, undefined, "invisible");
+    const tail = /^[ \t]*(#.*)?$/.exec(all.slice(end + 1)) ?? unread(last, key, "tail");
+    const inner = all.slice(1, end);
+    lines.push({
+      ...entry,
+      value:
         quote === '"'
           ? inner.replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c === "r" ? "\r" : c))
-          : inner;
-    } else value = rest!.replace(/\s+#.*$/, "").trim();
-    return { kind: "entry", key: key!, value, exported: Boolean(exported), quote, spaced, raw };
-  });
+          : inner,
+      spaced,
+      raw: raws.slice(at, last + 1).join("\n"),
+      ...(tail[1] ? { comment: tail[1] } : {}),
+    });
+    at = last;
+  }
+  return lines;
+};
 
 declare namespace parseEnv {
   /** entries as dotenv reads them; comments and blanks kept as lines */
@@ -114,15 +213,54 @@ declare namespace parseEnv {
         quote: "";
         spaced: false;
         raw: "C=plain # note";
+        comment: "# note";
       },
       { kind: "other"; raw: "" },
     ]
   >;
-  /** a quote that does not close on its line is not an entry desolate touches */
-  export type Unclosed = Expect<
-    Invoke<typeof parseEnv, [text: 'KEY="-----BEGIN']>,
-    "=",
-    [{ kind: "other"; raw: 'KEY="-----BEGIN' }]
+  /** a quote closed on a later line: one entry, every line to it its own, its comment
+   *  apart; a lone carriage return ends a line (the control: V its own entry) */
+  export type Lines = Expect<
+    Invoke<typeof parseEnv, [text: "K='one\ntwo' # c\rV=1"]>,
+    "matches",
+    [
+      { key: "K"; value: "one\ntwo"; quote: "'"; raw: "K='one\ntwo' # c"; comment: "# c" },
+      { key: "V"; value: "1"; raw: "V=1" },
+    ]
+  >;
+  /** what is not KEY=value is refused, by its line only (what looks like its key may be a
+   *  value), and its fix keeps it out of a comment */
+  export type Colon = Expect<
+    Caught<Invoke<typeof parseEnv, [text: "PORT=1\nGITHUB_TOKEN: ghp_x"]>, Refusal>,
+    "matches",
+    {
+      message: "line 2 of the .env is not KEY=value, a comment or a blank line, and a program's reader may still load it";
+      fix: "write it as KEY=value, or take the line out";
+      code: 64;
+    }
+  >;
+  /** a value on the line after its key: the line is refused, and nothing of it is named */
+  export type NextLine = Expect<
+    Caught<Invoke<typeof parseEnv, [text: 'GITHUB_TOKEN=\n"GHP_X=Y"']>, Refusal>,
+    "matches",
+    {
+      message: "line 2 of the .env is not KEY=value, a comment or a blank line, and a program's reader may still load it";
+    }
+  >;
+  /** where readers differ about where a value ends: refused, not guessed */
+  export type AfterQuote = Expect<
+    Caught<Invoke<typeof parseEnv, [text: 'K="a\nb" x']>, Refusal>,
+    "matches",
+    {
+      message: "line 2 (K) of the .env has text after its closing quote: readers differ about what the value is";
+    }
+  >;
+  export type Backslash = Expect<
+    Caught<Invoke<typeof parseEnv, [text: "NOTE='a\\'\nb'"]>, Refusal>,
+    "matches",
+    {
+      message: "line 1 (NOTE) of the .env has a backslash before its closing single or back quote: readers differ about whether the value ends there";
+    }
   >;
 }
 
@@ -131,19 +269,39 @@ export type Decision =
   | { kind: "secret"; hosts: string[]; headers: string[] | null }
   | { kind: "value" }
   /** a value the program uses itself: stays a value, said so */
-  | { kind: "local" };
+  | { kind: "local" }
+  /** not in the workspace's .env at all */
+  | { kind: "out" }
+  /** a key desolate leaves out unless the person chooses, kept in clear text in the workspace:
+   *  its own word, since `value` (the old default for it) was never the person's */
+  | { kind: "clear" };
+
+/** What the person may choose for a key desolate could not place (`asked`): the others keep
+ *  it in clear text, which only `clear` says. */
+export const ASKED_KINDS = ["secret", "clear", "out"] as const;
 
 export type PlanRow = {
   key: string;
-  /** "ask": nothing could tell; left a value unless the person says. */
-  kind: "secret" | "value" | "local" | "ask";
+  /** "ask": undecided, left out unless the person says. */
+  /** "named": already a secret (a .env desolate wrote): its line stays, and nothing is set. */
+  kind: "secret" | "value" | "local" | "ask" | "out" | "clear" | "named";
+  /** desolate could not place it (nothing could tell, its holder writes as the person, it
+   *  is a secret more than one line long, or the judge found one in its value): the choices
+   *  are ASKED_KINDS. */
+  asked?: true;
+  /** Its value is more than one line: it cannot be a secret. */
+  long?: true;
+  /** Not a key: a line of the .env left out (rewriteEnv), named `line N`. No choice is made
+   *  for it: it is edited by hand. */
+  line?: number;
   /** The secret's name: what the workspace's .env holds in its place. */
   name?: string;
   hosts?: string[];
   /** null: anywhere in the request (the URL, the headers, the body). */
   headers?: string[] | null;
   /** How it was judged. */
-  by: "remembered" | "value" | "token url" | "table" | "name" | "empty";
+  /** How it was judged: "chosen" in this import, "remembered" from an earlier one. */
+  by: "chosen" | "remembered" | "value" | "token url" | "table" | "name" | "empty" | "line";
   why: string;
   warnings: string[];
 };
@@ -194,50 +352,110 @@ const HUGGINGFACE = header(
 
 /** Keys that say what they are by their value. First match wins: the specific before the
  *  general (sk-ant- and sk-or- before sk-). */
-const SHAPES: [RegExp, Provider | "value", string][] = [
-  [/^sk-ant-/, ANTHROPIC, "an Anthropic key (sk-ant-)"],
-  [/^sk-or-/, OPENROUTER, "an OpenRouter key (sk-or-)"],
+// Each is a prefix and a body (its characters and length), wherever it is used: a key, a value
+// or a comment (`npm_config_registry`, `hf_hub_cache` are names, not tokens).
+const SHAPES: [RegExp, Provider | "value" | "ask", string][] = [
+  [/^sk-ant-[A-Za-z0-9_-]{20,}$/, ANTHROPIC, "an Anthropic key (sk-ant-)"],
+  [/^sk-or-[A-Za-z0-9_-]{20,}$/, OPENROUTER, "an OpenRouter key (sk-or-)"],
   [/^sk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}$/, OPENAI, "an OpenAI key (sk-)"],
-  [/^(sk|rk)_live_/, STRIPE_LIVE, "a Stripe live key"],
-  [/^(sk|rk)_test_/, STRIPE, "a Stripe test key"],
-  [/^sk_(dev|prod)_/, LIVEBLOCKS, "a Liveblocks secret key (sk_)"],
-  [/^pk_(dev|prod|live|test)_/, "value", "a publishable key (pk_): meant for the browser"],
-  [/^xox[abpe]-/, SLACK, "a Slack token (xox)"],
-  [/^llx-/, LLAMA, "a LlamaCloud key (llx-)"],
-  [/^(gh[pousr]_|github_pat_)/, GITHUB_API, "a GitHub token"],
-  [/^hf_/, HUGGINGFACE, "a Hugging Face token (hf_)"],
+  [/^(sk|rk)_live_[A-Za-z0-9]{10,}$/, STRIPE_LIVE, "a Stripe live key"],
+  [/^(sk|rk)_test_[A-Za-z0-9]{10,}$/, STRIPE, "a Stripe test key"],
+  [/^sk_(dev|prod)_[A-Za-z0-9_-]{20,}$/, LIVEBLOCKS, "a Liveblocks secret key (sk_)"],
   [
-    /^r8_/,
+    /^pk_(dev|prod|live|test)_[A-Za-z0-9_-]{8,}$/,
+    "value",
+    "a publishable key (pk_): meant for the browser",
+  ],
+  [/^xox[abpe]-[A-Za-z0-9-]{10,}$/, SLACK, "a Slack token (xox)"],
+  [/^llx-[A-Za-z0-9]{20,}$/, LLAMA, "a LlamaCloud key (llx-)"],
+  [/^(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})$/, GITHUB_API, "a GitHub token"],
+  [/^hf_[A-Za-z0-9]{30,}$/, HUGGINGFACE, "a Hugging Face token (hf_)"],
+  [
+    /^r8_[A-Za-z0-9]{30,}$/,
     header(["api.replicate.com"], ["authorization"], "Replicate"),
     "a Replicate token (r8_)",
   ],
-  [/^gsk_/, header(["api.groq.com"], ["authorization"], "Groq"), "a Groq key (gsk_)"],
-  [/^xai-/, header(["api.x.ai"], ["authorization"], "xAI"), "an xAI key (xai-)"],
   [
-    /^pplx-/,
+    /^gsk_[A-Za-z0-9]{40,}$/,
+    header(["api.groq.com"], ["authorization"], "Groq"),
+    "a Groq key (gsk_)",
+  ],
+  [/^xai-[A-Za-z0-9]{40,}$/, header(["api.x.ai"], ["authorization"], "xAI"), "an xAI key (xai-)"],
+  [
+    /^pplx-[A-Za-z0-9]{40,}$/,
     header(["api.perplexity.ai"], ["authorization"], "Perplexity"),
     "a Perplexity key (pplx-)",
   ],
-  [/^SG\./, header(["api.sendgrid.com"], ["authorization"], "SendGrid"), "a SendGrid key (SG.)"],
   [
-    /^re_[A-Za-z0-9]{8,}/,
+    /^SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/,
+    header(["api.sendgrid.com"], ["authorization"], "SendGrid"),
+    "a SendGrid key (SG.)",
+  ],
+  [
+    /^re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}$/,
     header(["api.resend.com"], ["authorization"], "Resend"),
     "a Resend key (re_)",
   ],
-  [/^npm_/, NPM, "an npm token (npm_)"],
-  [/^tvly-/, header(["api.tavily.com"], null, "Tavily"), "a Tavily key (tvly-)"],
+  [/^npm_[A-Za-z0-9]{36}$/, NPM, "an npm token (npm_)"],
+  [/^tvly-[A-Za-z0-9-]{20,}$/, header(["api.tavily.com"], null, "Tavily"), "a Tavily key (tvly-)"],
   [
-    /^fc-[0-9a-f]{20,}/,
+    /^fc-[0-9a-f]{20,}$/,
     header(["api.firecrawl.dev"], ["authorization"], "Firecrawl"),
     "a Firecrawl key (fc-)",
   ],
   [
-    /^pcsk_/,
+    /^pcsk_[A-Za-z0-9_]{40,}$/,
     header(["api.pinecone.io", "*.pinecone.io"], ["api-key"], "Pinecone"),
     "a Pinecone key (pcsk_)",
   ],
   [/^(AKIA|ASIA)[0-9A-Z]{16}$/, "value", "an AWS access key ID: an ID, not the secret"],
+  // Secrets no proxy can put in place for a workspace: asked about, and found wherever they are.
+  [/^-----BEGIN [A-Z ]*PRIVATE KEY-----/, "ask", "a private key"],
+  [
+    /^https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]{16,}$/,
+    "ask",
+    "a Slack webhook URL",
+  ],
 ];
+
+/** Each secret's shape, found anywhere in a text, not only at its start. */
+const ANYWHERE = SHAPES.filter(([, p]) => p !== "value").map(
+  ([pattern, , what]) =>
+    [
+      new RegExp(
+        pattern.source.replace(/^\^/, "(?<![A-Za-z0-9_-])").replace(/\$$/, "(?![A-Za-z0-9_-])"),
+      ),
+      what,
+    ] as const,
+);
+/** A line that reads as KEY=value or KEY: value once a comment's marks (#, blanks, - and *)
+ *  are stripped, quoted or not. */
+const READS =
+  /^[#\s*-]*(?:export[ \t]+)?([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*(["'`]?)(.*?)\2(?:[ \t]+#.*)?$/;
+
+/** The judge: whether text desolate would write back as it is shows a secret; what it shows
+ *  (never the text itself), or null. Two tests, and no others: a secret's shape anywhere in
+ *  it, as written or percent-decoded; and a line of it that reads as KEY=value (a - in the key
+ *  read as _) desolate would make a secret or ask about, unless the value is a placeholder
+ *  (shorter than 8 characters, or shorter than 16 with no digit: changeme, your-key-here). Every value is judged when planned (planEnv), each key when read
+ *  (parseEnv), and every piece written back as it is passes it on the way out (rewriteEnv). */
+export const held = (text: string): string | null => {
+  // The text as written, and percent-decoded (a token in a URL's query: token%3Dghp_...).
+  const decoded = text.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) =>
+    String.fromCharCode(parseInt(h, 16)),
+  );
+  for (const each of new Set([text, decoded])) {
+    for (const [pattern, what] of ANYWHERE) if (pattern.test(each)) return what;
+    for (const line of each.split("\n")) {
+      const [, key, , value = ""] = READS.exec(line) ?? [];
+      const placeholder = value.length < 8 || (value.length < 16 && !/\d/.test(value));
+      if (key === undefined || placeholder) continue;
+      const { kind } = classify(key.replace(/-/g, "_"), value, new Map());
+      if (kind === "secret" || kind === "ask") return "what reads as a secret's KEY=value";
+    }
+  }
+  return null;
+};
 
 /** Keys by name, for values with no shape of their own. `local`: the program uses it itself. */
 const NAMES: [RegExp, Provider | "value" | "local", string][] = [
@@ -421,8 +639,81 @@ const secretRow = (
         warnings: [],
       };
 
+/** What the tables make of one key and its value: no choice, no judge. `entries`: the file's,
+ *  for a client secret's token URL. */
+const classify = (
+  key: string,
+  value: string,
+  entries: Map<string, { key: string; value: string }>,
+): PlanRow => {
+  const upper = key.toUpperCase();
+  if (value === "") return { key, kind: "value", by: "empty", why: "empty", warnings: [] };
+  // A client secret, and its token endpoint in the same file: it is posted there.
+  const client = /^(.*)_CLIENT_SECRET$/.exec(upper);
+  if (client) {
+    const prefix = client[1]!;
+    for (const suffix of ["_TOKEN_URL", "_TOKEN_ENDPOINT", "_TOKEN_URI"]) {
+      const url = [...entries.values()].find((e) => e.key.toUpperCase() === prefix + suffix);
+      const host = url ? hostOf(url.value) : null;
+      if (host)
+        return secretRow(
+          key,
+          { hosts: [host], headers: null },
+          "token url",
+          `an OAuth client secret, posted to ${prefix + suffix}'s host`,
+        );
+    }
+    const known = TOKEN_HOSTS.find(([pattern]) => pattern.test(upper));
+    if (known)
+      return secretRow(
+        key,
+        { hosts: known[1], headers: null },
+        "table",
+        `an OAuth client secret, posted to ${known[2]}`,
+      );
+  }
+  const shape = SHAPES.find(([pattern]) => pattern.test(value));
+  if (shape)
+    return shape[1] === "value" || shape[1] === "ask"
+      ? { key, kind: shape[1], by: "value", why: shape[2], warnings: [] }
+      : secretRow(key, shape[1], "value", shape[2]);
+  const named = NAMES.find(([pattern]) => pattern.test(upper));
+  if (named)
+    return named[1] === "value" || named[1] === "local"
+      ? { key, kind: named[1], by: "table", why: named[2], warnings: [] }
+      : secretRow(key, named[1], "table", `${named[2]}, by its name`);
+  if (NOT_SECRET.test(upper))
+    return { key, kind: "value", by: "name", why: "not a secret, by its name", warnings: [] };
+  if (SECRETISH.test(upper))
+    return {
+      key,
+      kind: "ask",
+      by: "name",
+      why: "looks like a secret, but where it goes is not known",
+      warnings: [],
+    };
+  return { key, kind: "value", by: "name", why: "not a secret, by its name", warnings: [] };
+};
+
+/** Whether a value is the name desolate writes in place of this key's secret: secretName,
+ *  or the numbered one keepApart gives it. */
+const ownName = (key: string, value: string): boolean => {
+  const base = secretName(key);
+  const n = /-(\d+)$/.exec(value)?.[1];
+  const numbered = n && `${base.slice(0, SECRET_NAME.most - n.length - 1).replace(/-+$/, "")}-${n}`;
+  return value === base || value === numbered;
+};
+
+/** An entry's own text, its trailing comment apart: what is written back when it is kept. */
+const entryText = (line: Extract<EnvLine, { kind: "entry" }>): string =>
+  line.comment ? line.raw.slice(0, -line.comment.length).trimEnd() : line.raw;
+
 /** What becomes of each entry of a .env (its last value, where a key is set twice), judged
- *  as the top of this file says. `remembered`: the person's earlier choices for this domain. */
+ *  as the top of this file says. `remembered`: the person's earlier choices for this domain
+ *  (checked: env-import.ts), each taken only if it is still one for its key; one that is not
+ *  leaves the key as if never chosen. A key desolate could not place (`asked`): one the tables
+ *  ask about, a secret more than one line long, or one whose value the judge finds a secret
+ *  in (`held`), since that value would be written back as it is. */
 export const planEnv = (lines: EnvLine[], remembered: Record<string, Decision> = {}): PlanRow[] => {
   const entries = new Map<string, Extract<EnvLine, { kind: "entry" }>>();
   for (const line of lines) if (line.kind === "entry") entries.set(line.key, line);
@@ -430,71 +721,52 @@ export const planEnv = (lines: EnvLine[], remembered: Record<string, Decision> =
   for (const [key, entry] of entries) {
     const value = entry.value;
     const upper = key.toUpperCase();
-    const row = ((): PlanRow => {
-      const mine = remembered[key];
-      if (mine)
-        return mine.kind === "secret"
+    // A .env desolate wrote, imported again: the key is already a secret, and its line stays.
+    if (ownName(key, value)) {
+      const why = "its value is the name desolate writes for its secret";
+      rows.push({ key, kind: "named", name: value, by: "value", why, warnings: [] });
+      continue;
+    }
+    const judged = classify(key, value, entries);
+    // A secret's value is one line: a value longer cannot be one (the root's store refuses it),
+    // and a secret's that is longer is not placed.
+    const long = /[\r\n]/.test(value);
+    const placed = judged.kind !== "ask" && !(judged.kind === "secret" && long);
+    const mine = Object.hasOwn(remembered, key) ? remembered[key] : undefined;
+    // Clear and out are never remembered: keeping such a key in clear text, or leaving a key
+    // out, is said at each import.
+    const kinds: readonly string[] = placed ? ["secret", "value", "local"] : ["secret"];
+    let row: PlanRow =
+      mine && kinds.includes(mine.kind) && !(long && mine.kind === "secret")
+        ? mine.kind === "secret"
           ? secretRow(key, mine, "remembered", "as you chose before")
-          : { key, kind: mine.kind, by: "remembered", why: "as you chose before", warnings: [] };
-      if (value === "") return { key, kind: "value", by: "empty", why: "empty", warnings: [] };
-      // A client secret, and its token endpoint in the same file: it is posted there.
-      const client = /^(.*)_CLIENT_SECRET$/.exec(upper);
-      if (client) {
-        const prefix = client[1]!;
-        for (const suffix of ["_TOKEN_URL", "_TOKEN_ENDPOINT", "_TOKEN_URI"]) {
-          const url = [...entries.values()].find((e) => e.key.toUpperCase() === prefix + suffix);
-          const host = url ? hostOf(url.value) : null;
-          if (host)
-            return secretRow(
+          : { key, kind: mine.kind, by: "remembered", why: "as you chose before", warnings: [] }
+        : !placed && judged.kind === "secret"
+          ? {
               key,
-              { hosts: [host], headers: null },
-              "token url",
-              `an OAuth client secret, posted to ${prefix + suffix}'s host`,
-            );
-        }
-        const known = TOKEN_HOSTS.find(([pattern]) => pattern.test(upper));
-        if (known)
-          return secretRow(
-            key,
-            { hosts: known[1], headers: null },
-            "table",
-            `an OAuth client secret, posted to ${known[2]}`,
-          );
-      }
-      const shape = SHAPES.find(([pattern]) => pattern.test(value));
-      if (shape)
-        return shape[1] === "value"
-          ? { key, kind: "value", by: "value", why: shape[2], warnings: [] }
-          : secretRow(key, shape[1], "value", shape[2]);
-      const named = NAMES.find(([pattern]) => pattern.test(upper));
-      if (named)
-        return named[1] === "value" || named[1] === "local"
-          ? { key, kind: named[1], by: "table", why: named[2], warnings: [] }
-          : secretRow(key, named[1], "table", `${named[2]}, by its name`);
-      if (NOT_SECRET.test(upper))
-        return { key, kind: "value", by: "name", why: "not a secret, by its name", warnings: [] };
-      if (SECRETISH.test(upper))
-        return {
-          key,
-          kind: "ask",
-          by: "name",
-          why: "looks like a secret, but where it goes is not known",
-          warnings: [],
-        };
-      return { key, kind: "value", by: "name", why: "not a secret, by its name", warnings: [] };
-    })();
+              kind: "ask",
+              by: judged.by,
+              why: `${judged.why}, more than one line long; a secret's value is one line`,
+              warnings: [],
+            }
+          : judged;
+    // The judge, on what would be written back as it is (the entry's text, and its value read):
+    // a row kept that it finds a secret in is asked, whatever kept it (the tables, or a choice
+    // remembered). rewriteEnv judges the same text, and finds nothing more.
+    const holds =
+      row.kind === "value" || row.kind === "local" ? (held(entryText(entry)) ?? held(value)) : null;
+    if (holds)
+      row = {
+        key,
+        kind: "ask",
+        by: judged.by,
+        why: `${judged.why}, but it holds ${holds}`,
+        warnings: [],
+      };
+    if (!placed || holds) row.asked = true;
+    if (long) row.long = true;
     // Warnings, from the value (never shown).
     if (row.kind === "secret") {
-      if (/[\r\n]/.test(value)) {
-        rows.push({
-          key,
-          kind: "local",
-          by: row.by,
-          why: "it is more than one line; a secret's value is one line",
-          warnings: [],
-        });
-        continue;
-      }
       if (row.headers === null && /[+/=&% #?]/.test(value))
         row.warnings.push(
           "its value has a character a form body or a URL would need encoded (+ / = & % space # ?), and the proxy puts it in place as it is: if it is sent that way, give it in a header instead",
@@ -548,7 +820,7 @@ declare namespace planEnv {
           {
             kind: "entry";
             key: "LIVEBLOCKS_PUBLIC_KEY";
-            value: "pk_dev_abc";
+            value: "pk_dev_abcdefgh123";
             exported: false;
             quote: "";
             spaced: false;
@@ -593,7 +865,7 @@ declare namespace planEnv {
           {
             kind: "entry";
             key: "CLAUDE_API_KEY";
-            value: "sk-ant-api03-abc";
+            value: "sk-ant-api03-abcdefghij0123456789";
             exported: false;
             quote: "";
             spaced: true;
@@ -711,6 +983,7 @@ declare namespace planEnv {
       {
         key: "MYSTERY_TOKEN";
         kind: "ask";
+        asked: true;
         by: "name";
         why: "looks like a secret, but where it goes is not known";
         warnings: [];
@@ -755,7 +1028,7 @@ declare namespace planEnv {
           {
             kind: "entry";
             key: "STRIPE_SECRET_KEY";
-            value: "sk_live_abc123";
+            value: "sk_live_abc123def456";
             exported: false;
             quote: "";
             spaced: false;
@@ -764,7 +1037,7 @@ declare namespace planEnv {
           {
             kind: "entry";
             key: "STRIPE_TEST_KEY";
-            value: "sk_test_abc123";
+            value: "sk_test_abc123def456";
             exported: false;
             quote: "";
             spaced: false;
@@ -796,6 +1069,7 @@ declare namespace planEnv {
       {
         key: "GITHUB_TOKEN";
         kind: "ask";
+        asked: true;
         hosts: ["api.github.com"];
         headers: ["authorization"];
         by: "value";
@@ -807,6 +1081,7 @@ declare namespace planEnv {
       {
         key: "GH_TOKEN";
         kind: "ask";
+        asked: true;
         hosts: ["api.github.com"];
         headers: ["authorization"];
         by: "table";
@@ -818,6 +1093,7 @@ declare namespace planEnv {
       {
         key: "NPM_TOKEN";
         kind: "ask";
+        asked: true;
         hosts: ["registry.npmjs.org"];
         headers: ["authorization"];
         by: "value";
@@ -829,6 +1105,7 @@ declare namespace planEnv {
       {
         key: "STRIPE_SECRET_KEY";
         kind: "ask";
+        asked: true;
         hosts: ["api.stripe.com"];
         headers: ["authorization"];
         by: "value";
@@ -899,6 +1176,7 @@ declare namespace planEnv {
         hosts: ["api.mystery.example"];
         headers: null;
         by: "remembered";
+        asked: true;
         why: "as you chose before";
         warnings: [
           "its value has a character a form body or a URL would need encoded (+ / = & % space # ?), and the proxy puts it in place as it is: if it is sent that way, give it in a header instead",
@@ -908,25 +1186,93 @@ declare namespace planEnv {
   >;
 }
 
-/** The .env again, each secret's value replaced by its name, everything else as it was.
- *  `secrets`: key -> name. */
-export const rewriteEnv = (lines: EnvLine[], secrets: Record<string, string>): string =>
-  lines
-    .map((line) => {
-      if (line.kind !== "entry" || !Object.hasOwn(secrets, line.key)) return line.raw;
-      const name = secrets[line.key]!;
-      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${name}${line.quote}`;
-    })
-    .join("\n");
+/** The .env again, for the workspace, and what it leaves out that is not a key's row (`left`:
+ *  rows named `line N`, by what was there, never by its text, undecided unless the key's own
+ *  row is out). A secret's value is replaced by its name; a key undecided, or left out, is a
+ *  comment naming it; an earlier line of a key set again (dotenv reads the last) is left out.
+ *  Everything else the .env says is offered to `emit`, the one place its text is written. */
+export const rewriteEnv = (
+  lines: EnvLine[],
+  rows: PlanRow[],
+  inPlace = false,
+): { env: string; left: PlanRow[] } => {
+  const last = new Map<string, EnvLine>();
+  for (const line of lines) if (line.kind === "entry") last.set(line.key, line);
+  const left: PlanRow[] = [];
+  let at = 1;
+  const env = lines.map((line) => {
+    const n = at;
+    at += line.raw.split("\n").length;
+    const leave = (what: string, kind: "ask" | "out" = "ask") => {
+      left.push({ key: `line ${n}`, line: n, kind, by: "line", why: what, warnings: [] });
+      return `# ${what}: left out by desolate`;
+    };
+    // The one place text from the .env is written: a piece the judge passes, or one kept as
+    // it is written by a choice made in this import, by being a secret's name, or, with
+    // --in-place, by being already in the person's own file. A comment it holds is left out;
+    // an entry the plan kept was judged the same way there (planEnv), so one it holds here is
+    // a bug, and nothing is written.
+    const emit = (text: string, what: "a comment" | "an entry", kept = false) => {
+      const found = kept ? null : held(text);
+      if (found === null) return text;
+      if (what === "an entry") throw new Error(`the plan kept line ${n}, which holds ${found}`);
+      return leave(`${what} that holds ${found}`);
+    };
+    if (line.kind !== "entry") return emit(line.raw, "a comment", inPlace);
+    const row = rows.find((r) => r.key === line.key);
+    const keeps = ["value", "local", "clear"].includes(row?.kind ?? "");
+    // A secret's line, and one already a secret's (its name, every line of it: decide refuses
+    // a key whose earlier line holds anything else): the key, the name, and nothing after.
+    if (row?.kind === "named" || (row?.kind === "secret" && last.get(line.key) === line))
+      return `${line.exported ? "export " : ""}${line.key}=${line.quote}${row.name}${line.quote}`;
+    // An earlier line of a key set again is never read: left out, except, with --in-place,
+    // one of a key kept as written (the person's own file keeps it as it was).
+    if (last.get(line.key) !== line)
+      return inPlace && keeps
+        ? emit(line.raw, "an entry", true)
+        : leave(
+            `an earlier line of ${line.key}, set again below`,
+            row?.kind === "out" || row?.kind === "secret" ? "out" : "ask",
+          );
+    if (!keeps)
+      return `# ${line.key} left out by desolate${row?.kind === "out" ? ", as you chose" : ", undecided: import the .env again on your Mac and choose secret, clear or out for it"}`;
+    // Only a kept entry's own comment is written: a line rewritten or left out loses its own.
+    const entry = emit(entryText(line), "an entry", row!.by === "chosen");
+    return line.comment ? `${entry} ${emit(line.comment, "a comment", inPlace)}` : entry;
+  });
+  return { env: env.join("\n"), left };
+};
 
 declare namespace rewriteEnv {
-  /** the secret's value becomes its name; the rest is untouched, comments and all */
+  /** (rewriteEnv reads a line's key and how it was written, not its value) */
+  type Entry<K extends string, Raw extends string> = {
+    kind: "entry";
+    key: K;
+    value: "";
+    exported: false;
+    quote: "";
+    spaced: false;
+    raw: Raw;
+  };
+  type Row<K extends string, Kind extends PlanRow["kind"]> = {
+    key: K;
+    kind: Kind;
+    name: "OPENAI-API-KEY";
+    by: "name";
+    why: "";
+    warnings: [];
+  };
+  /** the secret's value becomes its name and a value stays; a key undecided, one left out,
+   *  one with no row, an earlier line of a key set again, and a comment that holds a secret
+   *  (whole or after a value) are comments with no text of theirs; each line left out is a
+   *  row of the plan, by what was there */
   export type Rewritten = Expect<
     Invoke<
       typeof rewriteEnv,
       [
         lines: [
-          { kind: "other"; raw: "# keys" },
+          { kind: "other"; raw: "# keys: KEEP=1" },
+          { kind: "other"; raw: "#GITHUB_TOKEN=ghp_oooooooooooooooooooooooooooooooooooo" },
           {
             kind: "entry";
             key: "OPENAI_API_KEY";
@@ -936,22 +1282,62 @@ declare namespace rewriteEnv {
             spaced: false;
             raw: 'export OPENAI_API_KEY="sk-x"';
           },
+          Entry<"GITHUB_TOKEN", "GITHUB_TOKEN=ghp_x # ghp_x">,
+          Entry<"PORT", "PORT=ghp_y">,
+          Entry<"MINE", "export MINE='z'">,
+          Entry<"NOROW", "NOROW=n">,
           {
             kind: "entry";
-            key: "PORT";
-            value: "3000";
+            key: "KEEP";
+            value: "1";
             exported: false;
             quote: "";
             spaced: false;
-            raw: "PORT=3000";
+            raw: "KEEP=1 # OLD_TOKEN=ghp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+            comment: "# OLD_TOKEN=ghp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
           },
+          Entry<"PORT", "PORT=3000">,
           { kind: "other"; raw: "" },
         ],
-        secrets: { OPENAI_API_KEY: "OPENAI-API-KEY" },
+        rows: [
+          Row<"OPENAI_API_KEY", "secret">,
+          Row<"GITHUB_TOKEN", "ask">,
+          Row<"PORT", "value">,
+          Row<"MINE", "out">,
+          Row<"KEEP", "clear">,
+        ],
       ]
     >,
     "=",
-    '# keys\nexport OPENAI_API_KEY="OPENAI-API-KEY"\nPORT=3000\n'
+    {
+      env: '# keys: KEEP=1\n# a comment that holds a GitHub token: left out by desolate\nexport OPENAI_API_KEY="OPENAI-API-KEY"\n# GITHUB_TOKEN left out by desolate, undecided: import the .env again on your Mac and choose secret, clear or out for it\n# an earlier line of PORT, set again below: left out by desolate\n# MINE left out by desolate, as you chose\n# NOROW left out by desolate, undecided: import the .env again on your Mac and choose secret, clear or out for it\nKEEP=1 # a comment that holds a GitHub token: left out by desolate\nPORT=3000\n';
+      left: [
+        {
+          key: "line 2";
+          line: 2;
+          kind: "ask";
+          by: "line";
+          why: "a comment that holds a GitHub token";
+          warnings: [];
+        },
+        {
+          key: "line 5";
+          line: 5;
+          kind: "ask";
+          by: "line";
+          why: "an earlier line of PORT, set again below";
+          warnings: [];
+        },
+        {
+          key: "line 8";
+          line: 8;
+          kind: "ask";
+          by: "line";
+          why: "a comment that holds a GitHub token";
+          warnings: [];
+        },
+      ];
+    }
   >;
 }
 
