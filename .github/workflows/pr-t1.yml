@@ -20,12 +20,20 @@ concurrency:
 
 jobs:
   t1:
-    # desolate runs on macOS only, and part of T1 runs only there
-    # (daemon-single.test.ts). The newest image rather than a named one: GitHub
-    # retires a named image after a while, and a job that asks for a retired one
-    # is cancelled in a second without running anything (macos-14 was).
-    # T1 takes about 2 minutes on the maintainer's Mac.
-    runs-on: macos-latest
+    # Two machines. Linux is the one that is always there: T1 runs anywhere, and
+    # a Linux runner starts within seconds. macOS is what desolate runs on, and
+    # part of T1 runs only there (daemon-single.test.ts), but GitHub's macOS
+    # runners are short: on the first day one run in three was cancelled after
+    # 15 minutes without ever starting. When that happens the Linux job still
+    # says whether T1 passes, and the macOS job can be run again.
+    # The newest image of each rather than a named one: GitHub retires a named
+    # image after a while, and a job that asks for a retired one is cancelled in a
+    # second without running anything (macos-14 was).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
