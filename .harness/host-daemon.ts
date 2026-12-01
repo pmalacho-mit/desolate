@@ -6,7 +6,7 @@ import { connect, createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import * as path from "node:path";
 import { Duplex, PassThrough } from "node:stream";
-import { onTestFinished } from "./vitest.ts";
+import { onTestFinished, vi } from "./vitest.ts";
 import type { backend } from "../host/stack.ts";
 import { INSTANCE } from "../host/paths.ts";
 import { devHostname, editorHostname, HOSTNAME_SUFFIX, workspaceVmName } from "../shared/names.ts";
@@ -533,6 +533,287 @@ export const pipeEnds = async (
     await new Promise((resolve) => setTimeout(resolve, 10));
   await settled();
   return { held, after: all() };
+};
+
+/** `silent` link connections (daemon.ts, linkClient) that say nothing, at `most` a workspace,
+ *  then one more that asks for a name: the heads heard, and the first line the last one's far
+ *  end read before it was closed ("" if none). */
+export const headsHeld = async (
+  carrying: (most: number, log: (line: string) => void) => unknown,
+  link: (
+    counted: any,
+    entry: ReturnType<typeof counted>,
+    client: Socket,
+    rest: Buffer,
+    heard: (head: string) => void,
+  ) => void,
+  most: number,
+  silent: number,
+) => {
+  const counting = carrying(most, () => {});
+  const entry = counted("w1");
+  const heard: string[] = [];
+  for (let i = 0; i < silent; i++)
+    link(counting, entry, (await connection()).client, Buffer.alloc(0), (h) => heard.push(h));
+  const { browser, client } = await connection();
+  let read = "";
+  browser.on("data", (chunk: Buffer) => (read += chunk.toString("latin1")));
+  browser.write("CONNECT model.mac.internal:80 HTTP/1.1\r\n\r\n");
+  link(counting, entry, client, Buffer.alloc(0), (h) => heard.push(h));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  return { heard, answered: read.split("\r\n")[0] ?? "" };
+};
+
+// ------------------------------------------------------------------ services on the Mac
+type Carrier = (on: {
+  holder: (port: number) => Promise<{ found: string | null }>;
+  ours: () => ReadonlySet<number>;
+  dial: (port: number) => Duplex;
+  turnAway: (client: Duplex, answer: string) => void;
+  log: (line: string) => void;
+}) => {
+  carry: (
+    entry: { vm: string; domain: string },
+    client: Duplex,
+    to: { to: "local"; name: string; port: number },
+    head: string,
+  ) => Promise<void>;
+  end: (domain: string, name: string) => void;
+};
+const HEAD = (name: string) => `CONNECT ${name}.mac.internal:80 HTTP/1.1\r\n\r\n`;
+const firstLine = (text: string) => text.split("\r\n")[0] ?? "";
+
+/** One connection carried (daemon.ts, localCarrier) to `model` at 11434, over a real socket,
+ *  its lookup answered `lsof` once the port has (`becomesOurs`) or has not become this
+ *  stack's own meanwhile, and its dial a stand-in that connects when told: the ports dialed,
+ *  and the first line the far end read before the dial connected and after. A refusal is
+ *  answered as the daemon's turnAway answers: written, then closed. */
+export const carriedTo = async (carrier: Carrier, lsof: string, becomesOurs: boolean) => {
+  let answer!: (said: { found: string }) => void;
+  // A new set each time it is asked, as the daemon's stackPorts() makes one: what was read
+  // before lsof answered does not see a port added since.
+  let isOurs = false;
+  const dialed: number[] = [];
+  const service = new PassThrough();
+  const { carry } = carrier({
+    holder: () => new Promise((resolve) => (answer = resolve)),
+    ours: () => new Set(isOurs ? [11434] : []),
+    dial: (port) => (dialed.push(port), service),
+    turnAway: (client, text) => void client.end(text),
+    log: () => {},
+  });
+  const { browser, client } = await connection();
+  let read = "";
+  browser.on("data", (chunk: Buffer) => (read += chunk.toString("latin1")));
+  const carried = carry(
+    { vm: "w1", domain: "dev" },
+    client,
+    { to: "local", name: "model", port: 11434 },
+    HEAD("model"),
+  );
+  isOurs = becomesOurs;
+  answer({ found: lsof });
+  await carried;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const beforeConnect = firstLine(read);
+  service.emit("connect");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return { dialed, beforeConnect, afterConnect: firstLine(read) };
+};
+
+/** Three connections of the domain dev (daemon.ts, localCarrier): to `model`, carried; to
+ *  `model`, its lookup not yet answered; to `other`, carried. Then `end("dev", "model")`, a
+ *  change to model's rule: which of them were ended. */
+export const endedByChange = async (carrier: Carrier) => {
+  const { carry, end } = carrier({
+    holder: (port) =>
+      port === 11435
+        ? new Promise(() => {})
+        : Promise.resolve({ found: `p4242\nf3\nn127.0.0.1:${port}\n` }),
+    ours: () => new Set(),
+    dial: () => {
+      const service = new PassThrough();
+      setImmediate(() => service.emit("connect"));
+      return service;
+    },
+    turnAway: (client, text) => void client.end(text),
+    log: () => {},
+  });
+  const entry = { vm: "w1", domain: "dev" };
+  const [carried, waiting, otherName] = [
+    await connection(),
+    await connection(),
+    await connection(),
+  ];
+  void carry(entry, carried.client, { to: "local", name: "model", port: 11434 }, HEAD("model"));
+  void carry(entry, waiting.client, { to: "local", name: "model", port: 11435 }, HEAD("model"));
+  void carry(entry, otherName.client, { to: "local", name: "other", port: 11434 }, HEAD("other"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  end("dev", "model");
+  await settled();
+  return {
+    carried: carried.client.destroyed,
+    waiting: waiting.client.destroyed,
+    otherName: otherName.client.destroyed,
+  };
+};
+
+/** Connections carried at once (daemon.ts, localCarrier) to each of `ports`: how many times
+ *  lsof was asked. */
+export const lookupsFor = async (carrier: Carrier, ports: number[]) => {
+  let asked = 0;
+  const { carry } = carrier({
+    holder: async () => (asked++, { found: "" }),
+    ours: () => new Set(),
+    dial: () => new PassThrough(),
+    turnAway: (client) => void client.destroy(),
+    log: () => {},
+  });
+  await Promise.all(
+    ports.map((port) =>
+      carry(
+        { vm: "w1", domain: "dev" },
+        new PassThrough(),
+        { to: "local", name: "model", port },
+        HEAD("model"),
+      ),
+    ),
+  );
+  return asked;
+};
+
+/** Two connections (daemon.ts, localCarrier) to one port, the second `gapMs` after the first
+ *  asked lsof, on a fake clock (Date alone: the sockets' own timers keep real time). The first
+ *  lookup is answered `answeredAfterMs` after it was asked, with an answer (`answered`) or
+ *  with none (lsof timed out). How many times lsof was asked. */
+export const lookupsAcross = async (
+  carrier: Carrier,
+  gapMs: number,
+  answeredAfterMs = 0,
+  answered = true,
+) => {
+  const start = Date.now();
+  vi.setSystemTime(start);
+  onTestFinished(() => vi.useRealTimers());
+  let asked = 0;
+  const { carry } = carrier({
+    holder: async () => {
+      asked++;
+      vi.setSystemTime(start + answeredAfterMs);
+      return { found: asked === 1 && !answered ? null : "" };
+    },
+    ours: () => new Set(),
+    dial: () => new PassThrough(),
+    turnAway: (client) => void client.destroy(),
+    log: () => {},
+  });
+  const to = { to: "local", name: "model", port: 11434 } as const;
+  await carry({ vm: "w1", domain: "dev" }, new PassThrough(), to, HEAD("model"));
+  vi.setSystemTime(start + gapMs);
+  await carry({ vm: "w1", domain: "dev" }, new PassThrough(), to, HEAD("model"));
+  return asked;
+};
+
+/** The daemon's op `local` (daemon.ts, localOp) setting dev's `model`, which the rules in the
+ *  test file's home have at 11434, to `port`: the names whose connections it ended. */
+export const localOpEnds = (
+  op: (
+    request: Record<string, unknown>,
+    ours: ReadonlySet<number>,
+    end: (domain: string, name: string) => void,
+  ) => void,
+  port: number,
+) => {
+  const state = path.join(process.env.DESOLATE_HOME!, "state");
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "local-services.json"), '{"dev":{"model":11434}}');
+  const ended: string[] = [];
+  op({ op: "local", domain: "dev", name: "model", port }, new Set(), (domain, name) =>
+    ended.push(`${domain} ${name}`),
+  );
+  return ended;
+};
+
+/** `dial` (daemon.ts, dialLocal) at the port of a listener on `address` alone: whether it
+ *  connected there or was refused. */
+export const dialedAt = async (dial: (port: number) => Duplex, address: string) => {
+  const server = createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) =>
+    server.listen(
+      { port: 0, host: address, exclusive: true, ipv6Only: address === "::1" },
+      resolve,
+    ),
+  );
+  onTestFinished(() => void server.close());
+  const socket = dial((server.address() as AddressInfo).port);
+  return new Promise<string>((resolve) => {
+    socket.once("connect", () => (socket.destroy(), resolve("connected")));
+    socket.once("error", () => resolve("refused"));
+  });
+};
+
+/** A link's connection (daemon.ts, linkClient) whose client says `says`, its head bound 50 ms:
+ *  the heads heard, and whether it was ended, a little past the bound. */
+export const linkHeard = async (
+  carrying: (most: number, log: (line: string) => void) => unknown,
+  link: (
+    counted: any,
+    entry: ReturnType<typeof counted>,
+    client: Socket,
+    rest: Buffer,
+    heard: (head: string) => void,
+    ms?: number,
+  ) => void,
+  says: string,
+) => {
+  const { browser, client } = await connection();
+  const heard: string[] = [];
+  if (says) browser.write(says);
+  link(
+    carrying(4, () => {}),
+    counted("w1"),
+    client,
+    Buffer.alloc(0),
+    (h) => heard.push(h),
+    50,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  return { heard, ended: client.destroyed };
+};
+
+/** A link's connection routed (daemon.ts, routeLink) on `verdict`, its head and the start of
+ *  a request after it read together: what the stand-in proxy was sent, and whether it went to
+ *  the Mac's service instead. */
+export const routedTo = async (
+  route: (
+    client: Duplex,
+    head: string,
+    verdict: any,
+    to: {
+      proxy: () => Duplex | null;
+      local: (to: unknown) => Promise<void>;
+      turnAway: (client: Duplex, answer: string) => void;
+    },
+  ) => void,
+  verdict: unknown,
+) => {
+  const { client } = await connection();
+  const proxy = new PassThrough();
+  let sent = "";
+  proxy.on("data", (chunk: Buffer) => (sent += chunk.toString("latin1")));
+  let local = false;
+  route(
+    client,
+    "CONNECT example.com:80 HTTP/1.1\r\nHost: example.com\r\n\r\nGET / HTTP/1.1\r\n",
+    verdict,
+    {
+      proxy: () => proxy,
+      local: async () => void (local = true),
+      turnAway: (c) => void c.destroy(),
+    },
+  );
+  await settled();
+  return { proxy: sent, local };
 };
 
 // ------------------------------------------------------------------ what the log says, once

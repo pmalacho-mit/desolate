@@ -48,7 +48,8 @@ import type {
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { setEnv } from "../.harness/env.ts";
-import type { emptyHome, homeHas, writeInHome } from "../.harness/home.ts";
+import type { emptyHome, homeHas, readState, writeInHome } from "../.harness/home.ts";
+import type { daemonRefusesRules, daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   collect,
   fakeStack,
@@ -1717,6 +1718,22 @@ export const remove = async (
         "a domain name is a slug: lowercase letters, digits and single dashes, at most 40",
         EXIT.usage,
       );
+    // Its services on the Mac go first, so that a removal that fails leaves less reach, never
+    // more, and a domain made later with its name starts with none. Rules that cannot be read
+    // cannot be taken away: refused, and nothing is removed.
+    const { readRules, RULES } = await import("./local-services.ts");
+    const rules = readRules();
+    if (rules.all.has(target) || rules.error)
+      await (
+        await import("./daemon-client.ts")
+      )
+        .setLocal(target, null, null)
+        .catch((error: Error) =>
+          refuse(
+            `the domain ${target} was not removed: its services on the Mac could not be taken away first (${error.message})`,
+            `look at ${RULES}, or move it away (every domain's services on the Mac go with it), then: desolate rm ${target}`,
+          ),
+        );
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
@@ -1786,6 +1803,48 @@ declare namespace remove {
     [
       Expect<Invoke<typeof said>, "=", ["removed the domain acme; its clones are kept."]>,
       Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", false>,
+    ]
+  >;
+  /** its services on the Mac go with it, so a domain made later with its name has none; the
+   *  control: another domain's are kept */
+  export type ItsServices = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Mock<"./daemon-client.ts", typeof daemonWritesRules>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/local-services.json", text: '{"acme":{"model":11434},"beta":{"llm":11434}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect]>,
+    ],
+    Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", '{"beta":{"llm":11434}}\n'>
+  >;
+  /** its services on the Mac that cannot be taken away (the daemon refuses: the rules cannot be
+   *  read) stop the removal before the root is asked, and the domain stays; the control:
+   *  ItsServices, where they can be */
+  export type ServicesFirst = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Mock<"./daemon-client.ts", typeof daemonRefusesRules>,
+      Invoke<typeof writeInHome, [name: "domains/acme/settings.json", text: "{}"]>,
+      Invoke<typeof writeInHome, [name: "state/local-services.json", text: '{"acme":{"model":114']>,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect]]>,
+        "matches",
+        {
+          message: "the domain acme was not removed: its services on the Mac could not be taken away first (state/local-services.json is not JSON, so no rule is changed)";
+        }
+      >,
+      Expect<Invoke<typeof rootAsked>, "=", []>,
+      Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", true>,
     ]
   >;
   /** an answer that names another place (the home itself) or another domain removes nothing

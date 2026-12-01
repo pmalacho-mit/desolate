@@ -10,6 +10,7 @@ import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
 import { guest, paths } from "./paths.ts";
+import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
 import type {
   Call,
@@ -20,7 +21,8 @@ import type {
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { emptyHome } from "../.harness/home.ts";
+import type { emptyHome, readState, writeInHome } from "../.harness/home.ts";
+import type { daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   dirScratch,
   emptyScratch,
@@ -979,6 +981,43 @@ declare namespace envFile {
   >;
 }
 
+/** `desolate domain <d> net local <name> <port>|off`: a service on the Mac the domain's
+ *  workspaces reach as http://<name>.mac.internal/ (local-services.ts), or no longer. The
+ *  daemon writes the rule (daemon-client.ts, setLocal): never at a port of this stack's own,
+ *  and what was carried under the name before ends. What the rule gives is said as it is
+ *  written, and which other domains share its port. */
+const netLocal = async (domain: string, [name, to]: string[], json: boolean, out: Out) => {
+  const usage = `desolate domain ${domain} net local <name> <port>   (or: net local <name> off)`;
+  if (!name || !to)
+    refuse("net local takes a service's name and a port, or off", usage, EXIT.usage);
+  const port = to === "off" ? null : /^\d{1,5}$/.test(to) ? Number(to) : to;
+  const problem = ruleProblem(name, port ?? 80);
+  if (problem) refuse(problem, usage, EXIT.usage);
+  // The domain is asked of the root only to give a service: taking one away is the Mac's
+  // alone, and works with the root stopped or not answering.
+  if (port !== null) await rootctl("domain.show", { slug: domain }, { quiet: true });
+  const { setLocal } = await import("./daemon-client.ts");
+  await setLocal(domain, name, port as number | null).catch((error: Error) =>
+    refuse(
+      error.message,
+      error.message.startsWith("port ")
+        ? `give it another port: desolate domain ${domain} net local ${name} <port>`
+        : error.message.endsWith("so no rule is changed")
+          ? `look at it, or move it away to start with no service on the Mac for any domain: mv ${RULES} ${RULES}.old`
+          : "desolate doctor",
+    ),
+  );
+  if (json) return out(JSON.stringify({ domain, name, port }));
+  if (port === null)
+    return out(
+      `${domain}: its workspaces no longer reach ${name}.mac.internal; what they had open to it was ended.`,
+    );
+  const shared = sharers(readRules().all, domain, port as number);
+  out(
+    `${domain}: its workspaces reach the Mac's 127.0.0.1:${port} as http://${name}.mac.internal/ (port 80 of that name, nothing else).\n  Only a program of yours listening on 127.0.0.1 itself (not on every address) is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: ${name}.mac.internal.${shared.length ? `\n  shared with ${shared.join(", ")}, whose workspaces reach port ${port} too: through that service, these domains can reach each other.` : ""}`,
+  );
+};
+
 export const domainCommand = async (
   args: string[],
   values: Record<string, unknown>,
@@ -1125,6 +1164,7 @@ export const domainCommand = async (
     // desolate domain <d> net [show] | open | enforce | allow <host>... | deny <host>...
     const [, , action, ...rest] = args;
     if (action === "recommend") return netRecommend(first, values, out);
+    if (action === "local") return netLocal(first, rest, json, out);
     const change =
       action === "open" || action === "enforce"
         ? { mode: action }
@@ -1138,7 +1178,7 @@ export const domainCommand = async (
     if (action && action !== "show" && !change)
       refuse(
         `'net ${action}' is not understood`,
-        `desolate domain ${first} net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all]`,
+        `desolate domain ${first} net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all] | local <name> <port>|off`,
         EXIT.usage,
       );
     const policy = await rootctl(
@@ -1146,10 +1186,23 @@ export const domainCommand = async (
       { domain: first, change: change ?? undefined },
       { quiet: true },
     );
-    if (json) return out(JSON.stringify(policy));
+    // The services on the Mac it reaches, from the Mac's own file: never the root's word.
+    const { all, error } = readRules();
+    const local = all.get(first) ?? new Map<string, number>();
+    if (json) return out(JSON.stringify({ ...policy, local: Object.fromEntries(local) }));
     out(
-      `${first}: ${policy.mode === "enforce" ? `only these hosts are reachable: ${policy.hosts.join(", ") || "(none)"}` : "any public host is reachable (open). Its workspaces still reach nothing internal"}`,
+      `${first}: ${policy.mode === "enforce" ? `only these hosts are reachable: ${policy.hosts.join(", ") || "(none)"}` : `any public host is reachable (open). Its workspaces still reach nothing internal${local.size ? ", but for the services on the Mac below" : ""}`}`,
     );
+    for (const [name, port] of local) {
+      const shared = sharers(all, first, port);
+      out(
+        `  http://${name}.mac.internal/ reaches the Mac's 127.0.0.1:${port}${shared.length ? ` (shared with ${shared.join(", ")}: a way between those domains)` : ""}`,
+      );
+    }
+    if (error)
+      out(
+        `  no service on the Mac is reached: ${error} (desolate domain ${first} net local <name> <port> writes it anew)`,
+      );
     if (policy.mode === "open" && policy.hosts.length)
       out(`  listed, for when it is enforced: ${policy.hosts.join(", ")}`);
     if (policy.heldMiB !== undefined)
@@ -1446,9 +1499,43 @@ declare namespace domainCommand {
         ],
         expected: {
           message: "'net allow-internal' is not understood";
-          fix: "desolate domain acme net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all]";
+          fix: "desolate domain acme net show | open | enforce | allow <host>... | deny <host>... | hold <size>|default | recommend [--all] | local <name> <port>|off";
           code: 64;
         },
+      ],
+      [
+        args: [
+          run: typeof domainCommand,
+          args: [args: ["acme", "net", "local", "model"], values: {}, out: typeof collect],
+        ],
+        expected: {
+          message: "net local takes a service's name and a port, or off";
+          fix: "desolate domain acme net local <name> <port>   (or: net local <name> off)";
+          code: 64;
+        },
+      ],
+      [
+        args: [
+          run: typeof domainCommand,
+          args: [args: ["acme", "net", "local", "a.b", "11434"], values: {}, out: typeof collect],
+        ],
+        condition: "matches",
+        expected: {
+          message: "'a.b' is not a service's name: a lowercase letter, then up to 30 of a-z, 0-9 and -";
+          code: 64;
+        },
+      ],
+      [
+        args: [
+          run: typeof domainCommand,
+          args: [
+            args: ["acme", "net", "local", "model", "11434x"],
+            values: {},
+            out: typeof collect,
+          ],
+        ],
+        condition: "matches",
+        expected: { message: "'11434x' is not a port: a whole number from 1 to 65535"; code: 64 },
       ],
       [
         args: [
@@ -1592,6 +1679,67 @@ declare namespace domainCommand {
       "=",
       ["acme: only these hosts are reachable: registry.npmjs.org, pypi.org"]
     >
+  >;
+
+  /** the services on the Mac it reaches, from the Mac's own file, each with the other domains
+   *  that share its port; open, it says it reaches nothing internal but for them */
+  export type NetLocal = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof writeInHome,
+        [
+          name: "state/local-services.json",
+          text: '{"acme":{"model":11434},"beta":{"llm":11434},"gamma":{"web":8080}}',
+        ]
+      >,
+      Invoke<typeof rootAnswers, [answers: { "net.policy": { mode: "open"; hosts: [] } }]>,
+      Invoke<typeof domainCommand, [args: ["acme", "net"], values: {}, out: typeof collect]>,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "acme: any public host is reachable (open). Its workspaces still reach nothing internal, but for the services on the Mac below",
+        "  http://model.mac.internal/ reaches the Mac's 127.0.0.1:11434 (shared with beta: a way between those domains)",
+      ]
+    >
+  >;
+
+  /** taking a service away needs no root: with the root not answering, `off` still removes
+   *  the rule; the control: giving a port is refused while the root does not answer */
+  export type OffWithoutTheRoot = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Mock<"./daemon-client.ts", typeof daemonWritesRules>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/local-services.json", text: '{"acme":{"model":11434}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: {}]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [args: ["acme", "net", "local", "web", "8080"], values: {}, out: typeof collect],
+          ]
+        >,
+        "matches",
+        { message: "the root did not answer 'domain.show'" }
+      >,
+      Given<
+        Invoke<
+          typeof domainCommand,
+          [args: ["acme", "net", "local", "model", "off"], values: {}, out: typeof collect]
+        >,
+        Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", "{}\n">
+      >,
+    ]
   >;
 
   /** secrets by name, where each may be sent, and whether it is switched on */

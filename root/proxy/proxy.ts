@@ -22,10 +22,11 @@
 import { lookup } from "node:dns/promises";
 import * as fs from "node:fs";
 import { connect, createServer, isIP } from "node:net";
+import { destinationOf, readHead, refusal } from "../../shared/connect.ts";
 import type { Socket } from "node:net";
 import { isSlug } from "../../shared/names.ts";
 import { valueOf } from "../../shared/settings.ts";
-import { normalizeName, sniffSocket } from "../../shared/sniff.ts";
+import { sniffSocket } from "../../shared/sniff.ts";
 import { printable } from "../../shared/text.ts";
 import type { Sniffed } from "../../shared/sniff.ts";
 import { ROOT } from "../layout.ts";
@@ -89,23 +90,14 @@ const write = running
 const audit = (entry: Record<string, unknown>) =>
   write({ time: new Date().toISOString(), domain, workspace, ...entry });
 
-/** Bounds on what a workspace says, which reaches a refusal's header and the audit log. A
- *  workspace is not trusted (R7), and each is the size of what holds it: */
+/** Bounds on what a workspace says, which reaches the audit log, past its CONNECT's head
+ *  (shared/connect.ts, HEAD). A workspace is not trusted (R7), and each is the size of what
+ *  holds it: */
 export const ASKED = {
-  /** A CONNECT request, in bytes: its line and headers. The longest name DNS has is 253, and
-   *  a client adds a few headers; 8 KiB is what most servers take for a request's head. */
-  headBytes: 8192,
-  /** How long a workspace may take to finish asking, in ms: a client that has not sent its
-   *  request in ten seconds holds nothing open here. */
-  headMs: 10_000,
   /** How long its first bytes may take, under an allowlist, in ms: the TLS hello or the HTTP
    *  request a client sends as soon as its tunnel is up. Until they come the connection is
    *  held, unchecked and carrying nothing. */
   firstBytesMs: 10_000,
-  /** A reason, in characters, in the X-Desolate-Reason header of a refusal: reasons carry a
-   *  name the workspace chose. The longest of ours is under 400 with a name of 253 in it;
-   *  512 leaves room for a connection's error after it, inside the head a client reads. */
-  reasonChars: 512,
   /** A name or a target as the workspace sent it, in characters, in a reason or the log: a
    *  hostname is 253 at most, and 100 is more than one a person reads as a name. */
   nameChars: 100,
@@ -190,31 +182,6 @@ declare namespace hostAllowed {
   >;
 }
 
-const answer = (client: Socket, status: string, reason: string) =>
-  client.end(
-    `HTTP/1.1 ${status}\r\nX-Desolate-Reason: ${printable(reason.replace(/[\r\n]/g, " "), ASKED.reasonChars)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
-  );
-
-/** What a workspace asked to reach, from the first line it sent: a hostname (never an address
- *  alone) and port 80 or 443; else why it is refused. (`host` and `port` as read, for the
- *  audit, either way.) */
-export const destinationOf = (
-  head: string,
-): { host: string | null; target: string; port: number; refused: string | null } => {
-  const match = /^CONNECT (\S+) HTTP\/1\.[01]\r\n/.exec(head);
-  const target = match?.[1] ?? "";
-  const colon = target.lastIndexOf(":");
-  const host = normalizeName(target.slice(0, colon));
-  const port = Number(target.slice(colon + 1));
-  const refused =
-    !match || !host || isIP(host) !== 0
-      ? "a destination is a hostname: an address alone is not carried"
-      : port !== 80 && port !== 443
-        ? "only ports 80 and 443 leave a workspace"
-        : null;
-  return { host, target, port, refused };
-};
-
 /** The domain's network rules for a host: open, or on its allowlist when enforced. */
 export const allowlistRefusal = (
   rules: Policy,
@@ -253,66 +220,6 @@ export const handoff = (
   token: string,
 ) =>
   `CONNECT ${address}:443 HTTP/1.1\r\nHost: ${address}:443\r\nX-Desolate-Workspace: ${workspace}\r\nX-Desolate-Host: ${host}\r\nX-Desolate-Token: ${token}\r\n\r\n`;
-
-declare namespace destinationOf {
-  /** a hostname, lowercased, to 443 or 80
-   *  @principle P5 */
-  export type Carried = Table<
-    typeof destinationOf,
-    [
-      [
-        args: [head: "CONNECT API.Example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n"],
-        expected: {
-          host: "api.example.com";
-          target: "API.Example.com:443";
-          port: 443;
-          refused: null;
-        },
-      ],
-      [
-        args: [head: "CONNECT example.com:80 HTTP/1.0\r\n\r\n"],
-        expected: { host: "example.com"; target: "example.com:80"; port: 80; refused: null },
-      ],
-    ]
-  >;
-  /** an address alone (it would skip the domain's rules), another port, or not a CONNECT
-   *  @principle P5
-   *  @realIn T2 05-egress, "the relay inside the workspace is not the boundary: without it, the proxy still decides" */
-  export type Refused = Table<
-    typeof destinationOf,
-    [
-      [
-        args: [head: "CONNECT 1.2.3.4:443 HTTP/1.1\r\n\r\n"],
-        cond: "matches",
-        expected: { refused: "a destination is a hostname: an address alone is not carried" },
-      ],
-      [
-        args: [head: "CONNECT [::1]:443 HTTP/1.1\r\n\r\n"],
-        cond: "matches",
-        expected: { refused: "a destination is a hostname: an address alone is not carried" },
-      ],
-      [
-        args: [head: "CONNECT example.com:22 HTTP/1.1\r\n\r\n"],
-        cond: "matches",
-        expected: {
-          host: "example.com";
-          port: 22;
-          refused: "only ports 80 and 443 leave a workspace";
-        },
-      ],
-      [
-        args: [head: "GET http://example.com/ HTTP/1.1\r\n\r\n"],
-        cond: "matches",
-        expected: { refused: "a destination is a hostname: an address alone is not carried" },
-      ],
-      [
-        args: [head: "CONNECT exa mple.com:443 HTTP/1.1\r\n\r\n"],
-        cond: "matches",
-        expected: { refused: "a destination is a hostname: an address alone is not carried" },
-      ],
-    ]
-  >;
-}
 
 declare namespace allowlistRefusal {
   /** an open network carries any name; an enforced one only what it lists
@@ -483,7 +390,7 @@ const handle = async (client: Socket, head: string) => {
   const { host, target, port, refused } = destinationOf(head);
   const refuse = (reason: string) => {
     audit({ host: host ?? printable(target, ASKED.nameChars), port, verdict: "refused", reason });
-    answer(client, "403 Forbidden", reason);
+    client.end(refusal("403 Forbidden", reason));
   };
   if (refused || !host)
     return refuse(refused ?? "a destination is a hostname: an address alone is not carried");
@@ -631,16 +538,6 @@ if (running && socketArg) {
   }
   createServer((client) => {
     client.on("error", () => client.destroy());
-    client.setTimeout(ASKED.headMs, () => client.destroy());
-    let head = "";
-    const onData = (chunk: Buffer) => {
-      head += chunk.toString("latin1");
-      if (head.length > ASKED.headBytes) return client.destroy();
-      if (!head.includes("\r\n\r\n")) return;
-      client.off("data", onData);
-      client.setTimeout(0);
-      void handle(client, head);
-    };
-    client.on("data", onData);
+    readHead(client, Buffer.alloc(0), (head) => void handle(client, head));
   }).listen(socketArg, () => fs.chmodSync(socketArg, 0o660));
 }
