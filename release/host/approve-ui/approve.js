@@ -473,6 +473,19 @@ const issueElement = (issue) => {
   return element;
 };
 
+/** The root's offers of a push's branch at its commit (approve-web.ts, offeredBy: names it
+ *  checked, a few, then how many more), on one line of its card: the root's list, the workspace
+ *  as its domain names it, set as text. Drawn once, as the card is made, and never again: what
+ *  a workspace does to its offers never changes a card on the page, or stirs one. Not known
+ *  then (the host had not yet followed them): no line. */
+const offered = (element, from) => {
+  const names = from && Array.isArray(from.names) && from.names.length ? [...from.names, ...(from.more > 0 ? [`${count(from.more)} more`] : [])] : [];
+  if (!names.length) return;
+  const line = element.querySelector(".from");
+  line.textContent = `The root's offers of this branch at this commit when this card was drawn: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names[names.length - 1]} (each workspace as its domain names it). Not part of what you approve.`;
+  line.hidden = false;
+};
+
 const add = (push, issue) => {
   const element = issue ? issueElement(issue) : template.content.firstElementChild.cloneNode(true);
   if (!issue) {
@@ -480,6 +493,7 @@ const add = (push, issue) => {
     element.querySelector(".branch").textContent = push.branch;
     element.querySelector(".commit").textContent = push.commit;
     element.querySelector(".onto").textContent = push.onto ? `The remote's ${push.branch} moves from ${push.onto} to this commit, or not at all.` : `The remote has no ${push.branch}: this creates it.`;
+    offered(element, push.from);
   }
   const kindOf = (wrap) => ["squash", "refuse", "dismiss"].find((kind) => wrap.classList.contains(kind)) || "approve";
   const arms = [...element.querySelectorAll(".arm")].map((wrap) => ({ wrap, button: wrap.querySelector("button"), kind: kindOf(wrap), squash: kindOf(wrap) === "squash", armedAt: 0, overSince: 0, came: false, visible: VISIBILITY ? false : undefined }));

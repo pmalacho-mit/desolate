@@ -56,7 +56,9 @@ if [ "$1" = log ]; then
     while :; do
       [ "$size" -lt "$MOST" ] || { mv -f "$file" "$file.1"; size=0; }
       said=$(dd bs=65536 count=$READS 2>&1 >>"$file")
-      [[ $said =~ ([0-9]+)\ bytes ]] && size=$((size + BASH_REMATCH[1]))
+      # The count begins a line: before it, GNU dd says a short read's size, given count=
+      # ("dd: warning: partial read (8192 bytes)"), and the log taken by it was never moved.
+      [[ $said =~ $'\n'([0-9]+)\ bytes ]] && size=$((size + BASH_REMATCH[1]))
       # "<whole>+<short> records in", GNU's and BSD's dd alike: fewer than READS reads, and
       # the input has ended. (A write that failed, on a full disk, still counts its read: the
       # writer goes on.)

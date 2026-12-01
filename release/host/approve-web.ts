@@ -41,7 +41,15 @@ import { parseApproval, signedFor } from "../shared/approval.ts";
 import type { PushApproval } from "../shared/approval.ts";
 import { digestOf as issueDigest, draftOf } from "../shared/issues.ts";
 import type { Issue } from "../shared/issues.ts";
-import { APPROVE_HOSTNAME, editorHostPort, GIT_HOSTNAME, isSlug } from "../shared/names.ts";
+import {
+  APPROVE_HOSTNAME,
+  editorHostPort,
+  GIT_HOSTNAME,
+  isBranch,
+  isCommit,
+  isSlug,
+  parseRepo,
+} from "../shared/names.ts";
 import { refusal, sameSecret } from "../shared/gate.ts";
 import { carriesCredential, cookieValue, signedInPage } from "../shared/page-key.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
@@ -50,12 +58,18 @@ import { openedPage } from "./browser.ts";
 import type { SecretOps } from "./domains.ts";
 import { ENV_MAX } from "./env-import.ts";
 import type { Choice } from "./env-import.ts";
-import { over } from "../shared/limits.ts";
+import { NAMES, over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
 import type { Account, AccountLine, AccountRequest, DiffPage } from "../shared/review-account.ts";
 import type { Listed } from "../shared/listed.ts";
 import type { PlanRow } from "./envfile.ts";
-import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Repeat,
+  Table,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { writeState } from "../.harness/home.ts";
 import type { mint } from "./signin.ts";
 import type {
@@ -142,6 +156,198 @@ const checkedIssue = (value: unknown): Issue | null => {
     edited: v.edited === true,
   };
 };
+
+/** The most names a card's line of offers shows; the rest are counted. */
+const OFFERS_NAMED = 3;
+/** What a card's line names of the offers the root lists. */
+export type Offered = { names: string[]; more: number };
+/** The most offers the page's index is made from (offersBy). Past it no index is made, and
+ *  no card has a line: a cut list would name some domains' offers and leave out others' in
+ *  silence. Far more than a person has waiting; the root's user can list any number (133,152
+ *  took 47-66 ms an answer to look through). */
+const OFFERS_INDEXED = 5000;
+/** The root's offers by the branch and commit each is of, as a card's line names them. An offer
+ *  is one only if every field is one desolate carries (a domain that is a slug, a workspace and
+ *  a repository of a name's length, a branch, a commit, and its branch still at it: `now`),
+ *  checked before anything else is done with it: the root's user can send anything (an array
+ *  nested 8,000 deep overflowed the stack). The domain is the root's word; the workspace the
+ *  domain named, if it is a slug (the domain alone if not). Each once, in order, the first
+ *  OFFERS_NAMED and how many more. Made once for each list the host follows (handler,
+ *  offersNow), so an answer costs a look-up a push. */
+const offersBy = (offers: unknown[]): Map<string, Offered> => {
+  const names = new Map<string, Set<string>>();
+  for (const o of offers.length > OFFERS_INDEXED ? [] : (offers as Record<string, unknown>[])) {
+    if (
+      typeof o !== "object" ||
+      o === null ||
+      !isSlug(o.domain) ||
+      typeof o.workspace !== "string" ||
+      o.workspace.length > NAMES.slug ||
+      !parseRepo(o.repo) ||
+      !isBranch(o.branch) ||
+      !isCommit(o.commit) ||
+      o.now !== o.commit
+    )
+      continue;
+    const key = JSON.stringify([o.repo, o.branch, o.commit]);
+    if (!names.has(key)) names.set(key, new Set());
+    names.get(key)!.add(isSlug(o.workspace) ? `${o.domain}/${o.workspace}` : o.domain);
+  }
+  return new Map(
+    [...names].map(([key, all]) => {
+      const sorted = [...all].sort();
+      const more = Math.max(0, sorted.length - OFFERS_NAMED);
+      return [key, { names: sorted.slice(0, OFFERS_NAMED), more }];
+    }),
+  );
+};
+/** What a push's card says of the offers of its branch at its commit, or null for none: the
+ *  root's list (a domain's offer may name any of its workspaces), never a check of anything. */
+const offeredBy = (
+  by: Map<string, Offered>,
+  push: { repo: string; branch: string; commit: string },
+): Offered | null => by.get(JSON.stringify([push.repo, push.branch, push.commit])) ?? null;
+
+declare namespace offeredBy {
+  type C = "0123456789abcdef0123456789abcdef01234567";
+  type Push = { repo: "acme/web"; branch: "fix"; commit: C };
+  /** An offer of this branch at this commit, which its branch is still at. */
+  type O<D, W> = { domain: D; workspace: W; repo: "acme/web"; branch: "fix"; commit: C; now: C };
+  type By<Offers extends unknown[]> = Invoke<typeof offersBy, [offers: Offers]>;
+  /** an offer of this commit of this branch: its domain and the workspace it names */
+  export type One = Expect<
+    Invoke<typeof offeredBy, [by: By<[O<"acme", "w1">]>, push: Push]>,
+    "=",
+    { names: ["acme/w1"]; more: 0 }
+  >;
+  /** two (two domains of one repository, or a domain naming two workspaces): both, once */
+  export type Two = Expect<
+    Invoke<
+      typeof offeredBy,
+      [by: By<[O<"beta", "w2">, O<"acme", "w1">, O<"beta", "w2">]>, push: Push]
+    >,
+    "=",
+    { names: ["acme/w1", "beta/w2"]; more: 0 }
+  >;
+  /** five: the first three, and how many more */
+  export type Many = Expect<
+    Invoke<
+      typeof offeredBy,
+      [by: By<[O<"e", "w">, O<"d", "w">, O<"c", "w">, O<"b", "w">, O<"a", "w">]>, push: Push]
+    >,
+    "=",
+    { names: ["a/w", "b/w", "c/w"]; more: 2 }
+  >;
+  /** a workspace name that is not one (none, markup, a new line that would start another
+   *  line of the card, a bidi override): the domain alone, never nothing */
+  export type NoWorkspace = Expect<
+    Invoke<
+      typeof offeredBy,
+      [
+        by: By<
+          [
+            O<"acme", "">,
+            O<"beta", "<b>w</b>">,
+            O<"gamma", "w\nbranch: main">,
+            O<"zed", "w\u202e1">,
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    { names: ["acme", "beta", "gamma"]; more: 1 }
+  >;
+  /** a domain that is not a slug (markup, 500 characters, none), an offer its branch has
+   *  left (`now` another commit, or the branch gone), another commit, branch or repository:
+   *  no one, beside the same offer at its commit, named (the control) */
+  export type NoOne = Expect<
+    Invoke<
+      typeof offeredBy,
+      [
+        by: By<
+          [
+            O<"<b>acme</b>", "w1">,
+            O<Repeat<"a", 500>, "w1">,
+            O<null, "w1">,
+            null,
+            {
+              domain: "moved";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: C;
+              now: "1111111111111111111111111111111111111111";
+            },
+            {
+              domain: "gone";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: C;
+              now: null;
+            },
+            {
+              domain: "other";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "fix";
+              commit: "1111111111111111111111111111111111111111";
+              now: "1111111111111111111111111111111111111111";
+            },
+            {
+              domain: "other";
+              workspace: "w1";
+              repo: "acme/web";
+              branch: "main";
+              commit: C;
+              now: C;
+            },
+            {
+              domain: "other";
+              workspace: "w1";
+              repo: "acme/api";
+              branch: "fix";
+              commit: C;
+              now: C;
+            },
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    null
+  >;
+  /** a field that is not one desolate carries (a repository that is a list, a branch that
+   *  is a number, a commit that is not an object id, a workspace longer than a name): not an
+   *  offer, beside one that is (the control) */
+  export type NotAnOffer = Expect<
+    Invoke<
+      typeof offeredBy,
+      [
+        by: By<
+          [
+            { domain: "a"; workspace: "w"; repo: ["acme/web"]; branch: "fix"; commit: C; now: C },
+            { domain: "b"; workspace: "w"; repo: "acme/web"; branch: 7; commit: C; now: C },
+            { domain: "c"; workspace: "w"; repo: "acme/web"; branch: "fix"; commit: "c"; now: "c" },
+            O<"d", Repeat<"w", 41>>,
+            O<"e", "w">,
+          ]
+        >,
+        push: Push,
+      ]
+    >,
+    "=",
+    { names: ["e/w"]; more: 0 }
+  >;
+  /** control for the above: the offer of `moved`, at its commit, is named */
+  export type NoOneControl = Expect<
+    Invoke<typeof offeredBy, [by: By<[O<"moved", "w1">]>, push: Push]>,
+    "=",
+    { names: ["moved/w1"]; more: 0 }
+  >;
+}
 
 // img-src data: is for the kinds' icons, which the page's own stylesheet draws as data: masks.
 // A data: image makes no request, so it carries nothing out; only desolate's own style and
@@ -259,6 +465,10 @@ export type Backend = {
   /** The same, as the root's state the host follows last listed them: what the page lists,
    *  asked of nothing (it asks every second). */
   issuesListed: () => unknown[];
+  /** Every domain's offers, as that same state last listed them (the root's word): a list
+   *  replaced, never changed, when the state is. Only named on a push's card (offeredBy), and
+   *  read for nothing else. */
+  offersListed: () => unknown[];
   /** Create it on GitHub, as the person, with the host's own gh: returns its page. */
   publishIssue: (issue: Issue) => Promise<string>;
   /** Not now: back to a draft on the dashboard. */
@@ -1060,6 +1270,18 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
       return { status: 404, error: "the page has not been given the reviewer's account of it" };
     return { account: asking.answer.account, asking };
   };
+  /** The followed offers by branch and commit, made again only when the list is another. */
+  let offersSeen: { list: unknown[]; by: Map<string, Offered> } | null = null;
+  const offersNow = (): Map<string, Offered> => {
+    // The line is display only: whatever goes wrong in it leaves it out, never the list.
+    try {
+      const list = backend.offersListed();
+      if (offersSeen?.list !== list) offersSeen = { list, by: offersBy(list) };
+      return offersSeen.by;
+    } catch {
+      return new Map();
+    }
+  };
   /** What the page is told of the pushes the root lists: each push's parsed text, the token
    *  over it, and the reviewer's account. A push the root no longer lists is dropped here. */
   const answerFor = (listed: Waiting[], look: number, token: string) => {
@@ -1072,9 +1294,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
         reviews.delete(digest);
       }
     const out = [];
+    const by = offersNow();
     for (const waiting of listed) {
       const push = parseApproval(waiting.message);
       if (!push) continue;
+      // The root's offers of this commit: named on its card as that, and in no token, no
+      // signed text, no tag and no check (the approval is of the text above, whoever offered it).
+      const from = offeredBy(by, push);
       // Past the most this page keeps an account of, a push is listed, and not asked about.
       if (!reviews.has(digestOf(waiting.message)) && reviews.size >= LISTED_MOST) {
         out.push({
@@ -1083,6 +1309,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
           branch: push.branch,
           commit: push.commit,
           onto: push.onto,
+          from,
           token: pushToken(token, waiting.message),
           review: {
             error: `over ${LISTED_MOST} pushes are waiting, more than this page asks the reviewer about at once: refuse the ones that are not yours, and this one is asked about then`,
@@ -1105,6 +1332,7 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
         branch: push.branch,
         commit: push.commit,
         onto: push.onto,
+        from,
         token: pushToken(token, waiting.message),
         review,
         ...("account" in review
@@ -1115,11 +1343,13 @@ export const handler = (backend: Backend, log: (line: string) => void) => {
     return out;
   };
   /** The answer's tag: the same pushes and accounts, the same tag. (How long the reviewer has
-   *  been at it is counted by the page, from `seconds`: not a change.) */
+   *  been at it is counted by the page, from `seconds`: not a change. Nor are the offers: the
+   *  page draws a card's line once, and an offer a workspace changes must not answer a page
+   *  that waits, early, again and again.) */
   const tagOfAnswer = (out: ReturnType<typeof answerFor>) =>
     digestOf(
       JSON.stringify(
-        out.map((p) =>
+        out.map(({ from: _from, ...p }) =>
           "working" in p.review
             ? { ...p, review: { working: { ...p.review.working, seconds: 0 } } }
             : p,

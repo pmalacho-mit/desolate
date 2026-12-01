@@ -119,6 +119,7 @@ import type {
   pusherLogCut,
   pusherLogLong,
   pusherLogRotated,
+  pusherLogRotatedReading,
   pusherSessions,
   refusedAs,
   saidOf,
@@ -876,8 +877,12 @@ declare namespace carrying {
 }
 
 /** What the daemon keeps of the root's state it follows (followState): the issues waiting, for
- *  the approval page's list. */
-const followed: { issues: NonNullable<Answer<"stated.state">["state"]["issues"]> } = { issues: [] };
+ *  the approval page's list, and the offers, for who offered a push its card shows. */
+type Followed = Answer<"stated.state">["state"];
+const followed: {
+  issues: NonNullable<Followed["issues"]>;
+  offers: NonNullable<Followed["offers"]>;
+} = { issues: [], offers: [] };
 /** `desolate events` (events.ts): every event the daemon learns of, for whoever listens. */
 const events = hub();
 /** A listener on the hub; the pusher's log is followed while any listens (pusherFollower). */
@@ -941,6 +946,7 @@ const approvalBackend = (): ApprovalBackend => {
         (i) => i.state === "approving",
       ),
     issuesListed: () => followed.issues.filter((i) => i.state === "approving"),
+    offersListed: () => followed.offers,
     publishIssue: async (issue) => {
       const url = await (await import("./issues.ts")).publish(issue);
       events.publish(events.host("issue-published", { repo: issue.repo, id: issue.id, url }));
@@ -1597,7 +1603,9 @@ const pusherLog = {
  *  offset. Woken by its folder's changes (inotify, on the root's own disk), never by a clock;
  *  it ends when the Mac's end does. A log renamed aside (the root's log writer renames it to
  *  `.1` and begins another) is read to its end there first, a line it cut joined to the rest
- *  of it in the new file, then the new one from its start: no word lost or said twice. A log
+ *  of it in the new file, then the new one from its start: no word lost or said twice. Each
+ *  file is read through the descriptor it was looked at by (opened): opened by its name again,
+ *  a rotation in between had the next file read at this one's offset, or none found. A log
  *  cut shorter, or one gone from both names and made again: the next `gen`, from its start (a
  *  log not there when it starts: from the start of the first one made). A line past the
  *  longest is skipped to its end, said once (`skipped`). */
@@ -1605,7 +1613,8 @@ export const PUSHER_WATCH = `const fs = require("fs"), path = require("path");
 const [, file, rotated, most] = process.argv;
 let gen = 0, inode = "", offset = 0, carry = Buffer.alloc(0), skipping = false;
 const say = (said) => process.stdout.write(JSON.stringify(said) + "\\n");
-const stat = (name) => { try { return fs.statSync(name); } catch { return null; } };
+const opened = (name) => { try { const fd = fs.openSync(name, "r"); return { fd, ...fs.fstatSync(fd) }; } catch { return null; } };
+const shut = (opened) => opened && fs.closeSync(opened.fd);
 const take = (bytes) => {
   let start = 0;
   for (let nl = bytes.indexOf(10); nl >= 0; start = nl + 1, nl = bytes.indexOf(10, start)) {
@@ -1619,31 +1628,31 @@ const take = (bytes) => {
   if (carry.length > Number(most)) { carry = Buffer.alloc(0); skipping = true; say({ skipped: true }); }
   offset += bytes.length;
 };
-const drain = (name, size) => {
-  const fd = fs.openSync(name, "r");
-  try {
-    while (offset < size) {
-      const bytes = Buffer.alloc(Math.min(size - offset, 1048576));
-      const got = fs.readSync(fd, bytes, 0, bytes.length, offset);
-      if (got === 0) break;
-      take(bytes.subarray(0, got));
-    }
-  } finally { fs.closeSync(fd); }
+const drain = ({ fd, size }) => {
+  while (offset < size) {
+    const bytes = Buffer.alloc(Math.min(size - offset, 1048576));
+    const got = fs.readSync(fd, bytes, 0, bytes.length, offset);
+    if (got === 0) break;
+    take(bytes.subarray(0, got));
+  }
 };
 const follow = () => {
-  const now = stat(file);
-  if (!inode) {
-    if (!now) return void (inode = "-");
-    return say({ gen, inode: (inode = String(now.ino)), end: (offset = now.size) });
-  }
-  if (!now || String(now.ino) !== inode) {
-    const old = stat(rotated);
-    if (old && String(old.ino) === inode && old.size > offset) drain(rotated, old.size);
-    if (!now) return;
-    [gen, inode, offset] = [gen + 1, String(now.ino), 0];
-  }
-  if (now.size < offset) [gen, offset, carry, skipping] = [gen + 1, 0, Buffer.alloc(0), false];
-  if (now.size > offset) drain(file, now.size);
+  const now = opened(file);
+  try {
+    if (!inode) {
+      if (!now) return void (inode = "-");
+      return say({ gen, inode: (inode = String(now.ino)), end: (offset = now.size) });
+    }
+    if (!now || String(now.ino) !== inode) {
+      const old = opened(rotated);
+      if (old && String(old.ino) === inode && old.size > offset) drain(old);
+      shut(old);
+      if (!now) return;
+      [gen, inode, offset] = [gen + 1, String(now.ino), 0];
+    }
+    if (now.size < offset) [gen, offset, carry, skipping] = [gen + 1, 0, Buffer.alloc(0), false];
+    if (now.size > offset) drain(now);
+  } finally { shut(now); }
 };
 fs.watch(path.dirname(file), (_, name) => (!name || name === path.basename(file) || name === path.basename(rotated)) && follow());
 let rest = "";
@@ -1664,9 +1673,11 @@ process.stdout.on("error", () => process.exit(0));
 
 declare namespace PUSHER_WATCH {
   /** run on a log here: where it ends at once; each whole line once, in order, with its file,
-   *  its generation and where it ends; a line cut by a rotation joined whole; a line written
-   *  and the log rotated again before it was read, read from `.1` (the control: without `.1`
-   *  to read, the cut part and that line are lost); and it ends with its input */
+   *  its generation and where it ends; the log rotated while none runs, and the next told where
+   *  the last left off (as the daemon opens a session again): a line cut by a rotation joined
+   *  whole; a line written and the log rotated again before it was read, read from `.1` (the
+   *  control: without `.1` to read, the cut part and that line are lost); and it ends with its
+   *  input */
   export type Rotations = Expect<
     Invoke<typeof pusherLogRotated, [program: typeof PUSHER_WATCH]>,
     "=",
@@ -1680,6 +1691,18 @@ declare namespace PUSHER_WATCH {
       ];
       withoutRotated: ["one", "o", "four"];
       ended: 0;
+    }
+  >;
+  /** the log rotated while the program reads `.1`, after it looked at the log and before it
+   *  read it: the file it looked at is read to its end, then the next from its start (opened
+   *  again by its name, the next file was read at the last one's offset: "old" lost, and
+   *  "nextnext" said) */
+  export type RotatedReading = Expect<
+    Invoke<typeof pusherLogRotatedReading, [program: typeof PUSHER_WATCH, lines: 20000]>,
+    "=",
+    {
+      read: 20000;
+      then: [{ line: "old"; gen: 1; end: 4 }, { line: "next"; gen: 2; end: 5 }];
     }
   >;
   /** a log not there when it starts: a mark is still said, and the log made after it is read
@@ -2863,6 +2886,7 @@ const serving = async () => {
           for (const entry of entries.values()) entry.watch?.write(watchLine(entry));
         before = state;
         followed.issues = state.issues ?? [];
+        followed.offers = state.offers ?? [];
         tag = next;
         // At most four looks a second, whatever the root's user's service answers.
         await sleep(250);
