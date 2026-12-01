@@ -80,8 +80,10 @@ fi
 
 # 4. Claude's first-run questions, answered: its onboarding (a theme picker) and whether to
 #    trust the folder. Left unanswered, a Claude started with nobody attached waits at the
-#    first one, forever. They live in the container's ~/.claude.json.
-desolate exec "$w" ${at[@]+"${at[@]}"} -- /desolate/bin/node -e '
+#    first one, forever. They live in the workspace's ~/.claude.json. The node is chosen as
+#    workspace/desolate chooses it: the VM's, which a devcontainer has at /desolate/bin/node
+#    (its image may have none), and a workspace with no devcontainer has on its PATH.
+desolate exec "$w" ${at[@]+"${at[@]}"} -- sh -c 'NODE=node; [ -x /desolate/bin/node ] && NODE=/desolate/bin/node; exec "$NODE" -e "$1"' sh '
   const fs = require("fs"), file = require("os").homedir() + "/.claude.json";
   let c = {}; try { c = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
   c.hasCompletedOnboarding = true; c.theme = c.theme || "dark"; c.projects = c.projects || {};

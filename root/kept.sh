@@ -52,6 +52,10 @@ if [ "$1" = log ]; then
     umask 027
     export LC_ALL=C
     : >>"$file"
+    # 0640 whoever made it: the umask gives a new file that, and leaves a file that was there
+    # as it was. The file before it too, if it was moved before its mode was set. A file not
+    # there, or not this user's to change, is left as it is: the writer goes on.
+    chmod 0640 "$file" "$file.1"
     size=$(wc -c <"$file") || size=0
     while :; do
       [ "$size" -lt "$MOST" ] || { mv -f "$file" "$file.1"; size=0; }
