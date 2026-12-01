@@ -32,8 +32,8 @@ desolate domain desolate size --cpus 6 --memory 16g --disk 60g     # T2 runs a s
   `mitdesolate`, with push but not admin), add `--keys-by-hand`. It prints the two public keys;
   the owner adds them under Settings, then Deploy keys (the write one with "Allow write
   access"); then run the same command again.
-- Claude: `desolate domain desolate secret set CLAUDE-OAUTH ...` as in [agents.md](agents.md),
-  or let `recipes/claude.sh` copy it from another domain.
+- Claude: `recipes/claude.sh` copies the token from another domain, or asks for it the first
+  time it runs in your terminal ([agents.md](agents.md)).
 
 The repository's own devcontainer gives the workspace what the tests need: Node, Python,
 docker-outside-of-docker (the VM's Docker, which T2 drives), git-lfs, and

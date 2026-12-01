@@ -173,15 +173,12 @@ without your approval, unless its domain holds a forge token as a secret (the
 
 ## Claude Code, start to finish
 
-Once, for the stack (a Pro, Max, Team or Enterprise subscription):
-
-```bash
-claude setup-token        # Claude Code on your Mac prints a long-lived token
-desolate domain you--app secret set CLAUDE-OAUTH --hosts api.anthropic.com --headers authorization
-                          # paste the token; it is held in the root VM, never in a workspace
-```
-
-Each task: `recipes/claude.sh you--app "<what to do>"`. What the recipe does, and why:
+Each task: `recipes/claude.sh you--app "<what to do>"`. It needs a Pro, Max, Team or Enterprise
+subscription: the first time it runs in your terminal, it asks you to paste a token, which
+`claude setup-token` prints (Claude Code on your Mac, in another terminal). The token is held
+in the root VM, never in a workspace. To set or replace it yourself:
+`desolate domain you--app secret set CLAUDE-OAUTH --hosts api.anthropic.com --headers authorization`.
+What the recipe does, and why:
 
 - **The token stays out of the workspace.** The agent's environment holds
   `CLAUDE_CODE_OAUTH_TOKEN=CLAUDE-OAUTH`, a name; the workspace's proxy writes the token into
@@ -207,7 +204,8 @@ With an API key instead of a subscription: a secret on the header `x-api-key`, a
 a stand-in token: Claude installed into the domain's cache, its first run answered, started in
 auto mode on its task, the token substituted on the way to api.anthropic.com, and Anthropic
 answering that the token is invalid, as it should for a stand-in. If yours says `Please run
-/login`, the token is wrong or expired: run `claude setup-token` again and `secret set` it again.
+/login`, the token is wrong or expired: run `claude setup-token` again and `secret set` it again,
+in each domain that holds a copy (`desolate domain <d> secret list`).
 
 ## Issues to agents: `recipes/issues.sh`
 

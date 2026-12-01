@@ -291,10 +291,12 @@ desolate agent attach you--app/greet                # your terminal on it; Ctrl-
 
 and its **recipes** ([`recipes/`](../recipes/README.md)) put the steps for a whole task in
 one script you can read: a workspace on its own branch, the agent, and what to tell it. For
-Claude Code, once (a subscription token, held in the root VM and never in a workspace):
+Claude Code, a subscription token, held in the root VM and never in a workspace: the first time
+you run the recipe below in your terminal, it asks you to paste one, which `claude
+setup-token` prints (on your Mac, in another terminal); other domains get a copy. To set or
+replace it yourself:
 
 ```bash
-claude setup-token        # on your Mac
 desolate domain you--app secret set CLAUDE-OAUTH --hosts api.anthropic.com --headers authorization   # paste it
 ```
 

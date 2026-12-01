@@ -412,39 +412,80 @@ exec sleep 3600
     const orders =
       "First read /desolate/release/AGENTS.md: this is a desolate workspace.\nWork until it is done and seen to work.";
 
-    // No domain holds the token: refused before anything, with the two commands that mend it.
+    // The recipe at a terminal, as a person runs it: on a pseudo-terminal (lib/person.py),
+    // typing `answer` and Enter when `secret set` asks for the token.
+    const atTerminal = (answer: string, ...args: string[]) => {
+      const ran = spawnSync(
+        "python3",
+        [
+          path.join(REPO_ROOT, "tests", "v3", "lib", "person.py"),
+          "Paste the value of CLAUDE-OAUTH",
+          answer,
+          "--",
+          path.join(REPO_ROOT, "release", "recipes", "claude.sh"),
+          ...args,
+        ],
+        { env: stack.env, encoding: "utf8", timeout: 10 * 60_000, killSignal: "SIGKILL" },
+      );
+      return { code: ran.status ?? 1, said: ran.stdout + ran.stderr };
+    };
+    const held = () =>
+      (
+        JSON.parse(stack.quiet("domain", "dev", "secret", "list", "--json").stdout) as {
+          name: string;
+          hosts: string[];
+          headers: string[] | null;
+        }[]
+      )
+        .filter((s) => s.name === "CLAUDE-OAUTH")
+        .map(({ name, hosts, headers }) => ({ name, hosts, headers }));
+    const made = () =>
+      (
+        JSON.parse(stack.quiet("list", "dev", "--json").stdout) as {
+          workspaces: { workspace: string }[];
+        }[]
+      )[0]!.workspaces.map((w) => w.workspace);
+
+    // No domain holds the token, and no terminal to ask on: refused before anything, saying
+    // both ways to mend it.
     const refused = recipe("dev", "Greet the user by name", "--name", "w1", "--existing");
     assert.equal(refused.code, 1, refused.stderr);
     assert.match(
       refused.stderr,
-      /^no domain holds CLAUDE-OAUTH\. Once, on this Mac: claude setup-token, then\n {2}desolate domain dev secret set CLAUDE-OAUTH --hosts api\.anthropic\.com --headers authorization\n$/m,
+      /^no domain holds CLAUDE-OAUTH\. Run this recipe in a terminal and it asks for the token \(claude setup-token on this Mac prints one\), or:\n {2}desolate domain dev secret set CLAUDE-OAUTH --hosts api\.anthropic\.com --headers authorization\n$/m,
     );
     assert.ok(!stack.quiet("agent", "list", "dev/w1").stdout.includes("claude"));
+    assert.deepEqual(held(), [], "nothing was asked, and nothing set");
 
-    // The token, as a person sets it; Claude on the workspace's PATH, as a project's
-    // devcontainer feature would put it.
-    const set = spawnSync(
-      path.join(REPO_ROOT, "release", "cli.sh"),
-      ["domain", "dev", "secret", "set", "CLAUDE-OAUTH"].concat([
-        "--hosts",
-        "api.anthropic.com",
-        "--headers",
-        "authorization",
-      ]),
-      { env: stack.env, input: `${VALUE}\n`, encoding: "utf8" },
+    // At a terminal, the person presses Enter with nothing pasted: `secret set` refuses, and
+    // the recipe stops there. No secret, no workspace, no agent.
+    const empty = atTerminal("", "dev", "Say nothing", "--name", "c-empty");
+    assert.notEqual(empty.code, 0, empty.said);
+    assert.match(
+      empty.said,
+      /^no domain holds a Claude token \(CLAUDE-OAUTH\) yet\. In another terminal on this Mac, claude setup-token prints one \(for a Pro, Max, Team or Enterprise subscription\)\.\nPaste the value of CLAUDE-OAUTH and press Enter \(it is not shown\): /m,
     );
-    assert.equal(set.status, 0, set.stderr);
+    assert.deepEqual(held(), [], "an empty paste sets nothing");
+    assert.ok(!made().includes("c-empty"), "no workspace was made");
+    assert.doesNotMatch(empty.said, /Claude is working on it/);
+    assert.ok(!stack.quiet("agent", "list", "dev").stdout.includes("claude"), "no agent");
+
+    // Claude on the workspace's PATH, as a project's devcontainer feature would put it; then
+    // the recipe at a terminal: it asks, the person pastes the token, and it goes on.
     const put = stack.inVm(
       vmOf("dev/w1"),
       ["sh", "-c", "cat >/usr/local/bin/claude && chmod 0755 /usr/local/bin/claude"],
       { root: true, input: standIn },
     );
     assert.equal(put.code, 0, put.stderr);
-
-    const existing = recipe("dev", "Greet the user by name", "--name", "w1", "--existing");
-    assert.equal(existing.code, 0, existing.stderr);
-    assert.match(existing.stdout, /^dev\/w1: Claude is working on it\.\n/m);
-    assert.doesNotMatch(existing.stdout, /installing/, "Claude was there: nothing is installed");
+    const asked = atTerminal(VALUE, "dev", "Greet the user by name", "--name", "w1", "--existing");
+    assert.equal(asked.code, 0, asked.said);
+    assert.deepEqual(held(), [
+      { name: "CLAUDE-OAUTH", hosts: ["api.anthropic.com"], headers: ["authorization"] },
+    ]);
+    assert.ok(!asked.said.includes(VALUE), "the value is not shown, nor printed by the recipe");
+    assert.match(asked.said, /^dev\/w1: Claude is working on it\.\n/m);
+    assert.doesNotMatch(asked.said, /installing/, "Claude was there: nothing is installed");
     const one = await claudeIn("dev/w1");
     assert.equal(one.state, "running");
     assert.deepEqual(one.given.args.slice(0, 2), ["--permission-mode", "auto"]);

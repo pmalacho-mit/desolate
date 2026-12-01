@@ -5,11 +5,11 @@
 #   release/recipes/claude.sh <domain> "<what to do>" --name <w> --existing [--checkout <owner/repo>]
 #       (in a workspace you have already made: Claude only)
 #
-# Once, before: a subscription token (Pro, Max, Team or Enterprise), kept in the root VM as a
+# It needs a subscription token (Pro, Max, Team or Enterprise), kept in the root VM as a
 # domain secret. A workspace only ever holds its NAME; its proxy puts the value in on the way
-# to api.anthropic.com.
+# to api.anthropic.com. The first run on a terminal asks for it (`claude setup-token` on the
+# Mac prints one); a domain without it later gets a copy. To set or replace it yourself:
 #
-#   claude setup-token                    # on the Mac: prints the token
 #   desolate domain <domain> secret set CLAUDE-OAUTH --hosts api.anthropic.com --headers authorization
 #
 # This is agent.sh with three steps before the agent starts: the token, Claude itself, and
@@ -25,7 +25,9 @@ shift 2
 SECRET=CLAUDE-OAUTH
 
 # 1. The token. The domain holds it, or it is copied from a domain that does. The copy
-#    happens inside the root VM: the value comes nowhere near this Mac's terminal.
+#    happens inside the root VM: the value comes nowhere near this Mac's terminal. When no
+#    domain holds it, `secret set` asks the person, reading the terminal itself, so the
+#    value never passes through this script; with no terminal to ask on, nothing is made.
 holds() { desolate domain "$1" secret list --json | jq -e --arg s "$SECRET" 'any(.[]; .name == $s)' >/dev/null; }
 if ! holds "$domain"; then
   from=''
@@ -33,12 +35,16 @@ if ! holds "$domain"; then
     [[ $d =~ ^[a-z0-9-]+$ ]] || continue
     if [ "$d" != "$domain" ] && holds "$d"; then from=$d; break; fi
   done
-  if [ -z "$from" ]; then
-    echo "no domain holds $SECRET. Once, on this Mac: claude setup-token, then" >&2
+  if [ -n "$from" ]; then
+    desolate domain "$domain" secret copy "$SECRET" --from "$from"
+  elif [ -t 0 ]; then
+    echo "no domain holds a Claude token ($SECRET) yet. In another terminal on this Mac, claude setup-token prints one (for a Pro, Max, Team or Enterprise subscription)." >&2
+    desolate domain "$domain" secret set "$SECRET" --hosts api.anthropic.com --headers authorization
+  else
+    echo "no domain holds $SECRET. Run this recipe in a terminal and it asks for the token (claude setup-token on this Mac prints one), or:" >&2
     echo "  desolate domain $domain secret set $SECRET --hosts api.anthropic.com --headers authorization" >&2
     exit 1
   fi
-  desolate domain "$domain" secret copy "$SECRET" --from "$from"
 fi
 
 # 2. The workspace, as for any task (agent.sh's steps 1 and 2; its options are agent.sh's;
