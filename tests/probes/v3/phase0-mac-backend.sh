@@ -148,7 +148,8 @@ g $WS bash -c 'mkdir -p /tmp/www && echo inside >/tmp/www/who && cd /tmp/www && 
 sleep 1
 CFG=$HOME/.lima/$WS/ssh.config
 dial() { printf 'GET /who HTTP/1.0\r\n\r\n' | ssh -F "$CFG" "lima-$WS" -W 127.0.0.1:8000 2>>"$RAW" | tail -1; }
-[ "$(dial)" = inside ]; check C "ssh -W into the guest's 127.0.0.1:8000 returns the page" ok $?
+if [ "$(dial)" = inside ]; then dialed=0; else dialed=1; fi
+check C "ssh -W into the guest's 127.0.0.1:8000 returns the page" ok $dialed
 t0=$(now); n=0; while [ $n -lt 20 ]; do dial >/dev/null; n=$((n + 1)); done
 rec C "20 sequential streams over ssh -W" "$(since "$t0") s total"
 t0=$(now); n=0; while [ $n -lt 20 ]; do dial >"$WORK/c$n.out" & n=$((n + 1)); done; wait

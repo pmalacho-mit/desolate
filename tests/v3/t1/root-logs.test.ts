@@ -84,48 +84,71 @@ describe("T1 a domain's refusals in rootd's log", () => {
 
 describe("T1 kept.sh log: every log on the root VM's disk is held to its bound", () => {
   const MOST = 16 * 1024 * 1024;
-  /** `bytes` of 100-byte lines through `kept.sh log <file> cat`, and the log once its
-   *  writer has ended (its last line is there). */
-  const flood = async (bytes: number) => {
-    const log = path.join(work, `flood-${bytes}.log`);
+  /** `bytes` of 100-byte lines through `kept.sh log <name> cat`, its dd the first in `PATH`,
+   *  and the log and the file before it once the writer has ended. */
+  const flood = (bytes: number, name: string, PATH = process.env.PATH) => {
+    const log = path.join(work, name);
     const line = `${"x".repeat(90)} ${String(bytes).padStart(8, "0")}\n`;
     const last = `the last line of ${bytes}\n`;
     const input = Buffer.from(line.repeat(Math.floor(bytes / line.length)) + last);
+    // A fourth pipe, which the writer and each of its dd hold as cat does: spawnSync returns
+    // once every holder has ended, so the writer has written and moved all it will. Its last
+    // line in the log is no sign of that: a dd whose 64th read was that line, the file then at
+    // its bound, is followed by one more move, and the log is begun again empty.
     const run = spawnSync("bash", [KEPT, "log", log, "cat"], {
       input,
-      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, PATH },
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     assert.equal(run.status, 0, String(run.stderr));
-    // The writer ends after cat does: its last line is the sign.
-    await until(
-      () => fs.existsSync(log) && fs.readFileSync(log, "utf8").endsWith(last),
-      "the last line",
-    );
-    const size = (name: string) => (fs.existsSync(name) ? fs.statSync(name).size : 0);
+    const read = (name: string) => (fs.existsSync(name) ? fs.readFileSync(name) : Buffer.alloc(0));
     return {
       input,
-      log,
-      now: size(log),
-      before: size(`${log}.1`),
+      now: read(log),
+      before: read(`${log}.1`),
       mode: fs.statSync(log).mode & 0o777,
     };
   };
 
   // The size is checked between two runs of one dd, each at most 64 reads of 64 KiB.
   const BOUND = MOST + 64 * 65536;
-  it("50 MiB into it keeps at most twice 20 MiB: the newest, and the file before it", async () => {
-    const { input, now, before, mode } = await flood(50 * 1024 * 1024);
+  /** At most twice 20 MiB kept, and what is kept is the input's end, whole: the file before,
+   *  then the newest (empty when the writer's last read put it at its bound and it was moved). */
+  const heldToBound = ({ input, now, before }: ReturnType<typeof flood>) => {
     assert.ok(input.length > 2 * BOUND);
-    assert.ok(now <= BOUND && before <= BOUND, `${now} and ${before}`);
-    assert.ok(now > 0 && before >= MOST);
+    assert.ok(now.length <= BOUND && before.length <= BOUND, `${now.length} and ${before.length}`);
+    const kept = Buffer.concat([before, now]);
+    assert.ok(before.length >= MOST && kept.equals(input.subarray(input.length - kept.length)));
+  };
+  it("50 MiB into it keeps at most twice 20 MiB: the newest, and the file before it", () => {
+    const flooded = flood(50 * 1024 * 1024, "flood.log");
+    heldToBound(flooded);
     // Read by root only, and by the group it was made in (start.sh's root logs: 0640).
-    assert.equal(mode, 0o640);
+    assert.equal(flooded.mode, 0o640);
   });
 
-  it("under its bound, every byte is kept as it came (the control)", async () => {
-    const { input, log, before } = await flood(1024 * 1024);
-    assert.equal(before, 0);
-    assert.ok(fs.readFileSync(log).equals(input));
+  it("and through a dd that says GNU's warning of a short read before its count", () => {
+    // GNU dd (the root VM's), given count= and a read that came short, says so before its
+    // count: "dd: warning: partial read (8192 bytes); suggest iflag=fullblock". That number
+    // taken for the count, the log was never moved: all 50 MiB in one file (coreutils 9.1,
+    // whose pipe reads came short). BSD dd never says it, so this dd says it on every run.
+    const gnu = path.join(work, "gnu-dd");
+    fs.mkdirSync(gnu);
+    fs.writeFileSync(
+      path.join(gnu, "dd"),
+      `#!/bin/bash
+echo "dd: warning: partial read (8192 bytes); suggest iflag=fullblock" >&2
+PATH=\${PATH#*:} exec dd "$@"
+`,
+      { mode: 0o755 },
+    );
+    heldToBound(flood(50 * 1024 * 1024, "gnu.log", `${gnu}:${process.env.PATH}`));
+  });
+
+  it("under its bound, every byte is kept as it came (the control)", () => {
+    const { input, now, before } = flood(1024 * 1024, "under.log");
+    assert.equal(before.length, 0);
+    assert.ok(now.equals(input));
   });
 
   /** What is in the log half a second after the service wrote its first line, and after its
@@ -154,15 +177,13 @@ describe("T1 kept.sh log: every log on the root VM's disk is held to its bound",
     assert.deepEqual(await asItComes(log, `| bash ${KEPT} log "$1" cat`), ["one\n", "one\ntwo\n"]);
   });
 
-  it("the control: through head -c (the writer before), a line waits for head to end", async () => {
-    // BSD head (this Mac's) holds its output as GNU head (the root VM's) does, so this shows
-    // the test would see a writer that holds a line; it cannot show GNU dd's own behaviour,
-    // which T2 01-root does.
+  it("the control: through sort, which holds every line until its input ends, a line waits", async () => {
+    // A writer that holds a line wherever this runs, so the test would see one; head -c is
+    // not that everywhere (BSD's and GNU's hold their output; the head of GitHub's Ubuntu
+    // 26.04 runner wrote each line through). It cannot show GNU dd's own behaviour, which T2
+    // 01-root does.
     const log = path.join(work, "held.log");
-    assert.deepEqual(
-      await asItComes(log, `| { head -c 16777216 | tee -a "$1" | wc -c >/dev/null; }`),
-      ["", ""],
-    );
+    assert.deepEqual(await asItComes(log, `| sort >>"$1"`), ["", ""]);
   });
 });
 

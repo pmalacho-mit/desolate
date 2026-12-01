@@ -493,16 +493,17 @@ export const withdraw = (domain: string, repo: string, branch: string, commit?: 
     ),
   );
 declare namespace withdraw {
-  /** eight processes withdrawing 25 offers each at once leave none behind: one change at a
-   *  time (main had 154 of 200 left) */
+  /** two processes withdrawing 25 offers each at once leave none behind: one change at a
+   *  time (each change unlocked left 10 to 24 of the 50; eight processes showed no more, and
+   *  took 2 s on an M1 Max and past 5 s on a 3-core runner) */
   export type AtOnce = Given<
     Invoke<typeof emptyRoot>,
-    Expect<Invoke<typeof withdrawnAtOnce, [takers: 8, each: 25, locked: true]>, "=", 0>
+    Expect<Invoke<typeof withdrawnAtOnce, [takers: 2, each: 25, locked: true]>, "=", 0>
   >;
   /** the control: the same with no lock, as offers.json was written, leaves some */
   export type Unlocked = Given<
     Invoke<typeof emptyRoot>,
-    Expect<Invoke<typeof withdrawnAtOnce, [takers: 8, each: 25, locked: false]>, ">", 0>
+    Expect<Invoke<typeof withdrawnAtOnce, [takers: 2, each: 25, locked: false]>, ">", 0>
   >;
 }
 
