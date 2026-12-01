@@ -595,7 +595,10 @@ const pusherLogRun = async (
   if (begun !== null) fs.writeFileSync(file, begun);
   const said: Record<string, unknown>[] = [];
   const heard = new Set<() => void>();
+  // Whether the program now running has said anything: it has read where to start.
+  let spoke = false;
   const start = (from: Record<string, unknown>) => {
+    spoke = false;
     const child = spawn(
       process.execPath,
       ["-e", program, file, path.join(dir, rotatedName), most],
@@ -611,19 +614,34 @@ const pusherLogRun = async (
       for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
         said.push(JSON.parse(rest.slice(0, end)) as Record<string, unknown>);
         rest = rest.slice(end + 1);
+        spoke = true;
       }
       for (const check of heard) check();
     });
     child.stdin.write(`${JSON.stringify(from)}\n`);
     return child;
   };
-  /** Until it has said `count` in all (or what `count` looks for), or 5 s. */
+  /** Until it has said `count` in all (or what `count` looks for), or 5 s. While it waits, once
+   *  the program has said anything, the log's times are touched every 50 ms, nothing written:
+   *  on macOS fs.watch hears a folder only once FSEvents has started, on a thread of its own,
+   *  after fs.watch returned (3 to 77 ms later with two busy cores, measured), and a change made
+   *  before that is never heard: the program slept on, and the test waited out Vitest's 5 s.
+   *  The touch reaches the program only through its watch, as a write does. (Not before it has
+   *  spoken: woken before it read where to start, it says where the log ends, unasked.) */
   const until = (count: number | ((said: Record<string, unknown>[]) => boolean)) =>
     new Promise<void>((resolve) => {
-      const done = () => (clearTimeout(timer), heard.delete(check), resolve());
+      const done = () => (
+        clearTimeout(timer),
+        clearInterval(touch),
+        heard.delete(check),
+        resolve()
+      );
       const check = () =>
         void ((typeof count === "number" ? said.length >= count : count(said)) && done());
       const timer = setTimeout(done, 5000);
+      const touch = setInterval(() => {
+        if (spoke && fs.existsSync(file)) fs.utimesSync(file, new Date(), new Date());
+      }, 50);
       heard.add(check);
       check();
     });
@@ -801,7 +819,8 @@ export const pusherSessions = async (
 };
 
 /** The program on no log: a mark at once; then the log made ("a\n"); then, paused, cut and
- *  written shorter ("b"), and the line ended. The mark, and the lines with their generations. */
+ *  written shorter ("b"), and the line ended once the next has read it (a second mark). The
+ *  first mark, and the lines with their generations. */
 export const pusherLogCut = async (program: string) => {
   const run = await pusherLogRun(program, undefined, undefined, null as never);
   run.ask({ mark: 1 });
@@ -811,13 +830,14 @@ export const pusherLogCut = async (program: string) => {
   await run.stop();
   fs.writeFileSync(run.file, "b");
   run.go();
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  fs.appendFileSync(run.file, "\n");
+  run.ask({ mark: 2 });
   await run.until(3);
+  fs.appendFileSync(run.file, "\n");
+  await run.until(4);
   await run.end();
   return {
     mark: run.said[0],
-    lines: run.said.slice(1).map((s) => ({ line: s.line, gen: s.gen, end: s.end })),
+    lines: run.said.flatMap((s) => ("line" in s ? [{ line: s.line, gen: s.gen, end: s.end }] : [])),
   };
 };
 
