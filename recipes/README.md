@@ -8,7 +8,7 @@ own. The workspace is the protection, whatever runs in it.
 | Recipe | What it does |
 |---|---|
 | [`agent.sh`](agent.sh) | a workspace for one task, on its own branch, and any program kept running on it, given the task: a coding agent, a long test run, a script |
-| [`claude.sh`](claude.sh) | the same, with Claude Code: the subscription token as a domain secret, Claude installed if the project has none, its first-run questions answered |
+| [`claude.sh`](claude.sh) | the same, with Claude Code: the subscription token as a domain secret (asked for once, on a terminal), Claude installed if the project has none, its first-run questions answered |
 | [`issues.sh`](issues.sh) | GitHub issues with a label, each in a workspace of its own with an agent, in parallel; stopped when the issue is closed |
 | [`suede.sh`](suede.sh) | after a push to a project's default branch, an agent asked whether its changes to a vendored suede dependency belong upstream |
 | [`echo-agent.sh`](echo-agent.sh) | a stand-in agent, with no AI: it writes its task down, commits, and offers the branch. For trying the others |
