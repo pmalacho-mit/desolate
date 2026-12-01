@@ -658,7 +658,7 @@ describe("T2 phase 1: the root VM", () => {
       ],
       { root: true },
     );
-    const [now, before] = flooded.stdout.trim().split(" ").map(Number);
+    const [now = NaN, before = NaN] = flooded.stdout.trim().split(" ").map(Number);
     const MOST = 16 * 1024 * 1024;
     const BOUND = MOST + 64 * 65536;
     assert.ok(now <= BOUND && before >= MOST && before <= BOUND, flooded.stdout + flooded.stderr);
