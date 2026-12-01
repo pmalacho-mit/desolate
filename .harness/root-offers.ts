@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatApproval } from "../shared/approval.ts";
+import { onTestFinished } from "./vitest.ts";
 import { fileURLToPath } from "node:url";
 
 const OFFERS_TS = path.join(
@@ -14,10 +15,10 @@ const OFFERS_TS = path.join(
 );
 const NODE = ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e"];
 
-/** 200 offers of the domain `acme`, then `takers` processes at once each withdrawing `each` of
- *  them: through offers.ts (`locked`), or, the control, by reading offers.json and writing it
- *  back with no lock, as every writer did before. They start together (each waits for a
- *  file). Answers how many offers are left: none, when no change was lost. */
+/** `takers` times `each` offers of the domain `acme`, then `takers` processes at once each
+ *  withdrawing `each` of them: through offers.ts (`locked`), or, the control, by reading
+ *  offers.json and writing it back with no lock, as every writer did before. They start
+ *  together (each waits for a file). Answers how many offers are left: none, when no change was lost. */
 export const withdrawnAtOnce = async (takers: number, each: number, locked: boolean) => {
   const file = path.join(process.env.DESOLATE_ROOT_DOMAINS!, "acme", "offers.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -54,6 +55,8 @@ export const withdrawnAtOnce = async (takers: number, each: number, locked: bool
       [...NODE, code, JSON.stringify([taker, each, locked, file, go])],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
+    // (A test that timed out left them writing into the next test's root.)
+    onTestFinished(() => void child.kill("SIGKILL"));
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
     return {
