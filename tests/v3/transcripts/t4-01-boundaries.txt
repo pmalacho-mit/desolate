@@ -140,6 +140,8 @@ http://a-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facm
 
 ## a secret, in a real VM
 
+## a service on the Mac
+
 ## root in the VM against the network
 
 ## a second domain

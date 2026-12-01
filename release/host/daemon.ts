@@ -22,13 +22,14 @@ import * as os from "node:os";
 import { merge } from "../shared/size.ts";
 import type { Size } from "../shared/size.ts";
 import * as fs from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { accept as acceptLink } from "../shared/link.ts";
+import { readHead, refusal } from "../shared/connect.ts";
 import { hostArgv, SIGNED_KINDS, signedOf } from "../shared/actions.ts";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -68,6 +69,8 @@ import { sleep } from "../shared/run.ts";
 import { sniffSocket } from "../shared/sniff.ts";
 import { INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { portHolder } from "./held-ports.ts";
+import { judge, ownPorts, readRules, servedHere, writeRules } from "./local-services.ts";
+import type { Verdict } from "./local-services.ts";
 import { retire } from "./retired.ts";
 import { reviewerSummary } from "./reviewer.ts";
 import { opened as statedReply } from "./replies.ts";
@@ -107,6 +110,7 @@ import type {
   failsOnBoom,
   failsHalfway,
   heldWatch,
+  headsHeld,
   keepLog,
   linesInPieces,
   endsOf,
@@ -718,7 +722,7 @@ const pipe = (client: Duplex, upstream: Duplex, head: Buffer) => {
  *  workspace is not trusted with this Mac's disk). A refused client is let go: what it sends
  *  is dropped, and it is destroyed after REFUSED_MS, or at once past CONNECTIONS_MOST being
  *  answered: one held open would hold a descriptor of this daemon's. `take` is the count
- *  alone, for a connection piped otherwise. */
+ *  alone, for a connection piped otherwise, and `turnAway` that letting go, with its answer. */
 export const carrying = (most: number, log: (line: string) => void) => {
   let all = 0;
   let answering = 0;
@@ -750,14 +754,18 @@ export const carrying = (most: number, log: (line: string) => void) => {
     if (client.destroyed) return;
     const why = take(entry, way, client);
     if (why === null) return pipe(client, open(), head);
-    if (!http || answering >= CONNECTIONS_MOST) return void client.destroy();
+    if (!http) return void client.destroy();
+    turnAway(client, busyAnswer(why));
+  };
+  const turnAway = (client: Duplex, answer: string) => {
+    if (answering >= CONNECTIONS_MOST) return void client.destroy();
     answering += 1;
     const timer = setTimeout(() => client.destroy(), REFUSED_MS);
     client.once("close", () => ((answering -= 1), clearTimeout(timer)));
     client.resume();
-    client.end(busyAnswer(why));
+    client.end(answer);
   };
-  return { take, carry, all: () => all };
+  return { take, carry, turnAway, all: () => all };
 };
 
 declare namespace carrying {
@@ -872,6 +880,56 @@ declare namespace carrying {
       [args: [carrying: typeof carrying, end: "unstarted"], expected: { held: 1; after: 0 }],
       [args: [carrying: typeof carrying, end: "gone"], expected: { held: 0; after: 0 }],
       [args: [carrying: typeof carrying, end: "none"], expected: { held: 1; after: 1 }],
+    ]
+  >;
+}
+
+/** What the judge carries to a service on the Mac (local-services.ts). */
+type Local = Extract<Verdict, { to: "local" }>;
+
+/** A connection on a workspace's link, either server's (openLink): counted before a byte of
+ *  its head is read, since one that says nothing holds a socket of this daemon's as surely as
+ *  one carried (past the bound it is answered why, as `carry` answers); then its whole head is
+ *  read from what came with its handshake on (shared/connect.ts, readHead) and handed to
+ *  `heard`, the client paused. A throw there ends this client, never the daemon. */
+export const linkClient = (
+  counted: Pick<ReturnType<typeof carrying>, "take" | "turnAway">,
+  entry: Pick<Entry, "vm" | "carried" | "refused">,
+  client: Socket,
+  rest: Buffer,
+  heard: (head: string) => void,
+) => {
+  if (client.destroyed) return;
+  const why = counted.take(entry, "out", client);
+  if (why !== null) return counted.turnAway(client, busyAnswer(why));
+  readHead(client, rest, (head) => {
+    client.pause();
+    try {
+      heard(head);
+    } catch {
+      client.destroy();
+    }
+  });
+};
+
+declare namespace linkClient {
+  /** heads not yet said are counted: with a workspace's `most` of them held silent, the next
+   *  is answered at once that it is past the bound, and its head is never read; the control:
+   *  one fewer held, and the next one's head is heard */
+  export type CountedFirst = Table<
+    typeof headsHeld,
+    [
+      [
+        args: [carrying: typeof carrying, link: typeof linkClient, most: 3, silent: 3],
+        expected: {
+          heard: [];
+          answered: "HTTP/1.1 503 Service Unavailable";
+        },
+      ],
+      [
+        args: [carrying: typeof carrying, link: typeof linkClient, most: 3, silent: 2],
+        expected: { heard: ["CONNECT model.mac.internal:80 HTTP/1.1\r\n\r\n"]; answered: "" },
+      ],
     ]
   >;
 }
@@ -1955,7 +2013,8 @@ const serving = async () => {
   };
 
   // Every pipe into or out of a workspace's VM goes through this, counted (carrying).
-  const { take, carry } = carrying(linkMost, log);
+  const counting = carrying(linkMost, log);
+  const { take, carry, turnAway } = counting;
 
   const redirectHttp = (client: Socket, to: string) =>
     client.end(
@@ -2328,18 +2387,64 @@ const serving = async () => {
       delay: (previous, livedMs) => reopenAfter(previous, livedMs, Date.now() - entry.registeredAt),
     });
 
+  /** This stack's own ports now, which no service on the Mac may be (local-services.ts). */
+  const stackPorts = () =>
+    ownPorts(editorHostPort(), forwards.keys(), forwards6.keys(), b.hostPorts?.() ?? []);
+  /** Each domain's carried connections to a service on the Mac, by name (`domain\0name`):
+   *  a change to its rule ends them (the op `local`). */
+  const localOpen = new Map<string, Set<Socket>>();
+  /** Which workspace's first carry to which service was logged: names a rule holds only. */
+  const localSaid = new Set<string>();
+  /** A connection the judge carries to a service on the Mac: only once a program of this Mac
+   *  user's other than this daemon listens where 127.0.0.1 at its port reaches (another
+   *  user's, on a port its server left, is never named by lsof), and answered as the root's
+   *  proxy answers, 200 only once connected. What came after its head goes to the service. */
+  const carryLocal = async (entry: Entry, client: Socket, to: Local, head: string) => {
+    const key = `${entry.domain}\0${to.name}`;
+    localOpen.set(key, (localOpen.get(key) ?? new Set()).add(client));
+    client.once("close", () => localOpen.get(key)?.delete(client));
+    const no = (status: string, why: string) => turnAway(client, refusal(status, why));
+    const { found } = await portHolder(to.port);
+    if (client.destroyed) return;
+    if (!servedHere(found, to.port, process.pid))
+      return no(
+        "403 Forbidden",
+        `nothing of yours listens on the Mac's 127.0.0.1:${to.port}, where ${to.name}.mac.internal goes (on the Mac: lsof -nP -iTCP:${to.port} -sTCP:LISTEN)`,
+      );
+    const service = connect({ host: "127.0.0.1", port: to.port });
+    client.once("close", () => service.destroy());
+    const failed = (error: Error) =>
+      no("502 Bad Gateway", `could not connect to ${to.name}.mac.internal: ${error.message}`);
+    service.once("error", failed);
+    service.once("connect", () => {
+      service.off("error", failed);
+      const said = `${entry.vm}\0${to.name}`;
+      if (!localSaid.has(said))
+        log(`${entry.vm}: carried to ${to.name}.mac.internal (said once a workspace)`);
+      localSaid.add(said);
+      client.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      pipe(client, service, Buffer.from(head.slice(head.indexOf("\r\n\r\n") + 4), "latin1"));
+    });
+  };
+
   const openLink = (entry: Entry) => {
     const dir = paths.link(entry.vm);
     fs.mkdirSync(dir, { recursive: true });
     const socket = path.join(dir, "proxy.sock");
     fs.rmSync(socket, { force: true });
-    // To this workspace's proxy in the root, and nowhere else; past linkMost refused at once,
-    // saying so (carrying). (It was refused at 64 with no word anywhere, and a parallel
-    // install saw resets.)
-    const toProxy = (client: Socket, head: Buffer) =>
-      entry.proxy === null
-        ? void client.destroy()
-        : carry(entry, "out", client, () => dial(ROOT_VM, entry.proxy!), head, true);
+    // Judged on its whole head (local-services.ts): a name under mac.internal is this daemon's
+    // to answer; anything else goes to this workspace's proxy in the root, and nowhere else,
+    // byte for byte as it came. Past linkMost refused at once, saying so (carrying). (It was
+    // refused at 64 with no word anywhere, and a parallel install saw resets.)
+    const onLink = (client: Socket, rest: Buffer) =>
+      linkClient(counting, entry, client, rest, (head) => {
+        const verdict = judge(head, entry.domain, readRules, stackPorts);
+        if (verdict.to === "refused") turnAway(client, refusal("403 Forbidden", verdict.why));
+        else if (verdict.to === "local")
+          void carryLocal(entry, client, verdict, head).catch(() => client.destroy());
+        else if (entry.proxy === null) client.destroy();
+        else pipe(client, dial(ROOT_VM, entry.proxy), Buffer.from(head, "latin1"));
+      });
     // Every connection the link took, so that its workspace's going ends them: closing a
     // server only stops it taking more, and a stopped workspace's downloads went on. One
     // taken after (a listener not yet closed) is ended at once.
@@ -2354,7 +2459,7 @@ const serving = async () => {
     };
     const server = createServer((client) => {
       if (!took(client) || entry.proxy === null) return client.destroy();
-      toProxy(client, Buffer.alloc(0));
+      onLink(client, Buffer.alloc(0));
     });
     server.on("error", (error) => log(`link ${entry.vm}: ${error.message}`));
     server.listen(socket, () => fs.chmodSync(socket, 0o666));
@@ -2377,7 +2482,7 @@ const serving = async () => {
       },
       (client, rest) => {
         if (!took(client) || entry.proxy === null) return client.destroy();
-        toProxy(client, rest);
+        onLink(client, rest);
       },
     );
     entry.dropLinks = () => {
@@ -2999,6 +3104,23 @@ const serving = async () => {
         } else if (request.op === "signed-out") {
           // Bootstrap made the pages' tokens new (retired.ts): what was open on them ends.
           for (const client of pageClients) client.destroy();
+          reply = { ok: true };
+        } else if (request.op === "local") {
+          // A domain's service on the Mac set, changed or taken away (domains.ts, net local),
+          // or all of a removed domain's (name null). Written here alone, never at a port of
+          // this stack's own, and what was carried under the name before ends: a rule is read
+          // at each connection, and an open one would otherwise outlive it.
+          const { domain, name, port } = request as Record<string, unknown>;
+          // (Anything but null is a name and a port to check: writeRules refuses what is not.)
+          const at = port === null ? null : (port as number);
+          if (at !== null && stackPorts().has(at))
+            throw new Error(
+              `port ${at} is desolate's own on this Mac (its pages, a workspace's forwarded port, a VM's ssh or link)`,
+            );
+          writeRules(String(domain), name === null ? null : String(name), at);
+          for (const [key, open] of localOpen)
+            if (name === null ? key.startsWith(`${domain}\0`) : key === `${domain}\0${name}`)
+              for (const client of open) client.destroy();
           reply = { ok: true };
         } else if (request.op === "code") {
           reply = { ok: true, code: CODE };

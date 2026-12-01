@@ -535,6 +535,35 @@ export const pipeEnds = async (
   return { held, after: all() };
 };
 
+/** `silent` link connections (daemon.ts, linkClient) that say nothing, at `most` a workspace,
+ *  then one more that asks for a name: the heads heard, and the first line the last one's far
+ *  end read before it was closed ("" if none). */
+export const headsHeld = async (
+  carrying: (most: number, log: (line: string) => void) => unknown,
+  link: (
+    counted: any,
+    entry: ReturnType<typeof counted>,
+    client: Socket,
+    rest: Buffer,
+    heard: (head: string) => void,
+  ) => void,
+  most: number,
+  silent: number,
+) => {
+  const counting = carrying(most, () => {});
+  const entry = counted("w1");
+  const heard: string[] = [];
+  for (let i = 0; i < silent; i++)
+    link(counting, entry, (await connection()).client, Buffer.alloc(0), (h) => heard.push(h));
+  const { browser, client } = await connection();
+  let read = "";
+  browser.on("data", (chunk: Buffer) => (read += chunk.toString("latin1")));
+  browser.write("CONNECT model.mac.internal:80 HTTP/1.1\r\n\r\n");
+  link(counting, entry, client, Buffer.alloc(0), (h) => heard.push(h));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  return { heard, answered: read.split("\r\n")[0] ?? "" };
+};
+
 // ------------------------------------------------------------------ what the log says, once
 /** What the log says (daemon.ts, failuresSaid, of "dashboard requests") of `events` in turn,
  *  each at its time (ms): a failure, with its words and how long its question had waited, or

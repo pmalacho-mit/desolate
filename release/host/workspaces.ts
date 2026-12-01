@@ -1720,8 +1720,11 @@ export const remove = async (
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
-    // Its template is its own and goes with it.
+    // Its template is its own and goes with it, and so do its services on the Mac: a domain
+    // made later with its name starts with none.
     await (await import("./templates.ts")).removeAll(target);
+    if ((await import("./local-services.ts")).readRules().all.has(target))
+      await (await import("./daemon-client.ts")).setLocal(target, null, null);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
     return out(`removed the domain ${target}; ${printable(result.kept)}.`);
   }

@@ -152,6 +152,16 @@ export const disconnectWorkspace = async (vm: string) => {
   if (await alive()) await ask({ op: "unregister", vm });
 };
 
+/** A domain's service on the Mac set at a port, taken away (port null), or every one of the
+ *  domain's taken away (name null). The daemon writes the rules (local-services.ts) and ends
+ *  what was carried under the name, so it is started first if it is not running. Throws the
+ *  daemon's reason. */
+export const setLocal = async (domain: string, name: string | null, port: number | null) => {
+  await ensureDaemon();
+  const reply = await ask({ op: "local", domain, name, port });
+  if (reply.ok !== true) throw new Error(String(reply.error).replace(/^Error: /, ""));
+};
+
 /** Refuses unless this daemon says it holds its port on both loopback addresses: an address
  *  with a token in it is printed only then (else it would be sent to whatever holds it). Not
  *  known is not held (P6): a daemon that does not answer refuses too. */

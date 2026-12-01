@@ -121,16 +121,20 @@ declare namespace holderIn {
 }
 
 /** What holds a port on this Mac, as this user's lsof sees it: the one lookup, for doctor
- *  and the daemon alike. In the background, never blocking: run while the forwarder waited,
- *  it held up every timer, and a 400 ms sniff ended before bytes already sent were read (T2
- *  03, 2026-11-16). Three seconds, past which lsof is stopped and the holder is not named. */
-export const portHolder = (port: number): Promise<{ pid: string | null; by: string }> =>
+ *  and the daemon alike, and lsof's lines themselves (`found`: with each listener's address,
+ *  for the daemon's check of a service on the Mac, local-services.ts). In the background,
+ *  never blocking: run while the forwarder waited, it held up every timer, and a 400 ms sniff
+ *  ended before bytes already sent were read (T2 03, 2026-11-16). Three seconds, past which
+ *  lsof is stopped and the holder is not named. */
+export const portHolder = (
+  port: number,
+): Promise<{ pid: string | null; by: string; found: string }> =>
   new Promise((resolve) =>
     execFile(
       "lsof",
-      ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fcp"],
+      ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fcpn"],
       { encoding: "utf8", timeout: 3000 },
-      (_error, found) => resolve(holderIn(found ?? "")),
+      (_error, found) => resolve({ ...holderIn(found ?? ""), found: found ?? "" }),
     ),
   );
 

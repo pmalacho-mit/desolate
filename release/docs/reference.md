@@ -328,7 +328,8 @@ dependency the domain holds, a git dependency in a lockfile, and `git clone` of 
 work with no credential, private repositories included. Only the `.git` spellings:
 `insteadOf` matches a prefix. T2 `04`.
 
-**What a workspace can reach.** A workspace's only way out is its own proxy, in the root.
+**What a workspace can reach.** A workspace's only way out is its own proxy, in the root,
+and a service on the Mac you name for its domain (below).
 - **Ports 80 and 443 only.** Every connection to those, from the VM, its devcontainer, or a
   container building an image, is taken to the proxy without any proxy settings. Nothing
   else leaves at all: a registry on another port (`:5000`), ssh to a forge, a database
@@ -345,6 +346,29 @@ work with no credential, private repositories included. Only the `.git` spelling
   wildcard on a CDN's or a hosting service's domain (`*.cloudfront.net`, `*.github.io`) as
   allowing everything hosted there. The list bounds which servers a workspace talks to, not
   what it sends them: a listed host that takes uploads can carry data out.
+- **A service on the Mac, by your choice.** Nothing on the Mac is reachable from a workspace
+  until you say so, per domain: `desolate domain <d> net local <name> <port>` lets its
+  workspaces reach the Mac's `127.0.0.1:<port>` as `http://<name>.mac.internal/` (a model
+  server on the Mac, say), `net local <name> off` takes it away and ends what is open to it,
+  and `net show` lists them. The Mac's desolate daemon carries it, not the root, and the rule
+  is kept on the Mac only (`~/.desolate/state/local-services.json`), where no VM can write.
+  What it means:
+  - Port 80 of that name only, over HTTP (or anything else that names its host in its first
+    bytes): `http://<name>.mac.internal:11434/` does not work, since only ports 80 and 443
+    leave a workspace, and no raw TCP service (a database) is reached this way.
+  - Only a program of yours listening on `127.0.0.1:<port>`, or on every address, is
+    reached: one another user of the Mac starts there, one listening on `::1` only, desolate's
+    own ports (its pages, a forwarded port, a VM's) and a server run from another account
+    are not. The service sees `Host: <name>.mac.internal`: a server that checks the Host
+    (against DNS rebinding) must be told to accept that name.
+  - **The service acts for the workspace.** A service that fetches from the internet, writes
+    files or runs things when asked gives the workspace that, past `net enforce` and its log:
+    a model server that pulls models by name is a way out. Prefer one without those
+    endpoints (llama.cpp's server), or one configured so. Nothing it is sent appears in
+    `net log`.
+  - One port given to two domains is a way between them, through that service (what one
+    writes there, the other can read): `net local` says which domains share it, and
+    `net show` marks it.
 - **Connections out at once.** A workspace has 256 connections through its proxy carried at
   once. Past those, a connection is refused at once with the reason (a plain-HTTP program
   reads it; TLS is closed), the host's log says so, and `desolate ports` counts them. More:
