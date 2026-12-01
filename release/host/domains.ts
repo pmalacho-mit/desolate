@@ -48,11 +48,13 @@ import type { refusalOf } from "../.harness/refusal.ts";
 
 type Out = (line: string) => void;
 
-/** One line from stdin; on a terminal, without echo. */
-const readSecretLine = (): Promise<string> =>
+/** One line from stdin; on a terminal, asked for with `ask` and read without echo. The echo
+ *  is off before the question is there: a value typed the moment it shows was echoed. */
+const readSecretLine = (ask: string): Promise<string> =>
   new Promise((resolve) => {
     const tty = process.stdin.isTTY;
     if (tty) process.stdin.setRawMode(true);
+    if (tty) process.stderr.write(ask);
     let text = "";
     const done = () => {
       if (tty) {
@@ -1386,9 +1388,9 @@ export const domainCommand = async (
           );
         // The value comes on stdin, never as an argument: arguments are visible to every
         // process on the machine and are kept in shell history.
-        if (process.stdin.isTTY)
-          process.stderr.write(`Paste the value of ${name} and press Enter (it is not shown): `);
-        const value = await readSecretLine();
+        const value = await readSecretLine(
+          `Paste the value of ${name} and press Enter (it is not shown): `,
+        );
         const set = named(
           await changeSecrets(first, "set", { name, value, hosts: csv(values.hosts), headers }),
         );
