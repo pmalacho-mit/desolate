@@ -427,7 +427,10 @@ export const channelsConfigured = async (call: "master" | "forward" | "cancel", 
     forwardx11: value("forwardx11"),
     permitlocalcommand: value("permitlocalcommand"),
     globalknownhostsfile: value("globalknownhostsfile"),
-    serveraliveinterval: value("serveraliveinterval"),
+    // The control's file sets none: OpenSSH then says 0, and Debian's ssh, under BatchMode,
+    // 300. Both are written 0, so the table holds on a Linux runner too.
+    serveraliveinterval:
+      !ours && value("serveraliveinterval") === "300" ? "0" : value("serveraliveinterval"),
     serveralivecountmax: value("serveralivecountmax"),
     tunnel: value("tunnel"),
     forwards: lines

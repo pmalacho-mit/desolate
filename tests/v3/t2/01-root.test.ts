@@ -643,6 +643,27 @@ describe("T2 phase 1: the root VM", () => {
     assert.equal(socket.code, 0, "the root's CLI service has its socket again");
   });
 
+  it("50 MiB of lines through kept.sh log on the root's own dd is held to its bound", () => {
+    // The root's dd is GNU's, which says a short read's size before its count when given
+    // count= (the Mac's never does: T1 has a stand-in say it). yes writes a line at a time,
+    // so the reads come short. The third descriptor is held by the writer and each dd: the
+    // cat after it ends when they have, with nothing waited for by the clock.
+    const flooded = stack.inRoot(
+      [
+        "bash",
+        "-c",
+        `f=$(mktemp -d)/flood.log; line=$(printf 'x%.0s' $(seq 99))
+        { yes "$line" | head -c 52428800 | bash /desolate/release/root/kept.sh log "$f" cat; } 3>&1 >/dev/null | cat
+        echo "$(stat -c %s "$f") $(stat -c %s "$f.1" 2>/dev/null || echo 0)"; rm -rf "$(dirname "$f")"`,
+      ],
+      { root: true },
+    );
+    const [now, before] = flooded.stdout.trim().split(" ").map(Number);
+    const MOST = 16 * 1024 * 1024;
+    const BOUND = MOST + 64 * 65536;
+    assert.ok(now <= BOUND && before >= MOST && before <= BOUND, flooded.stdout + flooded.stderr);
+  });
+
   it("a line a root service writes is in its log within a second (kept.sh log holds none back)", () => {
     // rootd: a junk request in a domain's outbox (its requests/ is a workspace's to make; this
     // domain has none) is refused, its line logged, then its reply written. Once the reply is there, the line must be in rootd.log within a second.
