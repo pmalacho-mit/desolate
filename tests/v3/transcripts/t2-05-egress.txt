@@ -85,6 +85,39 @@ Read the list before you allow it: a workspace chooses what it asks for.
 
 ## what to allow, past a page
 
+## a service on the Mac
+
+$ desolate domain dev net local model 41434
+dev: its workspaces reach the Mac's 127.0.0.1:41434 as http://model.mac.internal/ (port 80 of that name, nothing else).
+  Only a program of yours listening on 127.0.0.1 itself (not on every address) is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: model.mac.internal.
+[exit 0]
+
+$ desolate domain two net local llm 41434
+two: its workspaces reach the Mac's 127.0.0.1:41434 as http://llm.mac.internal/ (port 80 of that name, nothing else).
+  Only a program of yours listening on 127.0.0.1 itself (not on every address) is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: llm.mac.internal.
+  shared with dev, whose workspaces reach port 41434 too: through that service, these domains can reach each other.
+[exit 0]
+
+$ desolate domain dev net local fwd 41436
+desolate: port 41436 is desolate's own on this Mac (its pages, a workspace's forwarded port, a VM's ssh or link)
+  fix: give it another port: desolate domain dev net local fwd <port>
+[exit 1]
+
+$ desolate domain dev net local other 41434
+dev: its workspaces reach the Mac's 127.0.0.1:41434 as http://other.mac.internal/ (port 80 of that name, nothing else).
+  Only a program of yours listening on 127.0.0.1 itself (not on every address) is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: other.mac.internal.
+[exit 0]
+
+$ desolate domain dev net show
+dev: only these hosts are reachable: api.example.test
+  http://model.mac.internal/ reaches the Mac's 127.0.0.1:41434
+  http://other.mac.internal/ reaches the Mac's 127.0.0.1:41434
+[exit 0]
+
+$ desolate domain dev net local model off
+dev: its workspaces no longer reach model.mac.internal; what they had open to it was ended.
+[exit 0]
+
 ## down, and back
 
 $ desolate down

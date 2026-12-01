@@ -103,7 +103,7 @@ git.
 ## run/
 
 **`run/<vm>/`** holds the socket that links one workspace VM to its proxy in the root (its
-only way out). It is `/desolate/link` in that VM. Folders named after a VM that is gone are
+only way out, but for the services on the Mac its domain is given: `net local`). It is `/desolate/link` in that VM. Folders named after a VM that is gone are
 left over and harmless.
 
 ## lima/
@@ -131,6 +131,8 @@ Only the Mac sees these.
 
 - **`state/`**, the host's own facts:
   - `config.json`: which VM backend the stack uses.
+  - `local-services.json`: each domain's services on the Mac (`net local`), written by the
+    daemon alone.
   - `daemon.pid`, `daemon.sock`: the host daemon, and the socket the CLI talks to it on.
   - `ui-token`, `approve-token`, `git-token`: the credentials in the addresses `desolate ui`,
     `desolate approve --web` and `desolate git` print. Anyone with one can open that page.

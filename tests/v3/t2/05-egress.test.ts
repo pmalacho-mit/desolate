@@ -3,7 +3,9 @@
 // "nothing else leaves" is in t3; here the workspace is a container with no network at all,
 // so what is tested is the proxy, the relay, and the attribution.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { bootstrap, forgeReachable, git, newStack } from "../lib/harness.ts";
@@ -416,6 +418,200 @@ kill $pid; ip addr del 10.77.0.1/32 dev lo 2>/dev/null; ip addr del 198.18.7.7/3
       "control: enforced, a host it did not allow is refused",
     );
     assert.equal(stack.quiet("domain", "two", "net", "open").code, 0);
+  });
+
+  it("a service on the Mac is reached by its name once the owner allows it for the domain, and nothing else is", async () => {
+    stack.step("a service on the Mac");
+    // The runner is the Mac. A service on its 127.0.0.1 that says what it was asked, and a
+    // listener one port up that records any connection at all: in a process of their own,
+    // since this one blocks while a command runs in a workspace. Fixed ports, so that the
+    // commands in the transcript are the same each run.
+    const [PORT, NEXT, FORWARDED, EVERYWHERE] = [41434, 41435, 41436, 41437];
+    const seen = path.join(stack.work, "local-service.log");
+    fs.writeFileSync(seen, "");
+    const service = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const fs = require("fs"), log = (l) => fs.appendFileSync(process.argv[2], l + "\\n");
+         const s = require("http").createServer((q, r) => { log("http " + q.method + " " + q.url + " host=" + q.headers.host); r.end("service saw " + q.url + " host=" + q.headers.host + "\\n"); });
+         s.keepAliveTimeout = 60000;
+         s.on("connect", (q, c) => { log("CONNECT " + q.url); c.destroy(); });
+         s.listen(Number(process.argv[1]), "127.0.0.1");
+         require("net").createServer((c) => { log("next port dialed"); c.destroy(); }).listen(Number(process.argv[1]) + 1, "127.0.0.1");
+         require("http").createServer((q, r) => r.end("on every address\\n")).listen(Number(process.argv[1]) + 3, "0.0.0.0");`,
+        String(PORT),
+        seen,
+      ],
+      { stdio: "ignore" },
+    );
+    try {
+      for (let i = 0; i < 50; i++) {
+        const up = await new Promise<boolean>((resolve) =>
+          net
+            .connect(PORT, "127.0.0.1")
+            .once("connect", function (this: net.Socket) {
+              this.destroy();
+              resolve(true);
+            })
+            .once("error", () => resolve(false)),
+        );
+        if (up) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const said = () => fs.readFileSync(seen, "utf8");
+      assert.match(
+        curl("dev/w1", "http://model.mac.internal/before").stdout,
+        /^desolate: model\.mac\.internal is not a service on the Mac that the domain dev may reach \(on the Mac: desolate domain dev net local model <port>\)$/m,
+        "control: refused before the rule, with the command that allows it",
+      );
+      const allowed = stack.desolate("domain", "dev", "net", "local", "model", String(PORT));
+      assert.equal(allowed.code, 0, allowed.stderr);
+      assert.equal(
+        curl("dev/w1", "http://model.mac.internal/hello").stdout.trim(),
+        "service saw /hello host=model.mac.internal",
+        "a plain program in the workspace reaches the Mac's service by its name",
+      );
+      assert.equal(
+        said(),
+        "http GET /hello host=model.mac.internal\n",
+        "and the service saw only the request, no CONNECT",
+      );
+      assert.match(
+        curl("two/w1", "http://model.mac.internal/from-two").stdout,
+        /^desolate: model\.mac\.internal is not a service on the Mac that the domain two may reach/m,
+        "control: another domain's workspace is refused while dev has the rule",
+      );
+      // Straight to the link, as root in the workspace: a name it may reach, then whatever it
+      // likes after; another name; the service's own port number; the next port's. Only the
+      // service's port is ever dialed: what follows a carried head is the service's data.
+      const raw = (head: string) =>
+        inWs(
+          "dev/w1",
+          `(printf '${head}'; sleep 2) | socat - UNIX-CONNECT:/desolate/link/proxy.sock | head -3`,
+          true,
+        ).stdout;
+      assert.match(
+        raw(
+          "CONNECT model.mac.internal:80 HTTP/1.1\\r\\nHost: model.mac.internal\\r\\n\\r\\nGET /raw HTTP/1.1\\r\\nHost: x\\r\\n\\r\\nCONNECT other.mac.internal:80 HTTP/1.1\\r\\n\\r\\ngarbage",
+        ),
+        /^HTTP\/1\.1 200 Connection established/,
+      );
+      for (const head of [
+        `CONNECT model.mac.internal:${NEXT} HTTP/1.1\\r\\n\\r\\n`,
+        `CONNECT model.mac.internal:443 HTTP/1.1\\r\\n\\r\\n`,
+        "CONNECT other.mac.internal:80 HTTP/1.1\\r\\n\\r\\n",
+        "CONNECT MODEL.Mac.Internal.:80:80 HTTP/1.1\\r\\n\\r\\n",
+      ])
+        assert.match(raw(head), /^HTTP\/1\.1 (403|200) /, head);
+      assert.match(
+        said(),
+        /^http GET \/raw host=x$/m,
+        "control: the raw client reached the service",
+      );
+      assert.doesNotMatch(said(), /next port dialed/, "nothing but the rule's port was dialed");
+      // The root never saw any of it: its net log has no name under mac.internal.
+      assert.ok(
+        log("dev").some((e) => e.host === "api.example.test"),
+        "control: the root's log of dev has its other requests",
+      );
+      assert.deepEqual(
+        log().filter((e) => /mac\.internal/.test(e.host)),
+        [],
+        "no name under mac.internal reached the root's proxy",
+      );
+      // A service listening on every address is refused, saying to listen on 127.0.0.1: another
+      // program could take 127.0.0.1 at that port from it.
+      assert.equal(
+        stack.quiet("domain", "dev", "net", "local", "wide", String(EVERYWHERE)).code,
+        0,
+      );
+      assert.match(
+        curl("dev/w1", "http://wide.mac.internal/").stdout,
+        /^desolate: a program of yours listens on every address at port 41437, where wide\.mac\.internal goes, and only one listening on 127\.0\.0\.1 itself is reached/m,
+      );
+      assert.equal(stack.quiet("domain", "dev", "net", "local", "wide", "off").code, 0);
+      // One port given to two domains: said, with what it means.
+      assert.equal(stack.desolate("domain", "two", "net", "local", "llm", String(PORT)).code, 0);
+      assert.equal(stack.quiet("domain", "two", "net", "local", "llm", "off").code, 0);
+      // A port another domain's workspace has, forwarded by desolate, is desolate's own.
+      inWs(
+        "two/w1",
+        `setsid nohup node -e 'require("http").createServer((q, r) => r.end("served by two\\n")).listen(${FORWARDED}, "0.0.0.0")' >/dev/null 2>&1 </dev/null & sleep 0.3`,
+      );
+      for (let i = 0; i < 100; i++) {
+        const ports = JSON.parse(stack.quiet("ports", "--json").stdout) as {
+          workspace: string;
+          forwarded: { port: number }[];
+        }[];
+        if (
+          ports.some(
+            (w) => w.workspace === "two/w1" && w.forwarded.some((f) => f.port === FORWARDED),
+          )
+        )
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const theirs = stack.desolate("domain", "dev", "net", "local", "fwd", String(FORWARDED));
+      assert.equal(theirs.code, 1);
+      assert.match(theirs.stderr, /port 41436 is desolate's own on this Mac/);
+      inWs("two/w1", `pkill -f 'listen\\(${FORWARDED}' ; true`);
+      // Taken away: a connection open to it ends, and the next is refused. The control: one
+      // open under another name for the same service goes on.
+      assert.equal(stack.desolate("domain", "dev", "net", "local", "other", String(PORT)).code, 0);
+      assert.equal(stack.desolate("domain", "dev", "net", "show").code, 0);
+      const hold = (name: string) =>
+        inWs(
+          "dev/w1",
+          `setsid nohup bash -c "(printf 'GET /first-${name} HTTP/1.1\\r\\nHost: ${name}.mac.internal\\r\\n\\r\\n'; sleep 5; printf 'GET /later-${name} HTTP/1.1\\r\\nHost: ${name}.mac.internal\\r\\n\\r\\n'; sleep 3) | socat - TCP:${name}.mac.internal:80" >/tmp/held-${name} 2>&1 </dev/null & sleep 0.2`,
+        );
+      hold("model");
+      hold("other");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      assert.match(said(), /^http GET \/first-model /m, "control: the held connection was carried");
+      assert.equal(stack.desolate("domain", "dev", "net", "local", "model", "off").code, 0);
+      await new Promise((resolve) => setTimeout(resolve, 7000));
+      assert.doesNotMatch(said(), /later-model/, "the connection open to it was ended");
+      assert.match(
+        said(),
+        /^http GET \/later-other /m,
+        "control: another name's connection goes on",
+      );
+      assert.match(
+        curl("dev/w1", "http://model.mac.internal/after-off").stdout,
+        /is not a service on the Mac that the domain dev may reach/,
+      );
+      // A rules file where the root VM can write (the domains' share) gives nothing.
+      const planted = stack.inRoot(
+        [
+          "bash",
+          "-c",
+          `printf '{"dev":{"evil":${NEXT}},"evil":${NEXT}}' > /desolate/domains/dev/local-services.json`,
+        ],
+        { root: true },
+      );
+      assert.equal(planted.code, 0, planted.stderr);
+      assert.ok(
+        fs.existsSync(path.join(stack.home, "domains", "dev", "local-services.json")),
+        "control: what the root wrote there is on the Mac",
+      );
+      assert.match(
+        curl("dev/w1", "http://evil.mac.internal/").stdout,
+        /evil\.mac\.internal is not a service on the Mac that the domain dev may reach/,
+      );
+      assert.doesNotMatch(said(), /next port dialed/, "the planted port was never dialed");
+      // Whatever holds the port must be a program of this Mac user's: with the service gone,
+      // the name is refused, saying so.
+      service.kill();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.match(
+        curl("dev/w1", "http://other.mac.internal/gone").stdout,
+        /^desolate: nothing of yours listens on the Mac's 127\.0\.0\.1:41434, where other\.mac\.internal goes/m,
+      );
+      assert.equal(stack.quiet("domain", "dev", "net", "local", "other", "off").code, 0);
+    } finally {
+      service.kill();
+    }
   });
 
   it("down stops every VM and the daemon and removes nothing; bootstrap and start bring it back", () => {
