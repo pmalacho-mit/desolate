@@ -645,8 +645,8 @@ describe("T2 phase 1: the root VM", () => {
 
   it("50 MiB of lines through kept.sh log on the root's own dd is held to its bound", () => {
     // The root's dd is GNU's, which says a short read's size before its count when given
-    // count= (the Mac's never does: T1 has a stand-in say it). yes writes a line at a time,
-    // so the reads come short. The third descriptor is held by the writer and each dd: the
+    // count= (the Mac's never does: T1 has a stand-in say it). yes and head write less at
+    // a time than dd asks for, so its reads come short. The third descriptor is held by the writer and each dd: the
     // cat after it ends when they have, with nothing waited for by the clock.
     const flooded = stack.inRoot(
       [
