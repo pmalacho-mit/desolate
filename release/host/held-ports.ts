@@ -122,21 +122,44 @@ declare namespace holderIn {
 
 /** What holds a port on this Mac, as this user's lsof sees it: the one lookup, for doctor
  *  and the daemon alike, and lsof's lines themselves (`found`: with each listener's address,
- *  for the daemon's check of a service on the Mac, local-services.ts). In the background,
- *  never blocking: run while the forwarder waited, it held up every timer, and a 400 ms sniff
- *  ended before bytes already sent were read (T2 03, 2026-11-16). Three seconds, past which
- *  lsof is stopped and the holder is not named. */
+ *  for the daemon's check of a service on the Mac, local-services.ts; null when lsof gave no
+ *  answer, killed past its time or not run, as distinct from none: it exits 1 with nothing
+ *  when nothing listens). In the background, never blocking: run while the forwarder waited,
+ *  it held up every timer, and a 400 ms sniff ended before bytes already sent were read (T2
+ *  03, 2026-11-16). Three seconds, past which lsof is stopped and the holder is not named. */
 export const portHolder = (
   port: number,
-): Promise<{ pid: string | null; by: string; found: string }> =>
+): Promise<{ pid: string | null; by: string; found: string | null }> =>
   new Promise((resolve) =>
     execFile(
       "lsof",
       ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fcpn"],
       { encoding: "utf8", timeout: 3000 },
-      (_error, found) => resolve({ ...holderIn(found ?? ""), found: found ?? "" }),
+      (error, found) => resolve({ ...holderIn(found ?? ""), found: lsofSaid(error, found) }),
     ),
   );
+
+/** What lsof said, from how it ended (`error`) and what it printed: its lines when it ran to
+ *  the end (exit 0, or 1 with nothing when nothing listens), else null: it was killed past its
+ *  time, or could not be run, and said nothing either way. */
+export const lsofSaid = (error: { code?: unknown } | null, out: string | undefined) =>
+  !error || error.code === 1 ? (out ?? "") : null;
+
+declare namespace lsofSaid {
+  /** ran to the end, with listeners or with none; killed or not there: no answer */
+  export type Ends = Table<
+    typeof lsofSaid,
+    [
+      [
+        args: [error: null, out: "p4242\nn127.0.0.1:11434\n"],
+        expected: "p4242\nn127.0.0.1:11434\n",
+      ],
+      [args: [error: { code: 1 }, out: ""], expected: ""],
+      [args: [error: { code: null }, out: ""], expected: null],
+      [args: [error: { code: "ENOENT" }, out: undefined], expected: null],
+    ]
+  >;
+}
 
 const refusedOn = (port: number, host: string) =>
   new Promise<boolean>((resolve) => {

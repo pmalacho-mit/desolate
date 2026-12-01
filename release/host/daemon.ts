@@ -12,7 +12,8 @@
 //
 // THE LINK. Each workspace's only way out is one stream to its own proxy in the root. The
 // daemon owns the host end of it and carries each connection to that workspace's proxy and
-// nowhere else: which link a connection arrived on is what attributes it.
+// nowhere else, but for a name under mac.internal its domain is given (local-services.ts),
+// which goes to the Mac's 127.0.0.1: which link a connection arrived on is what attributes it.
 import { formatBytes } from "../shared/limits.ts";
 import { define, valueOf, whole } from "../shared/settings.ts";
 import { printable } from "../shared/text.ts";
@@ -29,7 +30,7 @@ import { PassThrough } from "node:stream";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { accept as acceptLink } from "../shared/link.ts";
-import { readHead, refusal } from "../shared/connect.ts";
+import { HEAD, readHead, refusal } from "../shared/connect.ts";
 import { hostArgv, SIGNED_KINDS, signedOf } from "../shared/actions.ts";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -112,7 +113,11 @@ import type {
   heldWatch,
   headsHeld,
   carriedTo,
+  dialedAt,
   endedByChange,
+  linkHeard,
+  localOpEnds,
+  lookupsAcross,
   lookupsFor,
   routedTo,
   keepLog,
@@ -902,21 +907,46 @@ export const linkClient = (
   client: Socket,
   rest: Buffer,
   heard: (head: string) => void,
+  ms: number = HEAD.ms,
 ) => {
   if (client.destroyed) return;
   const why = counted.take(entry, "out", client);
   if (why !== null) return counted.turnAway(client, busyAnswer(why));
-  readHead(client, rest, (head) => {
-    client.pause();
-    try {
-      heard(head);
-    } catch {
-      client.destroy();
-    }
-  });
+  readHead(
+    client,
+    rest,
+    (head) => {
+      client.pause();
+      try {
+        heard(head);
+      } catch {
+        client.destroy();
+      }
+    },
+    ms,
+  );
 };
 
 declare namespace linkClient {
+  /** a link whose head does not come within the bound is ended; the control: one that says
+   *  its head in time is heard */
+  export type Bounded = Table<
+    typeof linkHeard,
+    [
+      [
+        args: [carrying: typeof carrying, link: typeof linkClient, says: ""],
+        expected: { heard: []; ended: true },
+      ],
+      [
+        args: [
+          carrying: typeof carrying,
+          link: typeof linkClient,
+          says: "CONNECT x:80 HTTP/1.1\r\n\r\n",
+        ],
+        expected: { heard: ["CONNECT x:80 HTTP/1.1\r\n\r\n"]; ended: false },
+      ],
+    ]
+  >;
   /** heads not yet said are counted: with a workspace's `most` of them held silent, the next
    *  is answered at once that it is past the bound, and its head is never read; the control:
    *  one fewer held, and the next one's head is heard */
@@ -934,6 +964,51 @@ declare namespace linkClient {
         args: [carrying: typeof carrying, link: typeof linkClient, most: 3, silent: 2],
         expected: { heard: ["CONNECT model.mac.internal:80 HTTP/1.1\r\n\r\n"]; answered: "" },
       ],
+    ]
+  >;
+}
+
+/** The daemon's op `local` (daemon-client.ts, setLocal): a domain's service on the Mac set,
+ *  changed or taken away, or all of a removed domain's (name null), written here alone, never
+ *  at a port of this stack's own (`ours`), and what was carried under a name whose port changed
+ *  or went ended (`end`). Anything but null is a name and a port: writeRules refuses what is
+ *  not one. */
+export const localOp = (
+  request: Record<string, unknown>,
+  ours: ReadonlySet<number>,
+  end: (domain: string, name: string) => void,
+) =>
+  writeRules(
+    String(request.domain),
+    request.name === null ? null : String(request.name),
+    request.port === null ? null : (request.port as number),
+    ours,
+    end,
+  );
+
+declare namespace localOp {
+  /** a new port ends what was carried to the name; the control: the same port again ends
+   *  nothing */
+  export type Ends = Table<
+    typeof localOpEnds,
+    [
+      [args: [op: typeof localOp, port: 11435], expected: ["dev model"]],
+      [args: [op: typeof localOp, port: 11434], expected: []],
+    ]
+  >;
+}
+
+/** A dial to a service on the Mac: the literal 127.0.0.1, never `localhost`, which would also
+ *  try ::1, where another user's program can listen at a port that is free there. */
+export const dialLocal = (port: number): Duplex => connect({ host: "127.0.0.1", port });
+
+declare namespace dialLocal {
+  /** a listener on ::1 alone is not reached; the control: one on 127.0.0.1 is */
+  export type Literal = Table<
+    typeof dialedAt,
+    [
+      [args: [dial: typeof dialLocal, address: "::1"], expected: "refused"],
+      [args: [dial: typeof dialLocal, address: "127.0.0.1"], expected: "connected"],
     ]
   >;
 }
@@ -988,12 +1063,12 @@ declare namespace routeLink {
  *  only once lsof (`holder`) has said what listens on its port and holderRefusal, asked in the
  *  same tick as `dial`, finds nothing against it (the stack's own ports read again then:
  *  `ours`); it is answered as the root's proxy answers, 200 only once connected, and what came
- *  after its head goes to the service. lsof walks every process's files, so it runs once a
- *  port at a time and its answer is used again for a second: a workspace opening its 256
- *  connections at once starts one, not 256. `end` ends a domain's carried and waiting
- *  connections to one name, or to all of them: a change to a rule. */
+ *  after its head goes to the service. lsof walks every process's files, so its answer for a
+ *  port is used again for a second from when it was asked (an answer of no answer, never): a
+ *  workspace opening its 256 connections at once starts one, not 256. `end` ends a domain's
+ *  carried and waiting connections to one name: its rule changed or went. */
 export const localCarrier = (on: {
-  holder: (port: number) => Promise<{ found: string }>;
+  holder: (port: number) => Promise<{ found: string | null }>;
   ours: () => ReadonlySet<number>;
   dial: (port: number) => Duplex;
   turnAway: (client: Duplex, answer: string) => void;
@@ -1001,12 +1076,12 @@ export const localCarrier = (on: {
 }) => {
   const open = new Map<string, Set<Duplex>>();
   const said = new Set<string>();
-  const asked = new Map<number, { at: number; answer: Promise<{ found: string }> }>();
+  const asked = new Map<number, { at: number; answer: Promise<{ found: string | null }> }>();
   const lookup = (port: number) => {
     const last = asked.get(port);
-    if (last && (last.at === 0 || Date.now() - last.at < 1000)) return last.answer;
-    const now = { at: 0, answer: on.holder(port) };
-    void now.answer.then(() => (now.at = Date.now()));
+    if (last && Date.now() - last.at < 1000) return last.answer;
+    const now = { at: Date.now(), answer: on.holder(port) };
+    void now.answer.then(({ found }) => found === null && asked.delete(port));
     asked.set(port, now);
     return now.answer;
   };
@@ -1038,10 +1113,8 @@ export const localCarrier = (on: {
       pipe(client, service, Buffer.from(head.slice(head.indexOf("\r\n\r\n") + 4), "latin1"));
     });
   };
-  const end = (domain: string, name: string | null) => {
-    for (const [key, clients] of open)
-      if (name === null ? key.startsWith(`${domain}\0`) : key === `${domain}\0${name}`)
-        for (const client of clients) client.destroy();
+  const end = (domain: string, name: string) => {
+    for (const client of open.get(`${domain}\0${name}`) ?? []) client.destroy();
   };
   return { carry, end };
 };
@@ -1093,6 +1166,21 @@ declare namespace localCarrier {
     Invoke<typeof endedByChange, [carrier: typeof localCarrier]>,
     "=",
     { carried: true; waiting: true; otherName: false }
+  >;
+  /** an answer is used for a second from when lsof was asked, however long it took to answer:
+   *  one past that asks again; the control: one within it does not. No answer (lsof timed
+   *  out) is not used again at all */
+  export type ASecond = Table<
+    typeof lookupsAcross,
+    [
+      [args: [carrier: typeof localCarrier, gapMs: 999], expected: 1],
+      [args: [carrier: typeof localCarrier, gapMs: 1000], expected: 2],
+      [args: [carrier: typeof localCarrier, gapMs: 1000, answeredAfterMs: 900], expected: 2],
+      [
+        args: [carrier: typeof localCarrier, gapMs: 10, answeredAfterMs: 0, answered: false],
+        expected: 2,
+      ],
+    ]
   >;
   /** connections to one port at once ask lsof once; the control: two ports, twice */
   export type OneLookup = Table<
@@ -2563,7 +2651,7 @@ const serving = async () => {
   const local = localCarrier({
     holder: portHolder,
     ours: stackPorts,
-    dial: (port) => connect({ host: "127.0.0.1", port }),
+    dial: dialLocal,
     turnAway,
     log,
   });
@@ -3246,19 +3334,7 @@ const serving = async () => {
           for (const client of pageClients) client.destroy();
           reply = { ok: true };
         } else if (request.op === "local") {
-          // A domain's service on the Mac set, changed or taken away (domains.ts, net local),
-          // or all of a removed domain's (name null). Written here alone, never at a port of
-          // this stack's own, and what was carried under the name before ends: a rule is read
-          // at each connection, and an open one would otherwise outlive it.
-          const { domain, name, port } = request as Record<string, unknown>;
-          // (Anything but null is a name and a port to check: writeRules refuses what is not.)
-          writeRules(
-            String(domain),
-            name === null ? null : String(name),
-            port === null ? null : (port as number),
-            stackPorts(),
-          );
-          local.end(String(domain), name === null ? null : String(name));
+          localOp(request, stackPorts(), local.end);
           reply = { ok: true };
         } else if (request.op === "code") {
           reply = { ok: true, code: CODE };

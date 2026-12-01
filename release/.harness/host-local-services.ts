@@ -39,5 +39,20 @@ export const setOfPorts = (ports: number[]): ReadonlySet<number> => new Set(port
 export const daemonWritesRules = async (importOriginal: () => Promise<object>) => ({
   ...(await importOriginal()),
   setLocal: async (domain: string, name: string | null, port: number | null) =>
-    writeRules(domain, name, port, new Set()),
+    writeRules(domain, name, port, new Set(), () => {}),
+});
+
+const ended: string[] = [];
+/** A stand-in for the daemon's ending of a domain's connections to a name: kept, in order. */
+export const recordEnd = (domain: string, name: string) => void ended.push(`${domain} ${name}`);
+/** Every end asked for so far in this test, "domain name". */
+export const endsRecorded = () => [...ended];
+
+/** host/daemon-client.ts, its daemon refusing every change to the rules, as it does while the
+ *  rules file cannot be read. */
+export const daemonRefusesRules = async (importOriginal: () => Promise<object>) => ({
+  ...(await importOriginal()),
+  setLocal: async () => {
+    throw new Error("state/local-services.json is not JSON, so no rule is changed");
+  },
 });

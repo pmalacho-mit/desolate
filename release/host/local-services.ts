@@ -33,6 +33,8 @@ import type {
   rulesIn,
   rulesMap,
   rulesOf,
+  recordEnd,
+  endsRecorded,
   setOfPorts,
 } from "../.harness/host-local-services.ts";
 
@@ -188,13 +190,16 @@ declare namespace readRules {
  *  synced, renamed over the old. Only the daemon writes it (its op `local`), so two changes
  *  never interleave. Refused: a port of this stack's own now (`ours`), and any change while
  *  the file cannot be read, which would drop every other domain's rules with it: the person
- *  decides what becomes of it. (`flush`: the data is synced before the rename, so a crash
- *  leaves the old file or the new.) */
+ *  decides what becomes of it. Then `end` is called for each of the domain's names whose port
+ *  changed or went: what was carried under it outlives no rule, and a rule written again as it
+ *  was ends nothing. (`flush`: the data is synced before the rename, so a crash leaves the
+ *  old file or the new.) */
 export const writeRules = (
   domain: string,
   name: string | null,
   port: number | null,
   ours: ReadonlySet<number>,
+  end: (domain: string, name: string) => void,
   file = RULES,
 ): void => {
   const { all, error } = readRules(file);
@@ -206,6 +211,7 @@ export const writeRules = (
         ? `port ${port} is desolate's own on this Mac (its pages, a workspace's forwarded port, a VM's ssh or link)`
         : error && `${error}, so no rule is changed`));
   if (problem) throw new Error(problem);
+  const before = new Map(all.get(domain));
   const mine = all.get(domain) ?? new Map<string, number>();
   if (name === null) mine.clear();
   else if (port === null) mine.delete(name);
@@ -218,6 +224,7 @@ export const writeRules = (
   const temp = `${file}.${process.pid}.new`;
   fs.writeFileSync(temp, `${text}\n`, { mode: 0o600, flush: true });
   fs.renameSync(temp, file);
+  for (const [old, at] of before) if (mine.get(old) !== at) end(domain, old);
 };
 
 declare namespace writeRules {
@@ -227,21 +234,39 @@ declare namespace writeRules {
     Throws<
       Invoke<
         typeof writeRules,
-        [domain: "dev", name: "Model", port: 11434, ours: Invoke<typeof setOfPorts, [ports: []]>]
+        [
+          domain: "dev",
+          name: "Model",
+          port: 11434,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
+        ]
       >,
       "'Model' is not a service's name: a lowercase letter, then up to 30 of a-z, 0-9 and -"
     >,
     Throws<
       Invoke<
         typeof writeRules,
-        [domain: "dev", name: "model", port: 0, ours: Invoke<typeof setOfPorts, [ports: []]>]
+        [
+          domain: "dev",
+          name: "model",
+          port: 0,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
+        ]
       >,
       "'0' is not a port: a whole number from 1 to 65535"
     >,
     Throws<
       Invoke<
         typeof writeRules,
-        [domain: "../x", name: "model", port: 11434, ours: Invoke<typeof setOfPorts, [ports: []]>]
+        [
+          domain: "../x",
+          name: "model",
+          port: 11434,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
+        ]
       >,
       "'../x' is not a domain"
     >,
@@ -259,6 +284,7 @@ declare namespace writeRules {
           name: "model",
           port: 11434,
           ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
           file: Invoke<typeof scratch, [name: "rules.json"]>,
         ]
       >,
@@ -269,6 +295,7 @@ declare namespace writeRules {
           name: "web",
           port: 8080,
           ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
           file: Invoke<typeof scratch, [name: "rules.json"]>,
         ]
       >,
@@ -287,6 +314,7 @@ declare namespace writeRules {
             name: "model",
             port: null,
             ours: Invoke<typeof setOfPorts, [ports: []]>,
+            end: typeof recordEnd,
             file: Invoke<typeof scratch, [name: "rules.json"]>,
           ]
         >,
@@ -304,6 +332,7 @@ declare namespace writeRules {
             name: null,
             port: null,
             ours: Invoke<typeof setOfPorts, [ports: []]>,
+            end: typeof recordEnd,
             file: Invoke<typeof scratch, [name: "rules.json"]>,
           ]
         >,
@@ -329,6 +358,7 @@ declare namespace writeRules {
             name: "web",
             port: 5173,
             ours: Invoke<typeof setOfPorts, [ports: [31581, 5173]]>,
+            end: typeof recordEnd,
             file: Invoke<typeof scratch, [name: "rules.json"]>,
           ]
         >,
@@ -343,12 +373,67 @@ declare namespace writeRules {
             name: "web",
             port: 8080,
             ours: Invoke<typeof setOfPorts, [ports: []]>,
+            end: typeof recordEnd,
             file: Invoke<typeof scratch, [name: "cut.json"]>,
           ]
         >,
         "state/cut.json is not JSON, so no rule is changed"
       >,
       Expect<Invoke<typeof readScratch, [name: "cut.json"]>, "=", '{"two":{"model":114'>,
+    ]
+  >;
+  /** what was carried under a name ends only when its port changed or its rule went: the same
+   *  port written again ends nothing (the control), a new port ends that name alone, and the
+   *  domain's every rule taken away ends each of its names */
+  export type Ends = Given<
+    [
+      Invoke<typeof emptyScratch>,
+      Invoke<
+        typeof writeScratch,
+        [name: "rules.json", text: '{"dev":{"model":11434,"web":8080},"two":{"llm":11434}}']
+      >,
+      Invoke<
+        typeof writeRules,
+        [
+          domain: "dev",
+          name: "model",
+          port: 11434,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+          end: typeof recordEnd,
+          file: Invoke<typeof scratch, [name: "rules.json"]>,
+        ]
+      >,
+    ],
+    [
+      Expect<Invoke<typeof endsRecorded>, "=", []>,
+      Given<
+        Invoke<
+          typeof writeRules,
+          [
+            domain: "dev",
+            name: "model",
+            port: 11435,
+            ours: Invoke<typeof setOfPorts, [ports: []]>,
+            end: typeof recordEnd,
+            file: Invoke<typeof scratch, [name: "rules.json"]>,
+          ]
+        >,
+        Expect<Invoke<typeof endsRecorded>, "=", ["dev model"]>
+      >,
+      Given<
+        Invoke<
+          typeof writeRules,
+          [
+            domain: "dev",
+            name: null,
+            port: null,
+            ours: Invoke<typeof setOfPorts, [ports: []]>,
+            end: typeof recordEnd,
+            file: Invoke<typeof scratch, [name: "rules.json"]>,
+          ]
+        >,
+        Expect<Invoke<typeof endsRecorded>, "=", ["dev model", "dev model", "dev web"]>
+      >,
     ]
   >;
 }
@@ -632,7 +717,8 @@ declare namespace ownPorts {
 }
 
 /** Why a connection to the service `to` of `domain` is refused now that lsof has answered
- *  (`lsof`: its -Fpn lines of what listens on the port), or null: it is dialed. Asked in the
+ *  (`lsof`: its -Fpn lines of what listens on the port; null when lsof gave no answer, which
+ *  is not an answer of nothing), or null: it is dialed. Asked in the
  *  same tick as the dial, so a port that became one of this stack's own (`ours`) while lsof
  *  ran, a workspace's forward say, is never dialed. Else only a program of this Mac user's
  *  other than `daemon` (this one), listening on 127.0.0.1 itself: on every address (`*`),
@@ -640,13 +726,15 @@ declare namespace ownPorts {
  *  connections (measured on this Mac), and one listening on IPv6 alone is shown the same way.
  *  lsof never names another user's program, which can take a port that is free. */
 export const holderRefusal = (
-  lsof: string,
+  lsof: string | null,
   to: { name: string; port: number },
   domain: string,
   daemon: number,
   ours: ReadonlySet<number>,
 ): string | null => {
   if (ours.has(to.port)) return ownPort(to.name, to.port, domain);
+  if (lsof === null)
+    return `the Mac could not be asked what listens on 127.0.0.1:${to.port} (lsof gave no answer), so ${to.name}.mac.internal is not carried: try again`;
   let pid = "";
   let everywhere = false;
   for (const line of lsof.split("\n")) {
@@ -723,6 +811,21 @@ declare namespace holderRefusal {
         expected: "nothing of yours listens on the Mac's 127.0.0.1:11434, where model.mac.internal goes (on the Mac: lsof -nP -iTCP:11434 -sTCP:LISTEN)",
       ],
     ]
+  >;
+  /** lsof gave no answer (timed out, failed to run): said so, not taken for nothing listening */
+  export type NotAsked = Expect<
+    Invoke<
+      typeof holderRefusal,
+      [
+        lsof: null,
+        to: { name: "model"; port: 11434 },
+        domain: "dev",
+        daemon: 77,
+        ours: Invoke<typeof setOfPorts, [ports: []]>,
+      ]
+    >,
+    "=",
+    "the Mac could not be asked what listens on 127.0.0.1:11434 (lsof gave no answer), so model.mac.internal is not carried: try again"
   >;
   /** on every address, IPv4 or IPv6 alone (lsof shows both as `*`): refused, saying to listen
    *  on 127.0.0.1 */

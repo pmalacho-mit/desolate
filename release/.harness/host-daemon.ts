@@ -6,7 +6,7 @@ import { connect, createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import * as path from "node:path";
 import { Duplex, PassThrough } from "node:stream";
-import { onTestFinished } from "./vitest.ts";
+import { onTestFinished, vi } from "./vitest.ts";
 import type { backend } from "../host/stack.ts";
 import { INSTANCE } from "../host/paths.ts";
 import { devHostname, editorHostname, HOSTNAME_SUFFIX, workspaceVmName } from "../shared/names.ts";
@@ -566,7 +566,7 @@ export const headsHeld = async (
 
 // ------------------------------------------------------------------ services on the Mac
 type Carrier = (on: {
-  holder: (port: number) => Promise<{ found: string }>;
+  holder: (port: number) => Promise<{ found: string | null }>;
   ours: () => ReadonlySet<number>;
   dial: (port: number) => Duplex;
   turnAway: (client: Duplex, answer: string) => void;
@@ -578,7 +578,7 @@ type Carrier = (on: {
     to: { to: "local"; name: string; port: number },
     head: string,
   ) => Promise<void>;
-  end: (domain: string, name: string | null) => void;
+  end: (domain: string, name: string) => void;
 };
 const HEAD = (name: string) => `CONNECT ${name}.mac.internal:80 HTTP/1.1\r\n\r\n`;
 const firstLine = (text: string) => text.split("\r\n")[0] ?? "";
@@ -590,12 +590,14 @@ const firstLine = (text: string) => text.split("\r\n")[0] ?? "";
  *  answered as the daemon's turnAway answers: written, then closed. */
 export const carriedTo = async (carrier: Carrier, lsof: string, becomesOurs: boolean) => {
   let answer!: (said: { found: string }) => void;
-  const ours = new Set<number>();
+  // A new set each time it is asked, as the daemon's stackPorts() makes one: what was read
+  // before lsof answered does not see a port added since.
+  let isOurs = false;
   const dialed: number[] = [];
   const service = new PassThrough();
   const { carry } = carrier({
     holder: () => new Promise((resolve) => (answer = resolve)),
-    ours: () => ours,
+    ours: () => new Set(isOurs ? [11434] : []),
     dial: (port) => (dialed.push(port), service),
     turnAway: (client, text) => void client.end(text),
     log: () => {},
@@ -609,7 +611,7 @@ export const carriedTo = async (carrier: Carrier, lsof: string, becomesOurs: boo
     { to: "local", name: "model", port: 11434 },
     HEAD("model"),
   );
-  if (becomesOurs) ours.add(11434);
+  isOurs = becomesOurs;
   answer({ found: lsof });
   await carried;
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -678,6 +680,105 @@ export const lookupsFor = async (carrier: Carrier, ports: number[]) => {
     ),
   );
   return asked;
+};
+
+/** Two connections (daemon.ts, localCarrier) to one port, the second `gapMs` after the first
+ *  asked lsof, on a fake clock (Date alone: the sockets' own timers keep real time). The first
+ *  lookup is answered `answeredAfterMs` after it was asked, with an answer (`answered`) or
+ *  with none (lsof timed out). How many times lsof was asked. */
+export const lookupsAcross = async (
+  carrier: Carrier,
+  gapMs: number,
+  answeredAfterMs = 0,
+  answered = true,
+) => {
+  const start = Date.now();
+  vi.setSystemTime(start);
+  onTestFinished(() => vi.useRealTimers());
+  let asked = 0;
+  const { carry } = carrier({
+    holder: async () => {
+      asked++;
+      vi.setSystemTime(start + answeredAfterMs);
+      return { found: asked === 1 && !answered ? null : "" };
+    },
+    ours: () => new Set(),
+    dial: () => new PassThrough(),
+    turnAway: (client) => void client.destroy(),
+    log: () => {},
+  });
+  const to = { to: "local", name: "model", port: 11434 } as const;
+  await carry({ vm: "w1", domain: "dev" }, new PassThrough(), to, HEAD("model"));
+  vi.setSystemTime(start + gapMs);
+  await carry({ vm: "w1", domain: "dev" }, new PassThrough(), to, HEAD("model"));
+  return asked;
+};
+
+/** The daemon's op `local` (daemon.ts, localOp) setting dev's `model`, which the rules in the
+ *  test file's home have at 11434, to `port`: the names whose connections it ended. */
+export const localOpEnds = (
+  op: (
+    request: Record<string, unknown>,
+    ours: ReadonlySet<number>,
+    end: (domain: string, name: string) => void,
+  ) => void,
+  port: number,
+) => {
+  const state = path.join(process.env.DESOLATE_HOME!, "state");
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "local-services.json"), '{"dev":{"model":11434}}');
+  const ended: string[] = [];
+  op({ op: "local", domain: "dev", name: "model", port }, new Set(), (domain, name) =>
+    ended.push(`${domain} ${name}`),
+  );
+  return ended;
+};
+
+/** `dial` (daemon.ts, dialLocal) at the port of a listener on `address` alone: whether it
+ *  connected there or was refused. */
+export const dialedAt = async (dial: (port: number) => Duplex, address: string) => {
+  const server = createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) =>
+    server.listen(
+      { port: 0, host: address, exclusive: true, ipv6Only: address === "::1" },
+      resolve,
+    ),
+  );
+  onTestFinished(() => void server.close());
+  const socket = dial((server.address() as AddressInfo).port);
+  return new Promise<string>((resolve) => {
+    socket.once("connect", () => (socket.destroy(), resolve("connected")));
+    socket.once("error", () => resolve("refused"));
+  });
+};
+
+/** A link's connection (daemon.ts, linkClient) whose client says `says`, its head bound 50 ms:
+ *  the heads heard, and whether it was ended, a little past the bound. */
+export const linkHeard = async (
+  carrying: (most: number, log: (line: string) => void) => unknown,
+  link: (
+    counted: any,
+    entry: ReturnType<typeof counted>,
+    client: Socket,
+    rest: Buffer,
+    heard: (head: string) => void,
+    ms?: number,
+  ) => void,
+  says: string,
+) => {
+  const { browser, client } = await connection();
+  const heard: string[] = [];
+  if (says) browser.write(says);
+  link(
+    carrying(4, () => {}),
+    counted("w1"),
+    client,
+    Buffer.alloc(0),
+    (h) => heard.push(h),
+    50,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  return { heard, ended: client.destroyed };
 };
 
 /** A link's connection routed (daemon.ts, routeLink) on `verdict`, its head and the start of

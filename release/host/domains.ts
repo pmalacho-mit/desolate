@@ -21,7 +21,8 @@ import type {
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { emptyHome, writeInHome } from "../.harness/home.ts";
+import type { emptyHome, readState, writeInHome } from "../.harness/home.ts";
+import type { daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   dirScratch,
   emptyScratch,
@@ -992,7 +993,9 @@ const netLocal = async (domain: string, [name, to]: string[], json: boolean, out
   const port = to === "off" ? null : /^\d{1,5}$/.test(to) ? Number(to) : to;
   const problem = ruleProblem(name, port ?? 80);
   if (problem) refuse(problem, usage, EXIT.usage);
-  await rootctl("domain.show", { slug: domain }, { quiet: true });
+  // The domain is asked of the root only to give a service: taking one away is the Mac's
+  // alone, and works with the root stopped or not answering.
+  if (port !== null) await rootctl("domain.show", { slug: domain }, { quiet: true });
   const { setLocal } = await import("./daemon-client.ts");
   await setLocal(domain, name, port as number | null).catch((error: Error) =>
     refuse(
@@ -1702,6 +1705,41 @@ declare namespace domainCommand {
         "  http://model.mac.internal/ reaches the Mac's 127.0.0.1:11434 (shared with beta: a way between those domains)",
       ]
     >
+  >;
+
+  /** taking a service away needs no root: with the root not answering, `off` still removes
+   *  the rule; the control: giving a port is refused while the root does not answer */
+  export type OffWithoutTheRoot = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Mock<"./daemon-client.ts", typeof daemonWritesRules>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/local-services.json", text: '{"acme":{"model":11434}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: {}]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            run: typeof domainCommand,
+            args: [args: ["acme", "net", "local", "web", "8080"], values: {}, out: typeof collect],
+          ]
+        >,
+        "matches",
+        { message: "the root did not answer 'domain.show'" }
+      >,
+      Given<
+        Invoke<
+          typeof domainCommand,
+          [args: ["acme", "net", "local", "model", "off"], values: {}, out: typeof collect]
+        >,
+        Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", "{}\n">
+      >,
+    ]
   >;
 
   /** secrets by name, where each may be sent, and whether it is switched on */
