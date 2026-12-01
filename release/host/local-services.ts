@@ -33,6 +33,7 @@ import type {
   rulesIn,
   rulesMap,
   rulesOf,
+  setOfPorts,
 } from "../.harness/host-local-services.ts";
 
 /** Every domain's rules, in one file in the state folder, which no VM is shown: the root VM
@@ -185,21 +186,26 @@ declare namespace readRules {
 /** The rules with `domain`'s service `name` at `port`, or taken away (port null), or every
  *  one of the domain's taken away (name null), written whole and at once: a temporary file,
  *  synced, renamed over the old. Only the daemon writes it (its op `local`), so two changes
- *  never interleave. A file that could not be read is written over with the change alone.
- *  (`flush`: the data is synced before the rename, so a crash leaves the old file or the new.) */
+ *  never interleave. Refused: a port of this stack's own now (`ours`), and any change while
+ *  the file cannot be read, which would drop every other domain's rules with it: the person
+ *  decides what becomes of it. (`flush`: the data is synced before the rename, so a crash
+ *  leaves the old file or the new.) */
 export const writeRules = (
   domain: string,
   name: string | null,
   port: number | null,
+  ours: ReadonlySet<number>,
   file = RULES,
 ): void => {
+  const { all, error } = readRules(file);
+  const named = name === null ? null : ruleProblem(name, port === null ? 80 : port);
   const problem = !isSlug(domain)
     ? `'${printable(domain, 40)}' is not a domain`
-    : name === null
-      ? null
-      : ruleProblem(name, port === null ? 80 : port);
+    : (named ??
+      (port !== null && ours.has(port)
+        ? `port ${port} is desolate's own on this Mac (its pages, a workspace's forwarded port, a VM's ssh or link)`
+        : error && `${error}, so no rule is changed`));
   if (problem) throw new Error(problem);
-  const { all } = readRules(file);
   const mine = all.get(domain) ?? new Map<string, number>();
   if (name === null) mine.clear();
   else if (port === null) mine.delete(name);
@@ -219,15 +225,24 @@ declare namespace writeRules {
    *  or a domain that is not a slug */
   export type Refuses = [
     Throws<
-      Invoke<typeof writeRules, [domain: "dev", name: "Model", port: 11434]>,
+      Invoke<
+        typeof writeRules,
+        [domain: "dev", name: "Model", port: 11434, ours: Invoke<typeof setOfPorts, [ports: []]>]
+      >,
       "'Model' is not a service's name: a lowercase letter, then up to 30 of a-z, 0-9 and -"
     >,
     Throws<
-      Invoke<typeof writeRules, [domain: "dev", name: "model", port: 0]>,
+      Invoke<
+        typeof writeRules,
+        [domain: "dev", name: "model", port: 0, ours: Invoke<typeof setOfPorts, [ports: []]>]
+      >,
       "'0' is not a port: a whole number from 1 to 65535"
     >,
     Throws<
-      Invoke<typeof writeRules, [domain: "../x", name: "model", port: 11434]>,
+      Invoke<
+        typeof writeRules,
+        [domain: "../x", name: "model", port: 11434, ours: Invoke<typeof setOfPorts, [ports: []]>]
+      >,
       "'../x' is not a domain"
     >,
   ];
@@ -243,12 +258,19 @@ declare namespace writeRules {
           domain: "dev",
           name: "model",
           port: 11434,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
           file: Invoke<typeof scratch, [name: "rules.json"]>,
         ]
       >,
       Invoke<
         typeof writeRules,
-        [domain: "dev", name: "web", port: 8080, file: Invoke<typeof scratch, [name: "rules.json"]>]
+        [
+          domain: "dev",
+          name: "web",
+          port: 8080,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+          file: Invoke<typeof scratch, [name: "rules.json"]>,
+        ]
       >,
     ],
     [
@@ -264,6 +286,7 @@ declare namespace writeRules {
             domain: "dev",
             name: "model",
             port: null,
+            ours: Invoke<typeof setOfPorts, [ports: []]>,
             file: Invoke<typeof scratch, [name: "rules.json"]>,
           ]
         >,
@@ -280,6 +303,7 @@ declare namespace writeRules {
             domain: "dev",
             name: null,
             port: null,
+            ours: Invoke<typeof setOfPorts, [ports: []]>,
             file: Invoke<typeof scratch, [name: "rules.json"]>,
           ]
         >,
@@ -287,7 +311,51 @@ declare namespace writeRules {
       >,
     ]
   >;
+  /** a port of this stack's own now is refused, the file left as it was; and a file that
+   *  cannot be read is not written over, which would drop the other domains' rules (the
+   *  control: Changes, the same changes written) */
+  export type Kept = Given<
+    [
+      Invoke<typeof emptyScratch>,
+      Invoke<typeof writeScratch, [name: "rules.json", text: '{"two":{"model":11434}}']>,
+      Invoke<typeof writeScratch, [name: "cut.json", text: '{"two":{"model":114']>,
+    ],
+    [
+      Throws<
+        Invoke<
+          typeof writeRules,
+          [
+            domain: "dev",
+            name: "web",
+            port: 5173,
+            ours: Invoke<typeof setOfPorts, [ports: [31581, 5173]]>,
+            file: Invoke<typeof scratch, [name: "rules.json"]>,
+          ]
+        >,
+        "port 5173 is desolate's own on this Mac (its pages, a workspace's forwarded port, a VM's ssh or link)"
+      >,
+      Expect<Invoke<typeof readScratch, [name: "rules.json"]>, "=", '{"two":{"model":11434}}'>,
+      Throws<
+        Invoke<
+          typeof writeRules,
+          [
+            domain: "dev",
+            name: "web",
+            port: 8080,
+            ours: Invoke<typeof setOfPorts, [ports: []]>,
+            file: Invoke<typeof scratch, [name: "cut.json"]>,
+          ]
+        >,
+        "state/cut.json is not JSON, so no rule is changed"
+      >,
+      Expect<Invoke<typeof readScratch, [name: "cut.json"]>, "=", '{"two":{"model":114'>,
+    ]
+  >;
 }
+
+/** A rule at a port of this stack's own, refused. */
+const ownPort = (name: string, at: number, domain: string) =>
+  `${name}.mac.internal names port ${at}, which is desolate's own on the Mac (its pages, a workspace's forwarded port, a VM's ssh or link), so it is not carried there (on the Mac: desolate domain ${domain} net local ${name} <port>)`;
 
 /** What the daemon does with a link's CONNECT. */
 export type Verdict =
@@ -319,7 +387,7 @@ export const judge = (
       : at === undefined
         ? `${host} is not a service on the Mac that the domain ${domain} may reach (${allow})`
         : ours().has(at)
-          ? `${host} names port ${at}, which is desolate's own on the Mac (its pages, a workspace's forwarded port, a VM's ssh or link), so it is not carried there (${allow})`
+          ? ownPort(name, at, domain)
           : null;
   return why ? { to: "refused", why } : { to: "local", name, port: at! };
 };
@@ -563,53 +631,129 @@ declare namespace ownPorts {
   >;
 }
 
-/** Whether lsof's `-Fpn` lines, of what listens on `port`, name a program other than
- *  `daemon` (this one) on 127.0.0.1 at that port or on every address of it: what a connection
- *  to 127.0.0.1 reaches. lsof shows this Mac user's programs only: another user's, which can
- *  take a port that is free (held-ports.ts), is never named. */
-export const servedHere = (lsof: string, port: number, daemon: number): boolean => {
+/** Why a connection to the service `to` of `domain` is refused now that lsof has answered
+ *  (`lsof`: its -Fpn lines of what listens on the port), or null: it is dialed. Asked in the
+ *  same tick as the dial, so a port that became one of this stack's own (`ours`) while lsof
+ *  ran, a workspace's forward say, is never dialed. Else only a program of this Mac user's
+ *  other than `daemon` (this one), listening on 127.0.0.1 itself: on every address (`*`),
+ *  another program of the same user can still bind 127.0.0.1 at that port and take the
+ *  connections (measured on this Mac), and one listening on IPv6 alone is shown the same way.
+ *  lsof never names another user's program, which can take a port that is free. */
+export const holderRefusal = (
+  lsof: string,
+  to: { name: string; port: number },
+  domain: string,
+  daemon: number,
+  ours: ReadonlySet<number>,
+): string | null => {
+  if (ours.has(to.port)) return ownPort(to.name, to.port, domain);
   let pid = "";
-  for (const line of lsof.split("\n"))
+  let everywhere = false;
+  for (const line of lsof.split("\n")) {
     if (line.startsWith("p")) pid = line.slice(1);
-    else if (
-      (line === `n127.0.0.1:${port}` || line === `n*:${port}`) &&
-      /^\d+$/.test(pid) &&
-      pid !== String(daemon)
-    )
-      return true;
-  return false;
+    else if (!/^\d+$/.test(pid) || pid === String(daemon)) continue;
+    else if (line === `n127.0.0.1:${to.port}`) return null;
+    else if (line === `n*:${to.port}`) everywhere = true;
+  }
+  return everywhere
+    ? `a program of yours listens on every address at port ${to.port}, where ${to.name}.mac.internal goes, and only one listening on 127.0.0.1 itself is reached (on the Mac: have it listen on 127.0.0.1:${to.port})`
+    : `nothing of yours listens on the Mac's 127.0.0.1:${to.port}, where ${to.name}.mac.internal goes (on the Mac: lsof -nP -iTCP:${to.port} -sTCP:LISTEN)`;
 };
 
-declare namespace servedHere {
-  /** a program of this user's on 127.0.0.1 or every address (the controls); nothing named
-   *  (another user's, or none); only on ::1 or another address, which 127.0.0.1 does not
-   *  reach; another port; the daemon itself */
-  export type Holders = Table<
-    typeof servedHere,
+declare namespace holderRefusal {
+  /** a program of this user's on 127.0.0.1 itself, the port none of this stack's: dialed (the
+   *  control for the cases below) */
+  export type Served = Expect<
+    Invoke<
+      typeof holderRefusal,
+      [
+        lsof: "p4242\ncollama\nf3\nn127.0.0.1:11434\n",
+        to: { name: "model"; port: 11434 },
+        domain: "dev",
+        daemon: 77,
+        ours: Invoke<typeof setOfPorts, [ports: [31581]]>,
+      ]
+    >,
+    "=",
+    null
+  >;
+  /** nothing named (none, or another user's); only on ::1, another address or another port;
+   *  only the daemon itself: nothing of yours listens */
+  export type Unnamed = Table<
+    typeof holderRefusal,
     [
       [
-        args: [lsof: "p4242\ncollama\nf3\nn127.0.0.1:11434\n", port: 11434, daemon: 77],
-        expected: true,
-      ],
-      [args: [lsof: "p4242\ncollama\nf3\nn*:11434\n", port: 11434, daemon: 77], expected: true],
-      [args: [lsof: "", port: 11434, daemon: 77], expected: false],
-      [
-        args: [lsof: "p4242\ncollama\nf3\nn[::1]:11434\n", port: 11434, daemon: 77],
-        expected: false,
-      ],
-      [
-        args: [lsof: "p4242\ncollama\nf3\nn10.0.0.2:11434\n", port: 11434, daemon: 77],
-        expected: false,
+        args: [
+          lsof: "",
+          to: { name: "model"; port: 11434 },
+          domain: "dev",
+          daemon: 77,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+        ],
+        expected: "nothing of yours listens on the Mac's 127.0.0.1:11434, where model.mac.internal goes (on the Mac: lsof -nP -iTCP:11434 -sTCP:LISTEN)",
       ],
       [
-        args: [lsof: "p4242\ncollama\nf3\nn127.0.0.1:114340\n", port: 11434, daemon: 77],
-        expected: false,
+        args: [
+          lsof: "p4242\ncollama\nf3\nn[::1]:11434\nf4\nn10.0.0.2:11434\n",
+          to: { name: "model"; port: 11434 },
+          domain: "dev",
+          daemon: 77,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+        ],
+        expected: "nothing of yours listens on the Mac's 127.0.0.1:11434, where model.mac.internal goes (on the Mac: lsof -nP -iTCP:11434 -sTCP:LISTEN)",
       ],
       [
-        args: [lsof: "p77\ncnode\nf9\nn127.0.0.1:11434\n", port: 11434, daemon: 77],
-        expected: false,
+        args: [
+          lsof: "p4242\ncollama\nf3\nn127.0.0.1:114340\n",
+          to: { name: "model"; port: 11434 },
+          domain: "dev",
+          daemon: 77,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+        ],
+        expected: "nothing of yours listens on the Mac's 127.0.0.1:11434, where model.mac.internal goes (on the Mac: lsof -nP -iTCP:11434 -sTCP:LISTEN)",
+      ],
+      [
+        args: [
+          lsof: "p77\ncnode\nf9\nn127.0.0.1:11434\n",
+          to: { name: "model"; port: 11434 },
+          domain: "dev",
+          daemon: 77,
+          ours: Invoke<typeof setOfPorts, [ports: []]>,
+        ],
+        expected: "nothing of yours listens on the Mac's 127.0.0.1:11434, where model.mac.internal goes (on the Mac: lsof -nP -iTCP:11434 -sTCP:LISTEN)",
       ],
     ]
+  >;
+  /** on every address, IPv4 or IPv6 alone (lsof shows both as `*`): refused, saying to listen
+   *  on 127.0.0.1 */
+  export type Everywhere = Expect<
+    Invoke<
+      typeof holderRefusal,
+      [
+        lsof: "p4242\ncollama\nf3\nn*:11434\n",
+        to: { name: "model"; port: 11434 },
+        domain: "dev",
+        daemon: 77,
+        ours: Invoke<typeof setOfPorts, [ports: []]>,
+      ]
+    >,
+    "=",
+    "a program of yours listens on every address at port 11434, where model.mac.internal goes, and only one listening on 127.0.0.1 itself is reached (on the Mac: have it listen on 127.0.0.1:11434)"
+  >;
+  /** a port that became this stack's own while lsof ran: refused, whatever lsof said */
+  export type BecameOurs = Expect<
+    Invoke<
+      typeof holderRefusal,
+      [
+        lsof: "p4242\ncollama\nf3\nn127.0.0.1:11434\n",
+        to: { name: "model"; port: 11434 },
+        domain: "dev",
+        daemon: 77,
+        ours: Invoke<typeof setOfPorts, [ports: [11434]]>,
+      ]
+    >,
+    "=",
+    "model.mac.internal names port 11434, which is desolate's own on the Mac (its pages, a workspace's forwarded port, a VM's ssh or link), so it is not carried there (on the Mac: desolate domain dev net local model <port>)"
   >;
 }
 

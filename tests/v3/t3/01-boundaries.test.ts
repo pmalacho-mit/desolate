@@ -1030,65 +1030,96 @@ attempt(60);`,
         );
     });
 
-    it("T3 a service on the Mac: reached by its name through the link once allowed, never by the workspace itself or by the root", () => {
+    it("T3 a service on the Mac: reached by its name through the link once allowed, never by the workspace itself or by the root", async () => {
       stack.step("a service on the Mac");
-      // The test's own listener on the Mac (every address, a process of this user's): what
-      // the forced-egress test showed no workspace reaches, and the root reaches only with
-      // its wall lifted (that test's control).
-      const ask = () =>
-        asUser("a/w1", "curl -sS -m 60 http://host.mac.internal/t3 2>&1").stdout.trim();
-      assert.match(
-        ask(),
-        /^desolate: host\.mac\.internal is not a service on the Mac that the domain a may reach/,
-        "control: refused before the rule",
-      );
-      const allowed = stack.quiet("domain", "a", "net", "local", "host", String(port));
-      assert.equal(allowed.code, 0, allowed.stderr);
-      assert.equal(
-        ask(),
-        "the-host-answered",
-        "a plain program in the VM reaches the Mac's service, through its link and the Mac daemon",
-      );
-      // Still not by any other way: the workspace straight to the Mac's address, and the
-      // root VM's own user, whose wall is untouched by the rule.
-      const direct = asRoot(
-        "a/w1",
-        `timeout 10 bash -c "</dev/tcp/192.168.5.2/${port}" 2>/dev/null && echo REACHED || echo refused`,
-      );
-      assert.equal(direct.stdout.trim(), "refused", "the workspace does not reach the port itself");
-      const root = stack.inRoot([
-        "bash",
-        "-c",
-        `timeout 4 bash -c "</dev/tcp/192.168.5.2/${port}" 2>/dev/null && echo REACHED || echo refused`,
-      ]);
-      assert.equal(root.stdout.trim(), "refused", "nor does the root VM's user");
-      // The rule is on the Mac, and in no VM: not in the root, not in the workspace.
-      assert.ok(
-        fs.existsSync(path.join(stack.home, "state", "local-services.json")),
-        "control: the rule is written, on the Mac",
-      );
-      fs.writeFileSync(path.join(stack.home, "domains", "a", "seen-in-the-root"), "x");
-      assert.match(
-        stack.inRoot(["bash", "-c", "ls /desolate/domains/a/seen-in-the-root"]).stdout,
-        /seen-in-the-root/,
-        "control: a file in the domain's folder on the Mac is seen in the root",
-      );
-      fs.rmSync(path.join(stack.home, "domains", "a", "seen-in-the-root"));
-      for (const [where, found] of [
+      // A service of the test's own on the Mac's 127.0.0.1, in a process of its own (this one
+      // blocks while a command runs in a VM). The test's other listener, on every address, is
+      // what the forced-egress test showed no workspace reaches, and the root reaches only
+      // with its wall lifted (that test's control): here it is the service refused for
+      // listening on every address.
+      const service = spawn(
+        process.execPath,
         [
-          "root",
-          stack.inRoot(["bash", "-c", "find /desolate -name local-services.json 2>/dev/null"], {
-            root: true,
-          }),
+          "-e",
+          `const s = require("http").createServer((q, r) => r.end("the-host-answered\\n")); s.listen(0, "127.0.0.1", () => console.log(s.address().port));`,
         ],
-        [
-          "workspace",
-          asRoot("a/w1", "find /desolate /workspaces -name local-services.json 2>/dev/null"),
-        ],
-      ] as const)
-        assert.equal(found.stdout.trim(), "", `no rules file is visible in the ${where} VM`);
-      assert.equal(stack.quiet("domain", "a", "net", "local", "host", "off").code, 0);
-      assert.match(ask(), /is not a service on the Mac that the domain a may reach/, "taken away");
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      const local = await new Promise<number>((resolve) =>
+        service.stdout!.once("data", (chunk) => resolve(Number(String(chunk).trim()))),
+      );
+      try {
+        const ask = () =>
+          asUser("a/w1", "curl -sS -m 60 http://host.mac.internal/t3 2>&1").stdout.trim();
+        assert.match(
+          ask(),
+          /^desolate: host\.mac\.internal is not a service on the Mac that the domain a may reach/,
+          "control: refused before the rule",
+        );
+        assert.equal(stack.quiet("domain", "a", "net", "local", "host", String(port)).code, 0);
+        assert.match(
+          ask(),
+          /^desolate: a program of yours listens on every address at port \d+, where host\.mac\.internal goes/,
+          "a service on every address is refused, saying to listen on 127.0.0.1",
+        );
+        const allowed = stack.quiet("domain", "a", "net", "local", "host", String(local));
+        assert.equal(allowed.code, 0, allowed.stderr);
+        assert.equal(
+          ask(),
+          "the-host-answered",
+          "a plain program in the VM reaches the Mac's service, through its link and the Mac daemon",
+        );
+        // Still not by any other way: the workspace straight to the Mac's address, and the
+        // root VM's own user, whose wall is untouched by the rule.
+        const direct = asRoot(
+          "a/w1",
+          `timeout 10 bash -c "</dev/tcp/192.168.5.2/${local}" 2>/dev/null && echo REACHED || echo refused`,
+        );
+        assert.equal(
+          direct.stdout.trim(),
+          "refused",
+          "the workspace does not reach the port itself",
+        );
+        const root = stack.inRoot([
+          "bash",
+          "-c",
+          `timeout 4 bash -c "</dev/tcp/192.168.5.2/${local}" 2>/dev/null && echo REACHED || echo refused`,
+        ]);
+        assert.equal(root.stdout.trim(), "refused", "nor does the root VM's user");
+        // The rule is on the Mac, and in no VM: not in the root, not in the workspace.
+        assert.ok(
+          fs.existsSync(path.join(stack.home, "state", "local-services.json")),
+          "control: the rule is written, on the Mac",
+        );
+        fs.writeFileSync(path.join(stack.home, "domains", "a", "seen-in-the-root"), "x");
+        assert.match(
+          stack.inRoot(["bash", "-c", "ls /desolate/domains/a/seen-in-the-root"]).stdout,
+          /seen-in-the-root/,
+          "control: a file in the domain's folder on the Mac is seen in the root",
+        );
+        fs.rmSync(path.join(stack.home, "domains", "a", "seen-in-the-root"));
+        for (const [where, found] of [
+          [
+            "root",
+            stack.inRoot(["bash", "-c", "find /desolate -name local-services.json 2>/dev/null"], {
+              root: true,
+            }),
+          ],
+          [
+            "workspace",
+            asRoot("a/w1", "find /desolate /workspaces -name local-services.json 2>/dev/null"),
+          ],
+        ] as const)
+          assert.equal(found.stdout.trim(), "", `no rules file is visible in the ${where} VM`);
+        assert.equal(stack.quiet("domain", "a", "net", "local", "host", "off").code, 0);
+        assert.match(
+          ask(),
+          /is not a service on the Mac that the domain a may reach/,
+          "taken away",
+        );
+      } finally {
+        service.kill();
+      }
     });
 
     it("T3 forced egress: root inside the VM reaches nothing", () => {

@@ -2,6 +2,7 @@
 // handed them (read from a file, which the tests' own plain objects stand in for), this
 // stack's ports, and what a read of a file under scratch/ gave, as plain values.
 import type { Rules } from "../host/local-services.ts";
+import { writeRules } from "../host/local-services.ts";
 import { scratch } from "./shared-files.ts";
 
 /** Plain `{ domain: { name: port } }` as the Maps a read of the file gives. */
@@ -28,3 +29,15 @@ export const rulesIn = (read: (file: string) => Rules, name: string) => {
     error,
   };
 };
+
+/** This stack's own ports as a set, as the daemon reads them at the moment it asks. */
+export const setOfPorts = (ports: number[]): ReadonlySet<number> => new Set(ports);
+
+/** host/daemon-client.ts, its daemon stood in for by the rules' one writer: `setLocal` writes
+ *  as the daemon's op `local` does (no port of this stack's own in the way), and nothing else
+ *  is changed. */
+export const daemonWritesRules = async (importOriginal: () => Promise<object>) => ({
+  ...(await importOriginal()),
+  setLocal: async (domain: string, name: string | null, port: number | null) =>
+    writeRules(domain, name, port, new Set()),
+});

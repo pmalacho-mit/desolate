@@ -426,7 +426,7 @@ kill $pid; ip addr del 10.77.0.1/32 dev lo 2>/dev/null; ip addr del 198.18.7.7/3
     // listener one port up that records any connection at all: in a process of their own,
     // since this one blocks while a command runs in a workspace. Fixed ports, so that the
     // commands in the transcript are the same each run.
-    const [PORT, NEXT, FORWARDED] = [41434, 41435, 41436];
+    const [PORT, NEXT, FORWARDED, EVERYWHERE] = [41434, 41435, 41436, 41437];
     const seen = path.join(stack.work, "local-service.log");
     fs.writeFileSync(seen, "");
     const service = spawn(
@@ -438,7 +438,8 @@ kill $pid; ip addr del 10.77.0.1/32 dev lo 2>/dev/null; ip addr del 198.18.7.7/3
          s.keepAliveTimeout = 60000;
          s.on("connect", (q, c) => { log("CONNECT " + q.url); c.destroy(); });
          s.listen(Number(process.argv[1]), "127.0.0.1");
-         require("net").createServer((c) => { log("next port dialed"); c.destroy(); }).listen(Number(process.argv[1]) + 1, "127.0.0.1");`,
+         require("net").createServer((c) => { log("next port dialed"); c.destroy(); }).listen(Number(process.argv[1]) + 1, "127.0.0.1");
+         require("http").createServer((q, r) => r.end("on every address\\n")).listen(Number(process.argv[1]) + 3, "0.0.0.0");`,
         String(PORT),
         seen,
       ],
@@ -519,6 +520,17 @@ kill $pid; ip addr del 10.77.0.1/32 dev lo 2>/dev/null; ip addr del 198.18.7.7/3
         [],
         "no name under mac.internal reached the root's proxy",
       );
+      // A service listening on every address is refused, saying to listen on 127.0.0.1: another
+      // program could take 127.0.0.1 at that port from it.
+      assert.equal(
+        stack.quiet("domain", "dev", "net", "local", "wide", String(EVERYWHERE)).code,
+        0,
+      );
+      assert.match(
+        curl("dev/w1", "http://wide.mac.internal/").stdout,
+        /^desolate: a program of yours listens on every address at port 41437, where wide\.mac\.internal goes, and only one listening on 127\.0\.0\.1 itself is reached/m,
+      );
+      assert.equal(stack.quiet("domain", "dev", "net", "local", "wide", "off").code, 0);
       // One port given to two domains: said, with what it means.
       assert.equal(stack.desolate("domain", "two", "net", "local", "llm", String(PORT)).code, 0);
       assert.equal(stack.quiet("domain", "two", "net", "local", "llm", "off").code, 0);

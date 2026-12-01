@@ -48,7 +48,8 @@ import type {
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { setEnv } from "../.harness/env.ts";
-import type { emptyHome, homeHas, writeInHome } from "../.harness/home.ts";
+import type { emptyHome, homeHas, readState, writeInHome } from "../.harness/home.ts";
+import type { daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   collect,
   fakeStack,
@@ -1790,6 +1791,23 @@ declare namespace remove {
       Expect<Invoke<typeof said>, "=", ["removed the domain acme; its clones are kept."]>,
       Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", false>,
     ]
+  >;
+  /** its services on the Mac go with it, so a domain made later with its name has none; the
+   *  control: another domain's are kept */
+  export type ItsServices = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Mock<"./daemon-client.ts", typeof daemonWritesRules>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/local-services.json", text: '{"acme":{"model":11434},"beta":{"llm":11434}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect]>,
+    ],
+    Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", '{"beta":{"llm":11434}}\n'>
   >;
   /** an answer that names another place (the home itself) or another domain removes nothing
    *  on the Mac; the domain's own folder stays too */

@@ -10,7 +10,7 @@ import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
 import { printable } from "../shared/text.ts";
 import { guest, paths } from "./paths.ts";
-import { readRules, ruleProblem, sharers } from "./local-services.ts";
+import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
 import type {
   Call,
@@ -999,7 +999,9 @@ const netLocal = async (domain: string, [name, to]: string[], json: boolean, out
       error.message,
       error.message.startsWith("port ")
         ? `give it another port: desolate domain ${domain} net local ${name} <port>`
-        : "desolate doctor",
+        : error.message.endsWith("so no rule is changed")
+          ? `look at it, or move it away to start with no service on the Mac for any domain: mv ${RULES} ${RULES}.old`
+          : "desolate doctor",
     ),
   );
   if (json) return out(JSON.stringify({ domain, name, port }));
@@ -1009,7 +1011,7 @@ const netLocal = async (domain: string, [name, to]: string[], json: boolean, out
     );
   const shared = sharers(readRules().all, domain, port as number);
   out(
-    `${domain}: its workspaces reach the Mac's 127.0.0.1:${port} as http://${name}.mac.internal/ (port 80 of that name, nothing else).\n  Only a program of yours listening there is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: ${name}.mac.internal.${shared.length ? `\n  shared with ${shared.join(", ")}, whose workspaces reach port ${port} too: through that service, these domains can reach each other.` : ""}`,
+    `${domain}: its workspaces reach the Mac's 127.0.0.1:${port} as http://${name}.mac.internal/ (port 80 of that name, nothing else).\n  Only a program of yours listening on 127.0.0.1 itself (not on every address) is reached, and it acts for them: one that fetches, writes files or runs things when asked gives them that. It sees Host: ${name}.mac.internal.${shared.length ? `\n  shared with ${shared.join(", ")}, whose workspaces reach port ${port} too: through that service, these domains can reach each other.` : ""}`,
   );
 };
 

@@ -356,10 +356,11 @@ and a service on the Mac you name for its domain (below).
   - Port 80 of that name only, over HTTP (or anything else that names its host in its first
     bytes): `http://<name>.mac.internal:11434/` does not work, since only ports 80 and 443
     leave a workspace, and no raw TCP service (a database) is reached this way.
-  - Only a program of yours listening on `127.0.0.1:<port>`, or on every address, is
-    reached: one another user of the Mac starts there, one listening on `::1` only, desolate's
-    own ports (its pages, a forwarded port, a VM's) and a server run from another account
-    are not. The service sees `Host: <name>.mac.internal`: a server that checks the Host
+  - Only a program of yours listening on `127.0.0.1:<port>` itself is reached. One listening
+    on every address (`0.0.0.0`, `::`) is refused, saying so: another program can still take
+    `127.0.0.1` at that port from it. Not reached either: one another user of the Mac starts
+    there, one listening on `::1` only, desolate's own ports (its pages, a forwarded port, a
+    VM's) and a server run from another account. The service sees `Host: <name>.mac.internal`: a server that checks the Host
     (against DNS rebinding) must be told to accept that name.
   - **The service acts for the workspace.** A service that fetches from the internet, writes
     files or runs things when asked gives the workspace that, past `net enforce` and its log:
