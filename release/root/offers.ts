@@ -13,7 +13,7 @@ import { listed, PAGE } from "../shared/listed.ts";
 import type { Listed } from "../shared/listed.ts";
 import { isBranch, isCommit, isLfsOid, isSlug, lfsPointer, parseRepo } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
-import { domain as domainOf, domains, workspaces } from "./domains.ts";
+import { domain as domainOf, domainRemote, domains, workspaces } from "./domains.ts";
 import { git, gitOk, ownedByRoot, safeIn } from "./git.ts";
 import { clonePath, domainPath, GITCONFIG, mirrorPath, ROOT } from "./layout.ts";
 import { dropLfs, refusalsOf, takeLfs } from "./outbox.ts";
@@ -28,12 +28,22 @@ import type {
   Expect,
   Given,
   Invoke,
+  Mock,
   Table,
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { aDomain, emptyRoot, writeJsonIn } from "../.harness/root-state.ts";
+import type {
+  aDomain,
+  emptyRoot,
+  mirrorsAndClonesHere,
+  writeJsonIn,
+} from "../.harness/root-state.ts";
 import type { repeated } from "../.harness/shared-bytes.ts";
-import type { withdrawnAtOnce } from "../.harness/root-offers.ts";
+import type {
+  aCloneOfAcmeApp,
+  remotesOfAcmeApp,
+  withdrawnAtOnce,
+} from "../.harness/root-offers.ts";
 
 /** `base`: the branch a pull request of this one would go into, as the workspace said
  *  (`desolate offer --base`); without it, the repository's default branch. */
@@ -201,6 +211,9 @@ export const fetchDomain = (domain: string, repo: Repo): Promise<void> => {
   return mine;
 };
 const fetchDomainNow = async (domain: string, repo: Repo): Promise<void> => {
+  // Made here, where it is used: a domain given the repository while it had no root clone
+  // listed it with no remote, and git took the domain's name for a path.
+  await domainRemote(domain, repo);
   const fetch = () => git(clonePath(repo), ["fetch", "--quiet", "--prune", domain]);
   // rootd imports as a domain writes, and a review imports too: two at once in one clone
   // can meet on a ref's lock, and the later one tries again, a little later each time (the
@@ -232,6 +245,41 @@ const fetchDomainNow = async (domain: string, repo: Repo): Promise<void> => {
       `could not bring ${domain}'s branches of ${repo.owner}/${repo.name} into the root clone: ${failure(result.stderr.trim(), 6, () => null)}`,
     );
 };
+
+declare namespace fetchDomain {
+  type App = { owner: "acme"; name: "app" };
+  /** a root clone with no remote for a domain that lists the repository (it was given it
+   *  before the root clone existed) gets it at the next fetch of the domain's branches (the
+   *  fetch fails here: no helper answers it outside the root VM) */
+  export type MakesTheRemote = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+    ],
+    [
+      Throws<Invoke<typeof fetchDomain, [domain: "acme", repo: App]>, "could not bring acme's">,
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.acme.url desolate::acme"]>,
+    ]
+  >;
+  /** the control: for a domain that does not list it, none is made, and git says so */
+  export type NotListed = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "other", repos: []]>,
+    ],
+    [
+      Throws<
+        Invoke<typeof fetchDomain, [domain: "other", repo: App]>,
+        "'other' does not appear to be a git repository"
+      >,
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>,
+    ]
+  >;
+}
 
 /** Each checkout of a workspace against the remote: the commits its HEAD has that no branch of
  *  origin has, counted in the root clone after the domain's branches are brought in (git in

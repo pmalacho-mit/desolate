@@ -216,6 +216,32 @@ declare namespace domainNameFor {
   >;
 }
 
+/** The `desolate clone` that finishes a clone not finished yet: with the flags its record
+ *  keeps (root/repos.ts prepare), so it asks for what the first one did. */
+export const cloneCommand = (repo: string, record: { anonymous: boolean; pushable: boolean }) =>
+  `desolate clone ${repo}${record.anonymous ? " --anonymous" : record.pushable ? "" : " --no-push"}`;
+
+declare namespace cloneCommand {
+  /** a pushable clone (the default, or --keys-by-hand), --no-push, --anonymous */
+  export type Flags = Table<
+    typeof cloneCommand,
+    [
+      [
+        args: [repo: "acme/app", record: { anonymous: false; pushable: true }],
+        expected: "desolate clone acme/app",
+      ],
+      [
+        args: [repo: "acme/app", record: { anonymous: false; pushable: false }],
+        expected: "desolate clone acme/app --no-push",
+      ],
+      [
+        args: [repo: "acme/app", record: { anonymous: true; pushable: false }],
+        expected: "desolate clone acme/app --anonymous",
+      ],
+    ]
+  >;
+}
+
 export const isBranch = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
