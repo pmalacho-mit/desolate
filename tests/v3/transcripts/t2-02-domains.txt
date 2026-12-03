@@ -219,3 +219,90 @@ $ desolate domain nests-dev env compose
 desolate: composing one environment from several specs is not built yet
   fix: choose one repository's: desolate domain nests-dev env --from <owner>/<repo>
 [exit 1]
+
+## a clone refused at the deploy key, then a clone that works
+
+$ desolate clone acme/refused --no-domain
+desolate: Error: the stand-in forge refused the read key: 
+    at register (file://<repo>/release/host/repos.ts:102:13)
+    at async clone (file://<repo>/release/host/repos.ts:219:19)
+    at async main (file://<repo>/release/host/cli.ts:373:5)
+    at async file://<repo>/release/host/cli.ts:1117:24
+[exit 1]
+
+$ desolate repos
+acme/consumer  pushable  default main  fetched <time>
+acme/private  pushable  default main  fetched <time>
+acme/refused  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone acme/refused
+acme/widgets  pushable  default main  fetched <time>
+[exit 0]
+
+$ desolate clone acme/refused --anonymous --no-domain
+desolate: anonymous fetches are for public GitHub repositories
+  fix: clone it with a read key instead (drop --anonymous)
+[exit 1]
+
+$ desolate domain create refused-dev --repo acme/refused
+desolate: acme/refused is not cloned yet: its clone stopped before the first fetch
+  fix: desolate clone acme/refused
+[exit 1]
+
+$ desolate up refused-old
+desolate: acme/refused is not cloned yet: its clone stopped before the first fetch
+  fix: desolate clone acme/refused
+[exit 1]
+
+$ desolate clone acme/refused --domain refused-dev
+  read key: registered
+  write key: registered (it asks you before every push)
+cloned acme/refused: 1 branch(es), default main, 0 LFS object(s); pushable.
+domain refused-dev: acme/refused added.
+next: desolate up refused-dev   (a workspace: a VM with its checkout, its devcontainer and an editor)
+fetching acme/refused with the read key
+[exit 0]
+
+$ desolate up refused-dev
+workspace refused-dev/w1 is up  [NOT ISOLATED: fake backend]
+  acme/refused  main checkout (main)  /workspaces/acme/refused
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+  editor       http://refused-dev-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Frefused
+  dev servers  http://refused-dev-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
+the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
+next: desolate editor refused-dev/w1 --open      its editor, in your browser
+      desolate exec refused-dev/w1 -- <command>     a command in its devcontainer (bash, for a shell)
+[exit 0]
+
+$ desolate exec refused-dev/w1 --checkout acme/refused -- git push origin from-ws
+offered acme/refused from-ws at <id>.
+It is under "Needs you" on the dashboard now (desolate ui, on the Mac), where the person reviews it and pushes it. Offering is not pushing: nothing in a workspace can push.
+The offer is of this commit: after more commits, offer again (git push, or desolate offer), since only an offer tells the person there is something new to review.
+git reports this push as rejected below, on purpose: nothing goes to the remote from a workspace, and git must not record a branch there that the remote does not have.
+Nothing more is needed now: do not retry the push or look for another way to push.
+To desolate-offer::acme/refused
+ ! [remote rejected] from-ws -> from-ws (offered for review, not pushed: this is the expected result, the person reviews and pushes it)
+error: failed to push some refs to 'desolate-offer::acme/refused'
+[exit 1]
+
+$ desolate up refused-old
+workspace refused-old/w1 is up  [NOT ISOLATED: fake backend]
+  acme/refused  main checkout (main)  /workspaces/acme/refused
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+  editor       http://refused-old-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Frefused
+  dev servers  http://refused-old-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
+the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
+next: desolate editor refused-old/w1 --open      its editor, in your browser
+      desolate exec refused-old/w1 -- <command>     a command in its devcontainer (bash, for a shell)
+[exit 0]
+
+$ desolate exec refused-old/w1 --checkout acme/refused -- git push origin from-ws
+offered acme/refused from-ws at <id>.
+It is under "Needs you" on the dashboard now (desolate ui, on the Mac), where the person reviews it and pushes it. Offering is not pushing: nothing in a workspace can push.
+The offer is of this commit: after more commits, offer again (git push, or desolate offer), since only an offer tells the person there is something new to review.
+git reports this push as rejected below, on purpose: nothing goes to the remote from a workspace, and git must not record a branch there that the remote does not have.
+Nothing more is needed now: do not retry the push or look for another way to push.
+To desolate-offer::acme/refused
+ ! [remote rejected] from-ws -> from-ws (offered for review, not pushed: this is the expected result, the person reviews and pushes it)
+error: failed to push some refs to 'desolate-offer::acme/refused'
+[exit 1]
