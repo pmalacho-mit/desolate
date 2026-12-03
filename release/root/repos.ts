@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readJson, writeJson } from "../shared/json.ts";
-import { isBranch, repoId } from "../shared/names.ts";
+import { cloneCommand, isBranch, repoId } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
 import { EXIT, refuse } from "../shared/exit.ts";
 import { withLock } from "../shared/lock.ts";
@@ -79,8 +79,9 @@ declare namespace recordOf {
 }
 
 /** Whether a repository is cloned: fetched at least once, so its mirror and root clone exist.
- *  A clone that stopped before its fetch (GitHub refused the deploy key, or `--keys-by-hand`
- *  between its two runs) leaves a record and keys, kept for the next try; it is not cloned. */
+ *  A clone that has not finished (GitHub refused the deploy key, `--keys-by-hand` between its
+ *  two runs, a fetch or root clone that failed) leaves a record and keys, kept for the next
+ *  try; it is not cloned. */
 export const cloned = (record: RepoRecord) => record.fetchedAt !== null;
 
 /** The record of a cloned repository, or a refusal that says how to finish the clone. */
@@ -88,8 +89,8 @@ export const clonedOf = (repo: Repo): RepoRecord => {
   const record = recordOf(repo);
   if (!cloned(record))
     refuse(
-      `${repoId(repo)} is not cloned yet: its clone stopped before the first fetch`,
-      `desolate clone ${repoId(repo)}`,
+      `${repoId(repo)} is not cloned yet: its clone has not finished`,
+      cloneCommand(repoId(repo), record),
     );
   return record;
 };
@@ -105,17 +106,32 @@ declare namespace clonedOf {
       { fetchedAt: "2026-11-16T12:00:00.000Z" }
     >
   >;
-  /** a record a clone left before its fetch is not: the fix runs the clone again */
+  /** a record a clone left before it finished is not: the fix runs that clone again, with the flags it was given */
   export type NeverFetched = Given<
     [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>],
     Expect<
       Invoke<typeof refusalOf, [f: typeof clonedOf, args: [repo: { owner: "acme"; name: "app" }]]>,
       "=",
       {
-        message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+        message: "acme/app is not cloned yet: its clone has not finished";
         fix: "desolate clone acme/app";
         code: 1;
       }
+    >
+  >;
+  /** after an --anonymous attempt, the fix is that clone again, not a keyed one */
+  export type AnonymousFix = Given<
+    [
+      Fresh,
+      Invoke<
+        typeof aRegistry,
+        [repos: { "acme/app": { fetchedAt: null; anonymous: true; pushable: false } }]
+      >,
+    ],
+    Expect<
+      Invoke<typeof refusalOf, [f: typeof clonedOf, args: [repo: { owner: "acme"; name: "app" }]]>,
+      "matches",
+      { fix: "desolate clone acme/app --anonymous" }
     >
   >;
 }

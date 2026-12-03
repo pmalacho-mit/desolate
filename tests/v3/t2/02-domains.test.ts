@@ -575,7 +575,7 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     assert.match(refused.stderr, /the stand-in forge refused the read key/);
     assert.match(
       stack.desolate("repos").stdout,
-      /^acme\/refused {2}not cloned yet: its clone stopped before the first fetch\. To finish it: desolate clone acme\/refused$/m,
+      /^acme\/refused {2}not cloned yet: its clone has not finished\. To finish it: desolate clone acme\/refused$/m,
     );
     // --anonymous decides anew: the stand-in forge has no anonymous fetches, and says so. (Kept
     // as the keyed clone it followed, it fetched with the read key, and was refused.)
@@ -589,11 +589,12 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
           JSON.parse(stack.quiet("list", "--json").stdout) as { domain: string; repos: string[] }[]
         ).map((d) => [d.domain, d.repos]),
       );
+    // (Its record is now the --anonymous attempt's, so the fix asks for that again.)
     const made = stack.desolate("domain", "create", "refused-dev", "--repo", "acme/refused");
     assert.equal(made.code, 1);
     assert.match(
       made.stderr,
-      /acme\/refused is not cloned yet: its clone stopped before the first fetch\n {2}fix: desolate clone acme\/refused/,
+      /acme\/refused is not cloned yet: its clone has not finished\n {2}fix: desolate clone acme\/refused --anonymous$/m,
     );
     assert.deepEqual(domains()["refused-dev"], [], "the domain does not list it");
     // A stack in the state the refusal now prevents: a domain that lists it, given it before.

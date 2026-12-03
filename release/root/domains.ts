@@ -490,7 +490,7 @@ declare namespace addRepo {
       Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.acme.url desolate::acme"]>,
     ]
   >;
-  /** one whose clone stopped before the fetch (no mirror, no root clone) is refused before
+  /** one whose clone has not finished (no mirror, no root clone) is refused before
    *  the domain's list is written: the fix finishes the clone */
   export type NotCloned = Given<
     [
@@ -504,7 +504,7 @@ declare namespace addRepo {
         Invoke<typeof refusalOf, [f: typeof addRepo, args: [slugArg: "acme", repoArg: "acme/app"]]>,
         "=",
         {
-          message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+          message: "acme/app is not cloned yet: its clone has not finished";
           fix: "desolate clone acme/app";
           code: 1;
         }
@@ -523,7 +523,8 @@ declare namespace addRepo {
  *  domain's branches, so a domain's list is all that decides it. One for a domain that does
  *  not list the repository is never made. */
 export const domainRemote = async (slug: string, repo: Repo) => {
-  if (!domain(slug).repos.includes(repoId(repo))) return;
+  // (A slug, checked: it is the name `git remote add` is given, and the domain's folder.)
+  if (!domain(slugOf(slug, "domain")).repos.includes(repoId(repo))) return;
   const clone = clonePath(repo);
   const have = await git(clone, ["remote", "get-url", slug]);
   if (have.code !== 0) await gitOk(clone, ["remote", "add", slug, `desolate::${slug}`]);
@@ -553,6 +554,24 @@ declare namespace domainRemote {
       Invoke<typeof domainRemote, [slug: "other", repo: App]>,
     ],
     Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>
+  >;
+  /** a name that is not a slug (rootd reads it from a request) is refused before git is
+   *  given it, even where a folder of that name lists the repository */
+  export type NotASlug = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme_x", repos: ["acme/app"]]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof domainRemote, args: [slug: "acme_x", repo: App]]>,
+        "matches",
+        { message: "'acme_x' is not a domain name" }
+      >,
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>,
+    ]
   >;
 }
 
@@ -692,8 +711,7 @@ export const plan = (args: {
     );
   const checkouts: Checkout[] = d.repos.flatMap((repo): Checkout[] => {
     const want = wanted.get(repo);
-    // (Refused for one never fetched: its workspace would fail on the missing mirror.)
-    const defaultBranch = clonedOf(parseRepo(repo)!).defaultBranch ?? "main";
+    const defaultBranch = registry().repos[repo]?.defaultBranch ?? "main";
     // The domain clone's own branch: what its main checkout holds, unpushed work included.
     // (When that is only behind the remote's, the worktree starts from the remote's: init.ts.)
     const base = baseArg ?? defaultBranch;
@@ -752,6 +770,9 @@ export const plan = (args: {
       ];
     return wanted.size > 0 ? [] : [worktree(workspaceName)];
   });
+  // What it checks out is cloned: the workspace clones each from its mirror, and failed on
+  // one never fetched ("repository '/desolate/mirrors/...' does not exist").
+  for (const c of checkouts) clonedOf(parseRepo(c.repo)!);
 
   // The size the host worked out (flags, this domain's, the stack's defaults), checked here too.
   const size = args.size as Size | undefined;
@@ -1308,7 +1329,7 @@ declare namespace plan {
       >,
     ]
   >;
-  /** a domain that lists a repository whose clone stopped before the fetch (no mirror) has
+  /** a domain that lists a repository whose clone has not finished (no mirror) has
    *  no workspace planned: the fix finishes the clone, before a VM is made */
   export type NotCloned = Given<
     [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>, Acme],
@@ -1332,13 +1353,40 @@ declare namespace plan {
         >,
         "=",
         {
-          message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+          message: "acme/app is not cloned yet: its clone has not finished";
           fix: "desolate clone acme/app";
           code: 1;
         }
       >,
       Expect<Invoke<typeof namesIn, [where: "domains", dir: "acme/workspaces"]>, "=", []>,
     ]
+  >;
+  /** the control: one it does not check out (its main checkout held, a worktree of another
+   *  named) is no reason to refuse */
+  export type NotClonedNotTaken = Given<
+    [
+      Fresh,
+      Invoke<typeof aRegistry, [repos: { "acme/api": { fetchedAt: null }; "acme/web": {} }]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/api", "acme/web"]]>,
+      Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: ["acme/api=main"]]>,
+    ],
+    Expect<
+      Invoke<
+        typeof plan,
+        [
+          args: {
+            instance: "t";
+            domain: "acme";
+            name: "w2";
+            checkouts: ["acme/web=worktree:fix"];
+            base: undefined;
+            fetch: false;
+          },
+        ]
+      >,
+      "matches",
+      { checkouts: [{ repo: "acme/web"; kind: "worktree"; branch: "fix" }] }
+    >
   >;
 }
 
@@ -1395,7 +1443,11 @@ export const remove = async (slugArg: unknown) => {
       left.map((w) => `desolate rm ${d.slug}/${w.workspace}`).join(" && "),
       EXIT.busy,
     );
-  for (const id of d.repos) {
+  // It lists nothing before its remotes go: a fetch meanwhile (rootd's import, a review) made
+  // them again from its list (domainRemote). Every root clone is looked at, so a remove that
+  // stopped halfway is finished by the next.
+  writeJson(file(d.slug), { ...d, repos: [] });
+  for (const id of Object.keys(registry().repos)) {
     const repo = parseRepo(id);
     if (repo && fs.existsSync(clonePath(repo)))
       await git(clonePath(repo), ["remote", "remove", d.slug]);
@@ -1406,6 +1458,28 @@ export const remove = async (slugArg: unknown) => {
     kept: "the root clones keep this domain's branches for as long as they are wanted",
   };
 };
+
+declare namespace remove {
+  type App = { owner: "acme"; name: "app" };
+  /** a remove that stopped after the domain stopped listing its repositories is finished by
+   *  the next: the remote goes from every root clone, and so does the domain */
+  export type FinishesHalfway = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof domainRemote, [slug: "acme", repo: App]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: []]>,
+      Invoke<typeof remove, [slugArg: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>,
+      Expect<Invoke<typeof namesIn, [where: "domains", dir: "."]>, "=", []>,
+    ]
+  >;
+}
 
 /** What the domain's environment asks for (shared/size.ts projectSize): its devcontainer.json
  *  as the remote published it, read in the MIRROR (P4), as data. Remembered by the blob's id,

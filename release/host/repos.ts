@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EXIT, refuse } from "../shared/exit.ts";
-import { domainNameFor, isSlug, parseRepo, repoId } from "../shared/names.ts";
+import { cloneCommand, domainNameFor, isSlug, parseRepo, repoId } from "../shared/names.ts";
 import { run } from "../shared/run.ts";
 import { INSTANCE } from "./paths.ts";
 import { backend, config, ensureProxyUser, ROOT_VM, rootctl } from "./stack.ts";
@@ -570,13 +570,13 @@ export const repos = async (out: Out, json: boolean) => {
       // (A repository is cloned once fetched: root/repos.ts, cloned.)
       r.fetchedAt
         ? `${r.repo}  ${r.pushable ? "pushable" : r.anonymous ? "read-only (anonymous)" : "read-only"}  default ${r.defaultBranch ?? "?"}  fetched ${r.fetchedAt}`
-        : `${r.repo}  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone ${r.repo}`,
+        : `${r.repo}  not cloned yet: its clone has not finished. To finish it: ${cloneCommand(r.repo, r)}`,
     );
 };
 
 declare namespace repos {
-  /** each repository the root holds; one whose clone stopped before the fetch says so, and
-   *  how to finish it */
+  /** each repository the root holds; one whose clone has not finished says so, and how to
+   *  finish it: the clone it was (here --no-push) again */
   export type Lists = Given<
     [
       Mock<"./stack.ts", typeof fakeStack>,
@@ -594,7 +594,7 @@ declare namespace repos {
               },
               {
                 repo: "acme/web";
-                pushable: true;
+                pushable: false;
                 anonymous: false;
                 defaultBranch: null;
                 fetchedAt: null;
@@ -610,7 +610,7 @@ declare namespace repos {
       "=",
       [
         "acme/api  pushable  default main  fetched 2026-11-16T12:00:00.000Z",
-        "acme/web  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone acme/web",
+        "acme/web  not cloned yet: its clone has not finished. To finish it: desolate clone acme/web --no-push",
       ]
     >
   >;

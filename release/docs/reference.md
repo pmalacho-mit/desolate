@@ -196,7 +196,7 @@ button.
 - **A domain with no workspaces** offers one on its default branch, named after it (`main`;
   `main-master` when its repositories' default branches differ, which the card says).
 - **New domain** makes a domain with the repositories you tick, of those cloned: one whose
-  `desolate clone` stopped before the fetch is not offered until a clone fetches it. A repository's **home
+  `desolate clone` has not finished is not offered until a clone finishes it. A repository's **home
   domain** (the `owner--repo` one `desolate clone` made) holds that repository alone: the
   card offers a new domain with it instead of adding others to it.
 - Domains and the activity fold and filter; the review opens as a panel on the right, as wide

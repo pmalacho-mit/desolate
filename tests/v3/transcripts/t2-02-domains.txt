@@ -233,7 +233,7 @@ desolate: Error: the stand-in forge refused the read key:
 $ desolate repos
 acme/consumer  pushable  default main  fetched <time>
 acme/private  pushable  default main  fetched <time>
-acme/refused  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone acme/refused
+acme/refused  not cloned yet: its clone has not finished. To finish it: desolate clone acme/refused
 acme/widgets  pushable  default main  fetched <time>
 [exit 0]
 
@@ -243,13 +243,13 @@ desolate: anonymous fetches are for public GitHub repositories
 [exit 1]
 
 $ desolate domain create refused-dev --repo acme/refused
-desolate: acme/refused is not cloned yet: its clone stopped before the first fetch
-  fix: desolate clone acme/refused
+desolate: acme/refused is not cloned yet: its clone has not finished
+  fix: desolate clone acme/refused --anonymous
 [exit 1]
 
 $ desolate up refused-old
-desolate: acme/refused is not cloned yet: its clone stopped before the first fetch
-  fix: desolate clone acme/refused
+desolate: acme/refused is not cloned yet: its clone has not finished
+  fix: desolate clone acme/refused --anonymous
 [exit 1]
 
 $ desolate clone acme/refused --domain refused-dev

@@ -846,7 +846,7 @@ const reposOf = () =>
     }));
 
 declare namespace reposOf {
-  /** a repository whose clone stopped before the fetch is not offered (control: a cloned one is) */
+  /** a repository whose clone has not finished is not offered (control: a cloned one is) */
   export type ClonedOnly = Given<
     [
       Invoke<typeof emptyRoot>,
