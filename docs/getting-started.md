@@ -125,6 +125,11 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   (then run the same command again). `--no-push` registers a read key only: you work on it
   and review its branches, but desolate cannot push it. `--anonymous` registers no key at
   all, for a public repository.
+- A clone that does not finish (GitHub refused a key, `--keys-by-hand` before the keys are
+  added, a fetch that failed) keeps its keys for the next try, but the repository is not
+  cloned yet: `desolate repos` says so, with the command that finishes it, and no domain or
+  workspace takes it until a `desolate clone` of it finishes. That one decides anew from its
+  own flags (`--anonymous`, `--no-push`).
 - A **domain** is a trust boundary: its repositories, its network rules, its secrets.
   Workspaces in one domain can see each other's branches; workspaces in different domains
   see none of each other's checkouts, branches or secrets (what domains do share is in the
