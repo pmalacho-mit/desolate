@@ -430,10 +430,11 @@ const fetchNow = async (repo: Repo, log: (line: string) => void, signal?: AbortS
     }
   }
 
+  const created = await ensureClone(repo, defaultBranch);
+  // Fetched is said once the root clone is there too: it is what "cloned" is read from.
   const all = registry();
   all.repos[repoId(repo)] = { ...record, defaultBranch, fetchedAt: new Date().toISOString() };
   save(all);
-  const created = await ensureClone(repo, defaultBranch);
   // The root clone's origin/* follows the mirror (a local fetch, from what the remote
   // published). Without it, a review compared a branch with the default branch as it was
   // when the clone last fetched, and the reviewer was sent none of the remote's newer
