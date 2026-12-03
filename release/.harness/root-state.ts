@@ -116,9 +116,13 @@ export const aWorkspace = (domain: string, name: string, checkouts: string[], st
       : {}),
   });
 
-/** The root's registry of repositories (repos.ts), each as the root last fetched it. */
+/** The root's registry of repositories (repos.ts), each as the root last fetched it
+ *  (`fetchedAt: null`: a clone that stopped before its fetch). */
 export const aRegistry = (
-  repos: Record<string, { pushable?: boolean; defaultBranch?: string | null }>,
+  repos: Record<
+    string,
+    { pushable?: boolean; defaultBranch?: string | null; fetchedAt?: string | null }
+  >,
 ) =>
   writeJsonIn("state", "registry.json", {
     repos: Object.fromEntries(
@@ -128,7 +132,7 @@ export const aRegistry = (
           pushable: r.pushable ?? true,
           anonymous: false,
           defaultBranch: r.defaultBranch === undefined ? "main" : r.defaultBranch,
-          fetchedAt: null,
+          fetchedAt: r.fetchedAt === undefined ? "2026-11-16T12:00:00.000Z" : r.fetchedAt,
         },
       ]),
     ),

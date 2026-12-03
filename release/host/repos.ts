@@ -567,9 +567,54 @@ export const repos = async (out: Out, json: boolean) => {
     return out("no repositories yet. Start with: desolate clone <owner>/<repo>");
   for (const r of list)
     out(
-      `${r.repo}  ${r.pushable ? "pushable" : r.anonymous ? "read-only (anonymous)" : "read-only"}  default ${r.defaultBranch ?? "?"}  fetched ${r.fetchedAt ?? "never"}`,
+      // (A repository is cloned once fetched: root/repos.ts, cloned.)
+      r.fetchedAt
+        ? `${r.repo}  ${r.pushable ? "pushable" : r.anonymous ? "read-only (anonymous)" : "read-only"}  default ${r.defaultBranch ?? "?"}  fetched ${r.fetchedAt}`
+        : `${r.repo}  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone ${r.repo}`,
     );
 };
+
+declare namespace repos {
+  /** each repository the root holds; one whose clone stopped before the fetch says so, and
+   *  how to finish it */
+  export type Lists = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof rootAnswers,
+        [
+          answers: {
+            "repo.list": [
+              {
+                repo: "acme/api";
+                pushable: true;
+                anonymous: false;
+                defaultBranch: "main";
+                fetchedAt: "2026-11-16T12:00:00.000Z";
+              },
+              {
+                repo: "acme/web";
+                pushable: true;
+                anonymous: false;
+                defaultBranch: null;
+                fetchedAt: null;
+              },
+            ];
+          },
+        ]
+      >,
+      Invoke<typeof repos, [out: typeof collect, json: false]>,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "acme/api  pushable  default main  fetched 2026-11-16T12:00:00.000Z",
+        "acme/web  not cloned yet: its clone stopped before the first fetch. To finish it: desolate clone acme/web",
+      ]
+    >
+  >;
+}
 
 /** The keys the root holds, and a key's public half, for adding it to a forge by hand. */
 export const keys = async (name: string | undefined, out: Out, json: boolean) => {

@@ -6,6 +6,7 @@ import { EXIT, refuse } from "../shared/exit.ts";
 import { printable } from "../shared/text.ts";
 import { readJson, writeJson } from "../shared/json.ts";
 import { isBranch, isSlug, parseRepo, repoId, workspaceVmName } from "../shared/names.ts";
+import type { Repo } from "../shared/names.ts";
 import { checkoutPath } from "../shared/plan.ts";
 import { refCommit } from "../shared/status.ts";
 import { checkSize, projectSize } from "../shared/size.ts";
@@ -14,7 +15,7 @@ import { parse as parseJsonc } from "../shared/jsonc.ts";
 import type { Checkout, WorkspacePlan } from "../shared/plan.ts";
 import { git, gitOk } from "./git.ts";
 import { clonePath, domainPath, mirrorPath, ROOT } from "./layout.ts";
-import { recordOf, registry } from "./repos.ts";
+import { clonedOf, registry } from "./repos.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type {
   Caught,
@@ -29,6 +30,7 @@ import type {
 import type { Refusal } from "../shared/exit.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 import type { aMirrorCommit, countingGit, gitStarts } from "../.harness/root-mirrors.ts";
+import type { aCloneOfAcmeApp, remotesOfAcmeApp } from "../.harness/root-offers.ts";
 import type {
   aDomain,
   aRegistry,
@@ -439,17 +441,16 @@ export const addRepo = async (slugArg: unknown, repoArg: unknown) => {
   const repo =
     parseRepo(repoArg) ??
     refuse(`'${String(repoArg)}' is not a repository`, "name it as <owner>/<repo>", EXIT.usage);
-  recordOf(repo);
+  // Before anything is written: a cloned repository has the root clone the remote below is
+  // made in (one given to a domain while it had none was listed, with no remote).
+  clonedOf(repo);
   const id = repoId(repo);
   const added = !d.repos.includes(id);
   if (added) {
     d.repos = [...d.repos, id].sort();
     writeJson(file(d.slug), d);
   }
-  // In the root clone, the domain is a remote (section 6.5), through desolate's helper.
-  const clone = clonePath(repo);
-  const have = await git(clone, ["remote", "get-url", d.slug]);
-  if (have.code !== 0) await gitOk(clone, ["remote", "add", d.slug, `desolate::${d.slug}`]);
+  await domainRemote(d.slug, repo);
   const running = workspaces(d.slug).length;
   return {
     domain: d.slug,
@@ -461,6 +462,99 @@ export const addRepo = async (slugArg: unknown, repoArg: unknown) => {
         : "",
   };
 };
+
+declare namespace addRepo {
+  type Fresh = Invoke<typeof emptyRoot>;
+  type Acme = Invoke<typeof aDomain, [slug: "acme", repos: []]>;
+  /** a cloned repository joins the domain's list, and the domain becomes a remote in its
+   *  root clone */
+  export type Adds = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Fresh,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>,
+      Acme,
+    ],
+    [
+      Expect<
+        Invoke<typeof addRepo, [slugArg: "acme", repoArg: "acme/app"]>,
+        "=",
+        { domain: "acme"; repo: "acme/app"; added: true; note: "" }
+      >,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "acme/domain.json"]>,
+        "=",
+        { slug: "acme"; title: "acme"; repos: ["acme/app"]; createdAt: "2026-11-16T12:00:00.000Z" }
+      >,
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.acme.url desolate::acme"]>,
+    ]
+  >;
+  /** one whose clone stopped before the fetch (no mirror, no root clone) is refused before
+   *  the domain's list is written: the fix finishes the clone */
+  export type NotCloned = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Fresh,
+      Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>,
+      Acme,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof addRepo, args: [slugArg: "acme", repoArg: "acme/app"]]>,
+        "=",
+        {
+          message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+          fix: "desolate clone acme/app";
+          code: 1;
+        }
+      >,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "acme/domain.json"]>,
+        "=",
+        { slug: "acme"; title: "acme"; repos: []; createdAt: "2026-11-16T12:00:00.000Z" }
+      >,
+    ]
+  >;
+}
+
+/** In a repository's root clone, a domain that lists it is a remote (section 6.5), through
+ *  desolate's helper: made here if it is missing, by `domain add` and before each fetch of the
+ *  domain's branches, so a domain's list is all that decides it. One for a domain that does
+ *  not list the repository is never made. */
+export const domainRemote = async (slug: string, repo: Repo) => {
+  if (!domain(slug).repos.includes(repoId(repo))) return;
+  const clone = clonePath(repo);
+  const have = await git(clone, ["remote", "get-url", slug]);
+  if (have.code !== 0) await gitOk(clone, ["remote", "add", slug, `desolate::${slug}`]);
+};
+
+declare namespace domainRemote {
+  type App = { owner: "acme"; name: "app" };
+  /** a domain that lists the repository is made a remote once; asked again, it is left as it is */
+  export type Made = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof domainRemote, [slug: "acme", repo: App]>,
+      Invoke<typeof domainRemote, [slug: "acme", repo: App]>,
+    ],
+    Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.acme.url desolate::acme"]>
+  >;
+  /** the control: a domain that does not list it gets no remote in its root clone */
+  export type NotListed = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "other", repos: []]>,
+      Invoke<typeof domainRemote, [slug: "other", repo: App]>,
+    ],
+    Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>
+  >;
+}
 
 export type Workspace = WorkspacePlan & { state: "planned" | "up" | "stopped" };
 
@@ -598,7 +692,8 @@ export const plan = (args: {
     );
   const checkouts: Checkout[] = d.repos.flatMap((repo): Checkout[] => {
     const want = wanted.get(repo);
-    const defaultBranch = registry().repos[repo]?.defaultBranch ?? "main";
+    // (Refused for one never fetched: its workspace would fail on the missing mirror.)
+    const defaultBranch = clonedOf(parseRepo(repo)!).defaultBranch ?? "main";
     // The domain clone's own branch: what its main checkout holds, unpushed work included.
     // (When that is only behind the remote's, the worktree starts from the remote's: init.ts.)
     const base = baseArg ?? defaultBranch;
@@ -719,11 +814,15 @@ export const plan = (args: {
 
 declare namespace plan {
   type Fresh = Invoke<typeof emptyRoot>;
+  type Cloned = Invoke<
+    typeof aRegistry,
+    [repos: { "acme/app": {}; "acme/api": {}; "acme/web": {} }]
+  >;
   type Acme = Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>;
   /** the first workspace: named w1, with the main checkout on the default branch; the plan
    *  is kept, and put where the workspace's own init reads it */
   export type First = Given<
-    [Fresh, Acme],
+    [Fresh, Cloned, Acme],
     [
       Expect<
         Invoke<
@@ -769,6 +868,7 @@ declare namespace plan {
   export type Second = Given<
     [
       Fresh,
+      Cloned,
       Acme,
       Invoke<
         typeof plan,
@@ -815,7 +915,7 @@ declare namespace plan {
   >;
   /** a branch named for the worktree, from the base asked for: its directory has no slashes */
   export type Worktree = Given<
-    [Fresh, Acme],
+    [Fresh, Cloned, Acme],
     Expect<
       Invoke<
         typeof plan,
@@ -845,6 +945,7 @@ declare namespace plan {
   export type Held = Given<
     [
       Fresh,
+      Cloned,
       Acme,
       Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: ["acme/app=main"]]>,
       Invoke<
@@ -908,6 +1009,7 @@ declare namespace plan {
   export type OnlyNamed = Given<
     [
       Fresh,
+      Cloned,
       Invoke<typeof aDomain, [slug: "acme", repos: ["acme/api", "acme/web"]]>,
       Invoke<
         typeof aWorkspace,
@@ -936,7 +1038,7 @@ declare namespace plan {
   >;
   /** what the person typed is checked before anything is planned */
   export type Refuses = Given<
-    [Fresh, Acme],
+    [Fresh, Cloned, Acme],
     [
       Expect<
         Invoke<
@@ -1067,6 +1169,7 @@ declare namespace plan {
   export type Taken = Given<
     [
       Fresh,
+      Cloned,
       Acme,
       Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: ["acme/app=main"]]>,
       Invoke<typeof aDomain, [slug: "empty", repos: []]>,
@@ -1127,6 +1230,7 @@ declare namespace plan {
   export type VmTaken = Given<
     [
       Fresh,
+      Cloned,
       Acme,
       Invoke<typeof aDomain, [slug: "other", repos: []]>,
       Invoke<typeof writeVmIn, [domain: "other", workspace: "x", vm: "dsl-t-ddb30a57cc"]>,
@@ -1158,7 +1262,7 @@ declare namespace plan {
   >;
   /** who started it, kept only in the shape the host gives it; a size, and a git identity */
   export type Labels = Given<
-    [Fresh, Acme],
+    [Fresh, Cloned, Acme],
     [
       Expect<
         Invoke<
@@ -1202,6 +1306,38 @@ declare namespace plan {
         "=",
         undefined
       >,
+    ]
+  >;
+  /** a domain that lists a repository whose clone stopped before the fetch (no mirror) has
+   *  no workspace planned: the fix finishes the clone, before a VM is made */
+  export type NotCloned = Given<
+    [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>, Acme],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [
+            f: typeof plan,
+            args: [
+              args: {
+                instance: "t";
+                domain: "acme";
+                name: undefined;
+                checkouts: [];
+                base: undefined;
+                fetch: false;
+              },
+            ],
+          ]
+        >,
+        "=",
+        {
+          message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+          fix: "desolate clone acme/app";
+          code: 1;
+        }
+      >,
+      Expect<Invoke<typeof namesIn, [where: "domains", dir: "acme/workspaces"]>, "=", []>,
     ]
   >;
 }

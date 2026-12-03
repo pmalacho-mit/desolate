@@ -59,7 +59,12 @@ declare namespace recordOf {
     Expect<
       Invoke<typeof recordOf, [repo: { owner: "acme"; name: "app" }]>,
       "=",
-      { pushable: false; anonymous: false; defaultBranch: "trunk"; fetchedAt: null }
+      {
+        pushable: false;
+        anonymous: false;
+        defaultBranch: "trunk";
+        fetchedAt: "2026-11-16T12:00:00.000Z";
+      }
     >
   >;
   /** one it never cloned is a refusal that says how */
@@ -69,6 +74,48 @@ declare namespace recordOf {
       Invoke<typeof refusalOf, [f: typeof recordOf, args: [repo: { owner: "acme"; name: "app" }]]>,
       "=",
       { message: "acme/app is not cloned into the root"; fix: "desolate clone acme/app"; code: 1 }
+    >
+  >;
+}
+
+/** Whether a repository is cloned: fetched at least once, so its mirror and root clone exist.
+ *  A clone that stopped before its fetch (GitHub refused the deploy key, or `--keys-by-hand`
+ *  between its two runs) leaves a record and keys, kept for the next try; it is not cloned. */
+export const cloned = (record: RepoRecord) => record.fetchedAt !== null;
+
+/** The record of a cloned repository, or a refusal that says how to finish the clone. */
+export const clonedOf = (repo: Repo): RepoRecord => {
+  const record = recordOf(repo);
+  if (!cloned(record))
+    refuse(
+      `${repoId(repo)} is not cloned yet: its clone stopped before the first fetch`,
+      `desolate clone ${repoId(repo)}`,
+    );
+  return record;
+};
+
+declare namespace clonedOf {
+  type Fresh = Invoke<typeof emptyRoot>;
+  /** a repository fetched once is cloned */
+  export type Fetched = Given<
+    [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>],
+    Expect<
+      Invoke<typeof clonedOf, [repo: { owner: "acme"; name: "app" }]>,
+      "matches",
+      { fetchedAt: "2026-11-16T12:00:00.000Z" }
+    >
+  >;
+  /** a record a clone left before its fetch is not: the fix runs the clone again */
+  export type NeverFetched = Given<
+    [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>],
+    Expect<
+      Invoke<typeof refusalOf, [f: typeof clonedOf, args: [repo: { owner: "acme"; name: "app" }]]>,
+      "=",
+      {
+        message: "acme/app is not cloned yet: its clone stopped before the first fetch";
+        fix: "desolate clone acme/app";
+        code: 1;
+      }
     >
   >;
 }
@@ -111,12 +158,17 @@ const keyring = async (request: Record<string, unknown>) => {
 export const prepare = async (repo: Repo, options: { push: boolean; anonymous: boolean }) => {
   const all = registry();
   const existing = all.repos[repoId(repo)];
-  const record: RepoRecord = existing ?? {
-    pushable: false,
-    anonymous: options.anonymous,
-    defaultBranch: null,
-    fetchedAt: null,
-  };
+  // A record never fetched is decided anew from this clone's flags: `--anonymous` after a
+  // keyed clone GitHub refused fetched with the read key, and failed again.
+  const record: RepoRecord =
+    existing && cloned(existing)
+      ? existing
+      : {
+          pushable: false,
+          anonymous: options.anonymous,
+          defaultBranch: null,
+          fetchedAt: null,
+        };
   const keys: { role: "read" | "write"; pubkey: string }[] = [];
   if (!options.anonymous) {
     record.anonymous = false;
@@ -141,6 +193,29 @@ export const prepare = async (repo: Repo, options: { push: boolean; anonymous: b
   save(all);
   return { repo: repoId(repo), pushable: record.pushable, anonymous: record.anonymous, keys };
 };
+
+declare namespace prepare {
+  type Fresh = Invoke<typeof emptyRoot>;
+  type Anonymously = { push: false; anonymous: true };
+  /** a clone refused at the deploy key, then tried with --anonymous: fetched without a key */
+  export type Anew = Given<
+    [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": { fetchedAt: null } }]>],
+    Expect<
+      Invoke<typeof prepare, [repo: { owner: "acme"; name: "app" }, options: Anonymously]>,
+      "=",
+      { repo: "acme/app"; pushable: false; anonymous: true; keys: [] }
+    >
+  >;
+  /** the control: a repository fetched with its keys keeps them, whatever a later clone says */
+  export type Kept = Given<
+    [Fresh, Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>],
+    Expect<
+      Invoke<typeof prepare, [repo: { owner: "acme"; name: "app" }, options: Anonymously]>,
+      "=",
+      { repo: "acme/app"; pushable: true; anonymous: false; keys: [] }
+    >
+  >;
+}
 
 const fetchUrl = (repo: Repo, record: RepoRecord) => {
   const f = forge();

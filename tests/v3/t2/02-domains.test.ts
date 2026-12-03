@@ -559,6 +559,92 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     assert.equal(head(), mine, "a branch with a commit of its own is not moved");
   });
 
+  it("a clone refused at the deploy key is not cloned: no domain or workspace takes it until a clone fetches it, and a domain that listed it already gets its remote at the next push", () => {
+    stack.step("a clone refused at the deploy key, then a clone that works");
+    stack.seed("acme/refused", (dir) => {
+      fs.writeFileSync(path.join(dir, "README.md"), "# refused at first\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "--quiet", "-m", "seed");
+    });
+    // The forge refuses the key, as GitHub did a person who does not administer the repository.
+    const admin = stack.env.DESOLATE_FORGE_ADMIN;
+    stack.env.DESOLATE_FORGE_ADMIN = "false";
+    const refused = stack.desolate("clone", "acme/refused", "--no-domain");
+    stack.env.DESOLATE_FORGE_ADMIN = admin;
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /the stand-in forge refused the read key/);
+    assert.match(
+      stack.desolate("repos").stdout,
+      /^acme\/refused {2}not cloned yet: its clone stopped before the first fetch\. To finish it: desolate clone acme\/refused$/m,
+    );
+    // --anonymous decides anew: the stand-in forge has no anonymous fetches, and says so. (Kept
+    // as the keyed clone it followed, it fetched with the read key, and was refused.)
+    const anonymous = stack.desolate("clone", "acme/refused", "--anonymous", "--no-domain");
+    assert.notEqual(anonymous.code, 0);
+    assert.match(anonymous.stderr, /anonymous fetches are for public GitHub repositories/);
+    assert.doesNotMatch(anonymous.stdout + anonymous.stderr, /with the read key/);
+    const domains = () =>
+      Object.fromEntries(
+        (
+          JSON.parse(stack.quiet("list", "--json").stdout) as { domain: string; repos: string[] }[]
+        ).map((d) => [d.domain, d.repos]),
+      );
+    const made = stack.desolate("domain", "create", "refused-dev", "--repo", "acme/refused");
+    assert.equal(made.code, 1);
+    assert.match(
+      made.stderr,
+      /acme\/refused is not cloned yet: its clone stopped before the first fetch\n {2}fix: desolate clone acme\/refused/,
+    );
+    assert.deepEqual(domains()["refused-dev"], [], "the domain does not list it");
+    // A stack in the state the refusal now prevents: a domain that lists it, given it before.
+    assert.equal(stack.quiet("domain", "create", "refused-old").code, 0);
+    const old = path.join(stack.home, "domains", "refused-old", "domain.json");
+    fs.writeFileSync(
+      old,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(old, "utf8")), repos: ["acme/refused"] }),
+    );
+    const early = stack.desolate("up", "refused-old");
+    assert.notEqual(early.code, 0);
+    assert.match(early.stderr, /acme\/refused is not cloned yet/);
+    assert.doesNotMatch(early.stderr, /does not exist/, "refused before a VM was made");
+    const cloned = stack.desolate("clone", "acme/refused", "--domain", "refused-dev");
+    assert.equal(cloned.code, 0, cloned.stderr);
+    assert.match(cloned.stdout, /domain refused-dev: acme\/refused added\./);
+    // A push from each domain is offered: refused-old's root-clone remote is made at its first.
+    for (const domain of ["refused-dev", "refused-old"]) {
+      const up = stack.desolate("up", domain);
+      assert.equal(up.code, 0, up.stderr);
+      const work = inWs(
+        `${domain}/w1`,
+        "cd /workspaces/acme/refused && git switch -q -c from-ws && echo more >> README.md && git commit -qam 'from the workspace'",
+      );
+      assert.equal(work.code, 0, work.stderr);
+      const pushed = stack.desolate(
+        "exec",
+        `${domain}/w1`,
+        "--checkout",
+        "acme/refused",
+        "--",
+        "git",
+        "push",
+        "origin",
+        "from-ws",
+      );
+      assert.match(pushed.stdout + pushed.stderr, /offered acme\/refused from-ws at [0-9a-f]{12}/);
+      assert.doesNotMatch(pushed.stdout + pushed.stderr, /does not appear to be a git repository/);
+    }
+    assert.match(
+      stack.inRoot([
+        "bash",
+        "-c",
+        "export GIT_CONFIG_GLOBAL=/var/lib/desolate-root/gitconfig; git -C /desolate/root/acme/refused remote",
+      ]).stdout,
+      /^refused-old$/m,
+    );
+    for (const domain of ["refused-dev", "refused-old"])
+      assert.equal(stack.quiet("rm", `${domain}/w1`).code, 0);
+  });
+
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-02-domains");
   });

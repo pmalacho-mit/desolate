@@ -833,6 +833,40 @@ const branchesFor = (
   };
 };
 
+/** The repositories the page shows, cloned ones only: it offers each as one to give a domain. */
+const reposOf = () =>
+  repos
+    .list()
+    .filter(repos.cloned)
+    .map((r) => ({
+      repo: r.repo,
+      pushable: r.pushable,
+      defaultBranch: r.defaultBranch,
+      fetchedAt: r.fetchedAt ?? null,
+    }));
+
+declare namespace reposOf {
+  /** a repository whose clone stopped before the fetch is not offered (control: a cloned one is) */
+  export type ClonedOnly = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": {}; "acme/new": { fetchedAt: null } }]>,
+    ],
+    Expect<
+      Invoke<typeof reposOf>,
+      "=",
+      [
+        {
+          repo: "acme/app";
+          pushable: true;
+          defaultBranch: "main";
+          fetchedAt: "2026-11-16T12:00:00.000Z";
+        },
+      ]
+    >
+  >;
+}
+
 const snapshot = () => {
   // What was pushed and has since landed in the branch it was for (pushed.ts): a branch
   // still at that commit is marked "merged into <base>".
@@ -902,12 +936,7 @@ const snapshot = () => {
     // The host's daemon tells this service what only the host knows. If it has gone quiet,
     // what is shown about VMs is stale, and the page says so.
     hostConnected: Date.now() - hostSeen < HOST_QUIET,
-    repos: repos.list().map((r) => ({
-      repo: r.repo,
-      pushable: r.pushable,
-      defaultBranch: r.defaultBranch,
-      fetchedAt: r.fetchedAt ?? null,
-    })),
+    repos: reposOf(),
     domains: list,
     spawnMax: Object.fromEntries(domains.domains().map((d) => [d.slug, d.spawnMax ?? null])),
     // Each with the commit its branch is at now (null: gone): one it has left is "moved".

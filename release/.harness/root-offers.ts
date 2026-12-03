@@ -1,6 +1,6 @@
 // Harness for in-source tests of a domain's offers (root/offers.ts): several processes of the
 // root changing them at once, as rootd, the state service, the CLI channel and a push do.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatApproval } from "../shared/approval.ts";
@@ -134,6 +134,16 @@ export const aCloneOfAcmeApp = () => {
   fs.mkdirSync(mirror, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", mirror], { env });
   return { a, b, s, c };
+};
+
+/** That clone's remotes, each as git lists it (`remote.<name>.url <url>`), sorted. */
+export const remotesOfAcmeApp = () => {
+  const dir = path.join(process.env.DESOLATE_HOME!, "root-vm", "clones", "acme", "app");
+  const listed = spawnSync("git", ["-C", dir, "config", "--get-regexp", "^remote\\..*\\.url$"], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  return listed.stdout.split("\n").filter(Boolean).sort();
 };
 
 /** git replace, in that clone: b's parent is s, for anything that reads replacements. */
