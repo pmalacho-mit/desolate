@@ -203,19 +203,27 @@ export const statusOf = async (
  *  connection: one that is not refused is destroyed at once.
  *
  *  The VM (`vm`) is `running` (its processes this one, its host agent's socket listening,
- *  Lima's ssh.config there), `no ssh.config`, or `stopped` (made, never started); desolate's
+ *  Lima's ssh.config there), `no ssh.config`, `ssh.config unreadable` (there, and this user
+ *  may not open it: EACCES, as ENFILE is when the Mac's file table is full), `pid files
+ *  unreadable` (the same of Lima's two pid files), or `stopped` (made, never started); desolate's
  *  record says what it is: a name ending `-root` the root VM, any other acme/w1. In `argv`
  *  and `options`, `<home>` is the test's home (a cwd under it is made) and `<100k>` an
  *  argument of 100 KiB; both are written so in what comes back. `terminal`: a person at a
  *  terminal both ways, for `attach`; `apart`: the line is written down and not run (`alone`
- *  runs it). Throws if limactl was started. */
+ *  runs it); `sshMissing`: no ssh on PATH at all, for a spawn (an ssh that cannot be
+ *  started, by node's same path as under ENFILE). Throws if limactl was started. */
 export const sessionOf = async (
   backend: Backend,
   call: "exec" | "spawn" | "attach" | "dial",
   name: string,
   argv: string[],
   options: Record<string, unknown> = {},
-  vm: "running" | "stopped" | "no ssh.config" = "running",
+  vm:
+    | "running"
+    | "stopped"
+    | "no ssh.config"
+    | "ssh.config unreadable"
+    | "pid files unreadable" = "running",
 ): Promise<{ ssh: string[][]; said: string[]; code: number; stderr: string }> => {
   const big = "x".repeat(100 * 1024);
   const at = (text: string) => text.split("<home>").join(home()).split("<100k>").join(big);
@@ -244,9 +252,13 @@ export const sessionOf = async (
     const server = net.createServer((connection) => void connection.destroy());
     await new Promise<void>((resolve) => server.listen(path.join(dir, "ha.sock"), resolve));
     servers.push(server);
-    if (vm === "running") fs.writeFileSync(path.join(dir, "ssh.config"), `Host lima-${name}\n`);
+    if (vm !== "no ssh.config")
+      fs.writeFileSync(path.join(dir, "ssh.config"), `Host lima-${name}\n`);
+    if (vm === "ssh.config unreadable") fs.chmodSync(path.join(dir, "ssh.config"), 0);
+    if (vm === "pid files unreadable")
+      for (const file of ["ha.pid", "vz.pid"]) fs.chmodSync(path.join(dir, file), 0);
   }
-  const { terminal, apart, ...rest } = options;
+  const { terminal, apart, sshMissing, ...rest } = options;
   const given = JSON.parse(at(JSON.stringify(rest))) as Record<string, unknown>;
   if (typeof given.cwd === "string" && given.cwd.startsWith(home()))
     fs.mkdirSync(given.cwd, { recursive: true });
@@ -277,7 +289,14 @@ export const sessionOf = async (
       const result = await backend.exec(name, argv.map(at), given);
       ({ code, stdout, stderr } = result);
     } else if (call === "spawn") {
-      const child = backend.spawn(name, argv.map(at), given);
+      const path_ = process.env.PATH;
+      if (sshMissing) process.env.PATH = path.join(home(), "nothing-on-path");
+      let child: ReturnType<Backend["spawn"]>;
+      try {
+        child = backend.spawn(name, argv.map(at), given);
+      } finally {
+        process.env.PATH = path_;
+      }
       child.stdin!.end();
       child.stdout!.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
       child.stderr!.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));

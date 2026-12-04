@@ -404,7 +404,11 @@ export const newStack = (label: string): Stack => {
       .replace(/\(this Mac: \d+ cores, \d+ GB\)/g, "(this Mac: <cores> cores, <memory> GB)")
       .replace(/\d+ CPUs?, \d+ (GiB|MiB) memory, \d+ GiB disk/g, "<size>")
       // The same, as `desolate list` says it.
-      .replace(/\(\d+ CPUs?, \d+ (GiB|MiB)\)/g, "(<size>)");
+      .replace(/\(\d+ CPUs?, \d+ (GiB|MiB)\)/g, "(<size>)")
+      // How many of the Mac's file slots its VMs hold, and which holds the most, is the Mac's.
+      .replace(/^(  ok   the Mac's file slots: .*)$/gm, (line) =>
+        line.replace(/\d+/g, "<n>").replace(/the most, [^:]+:/, "the most, <vm>:"),
+      );
   // Root in the root VM is reached as the host reaches it (host/vm/lima.ts): ssh as root
   // with Lima's key. Its login user has no sudo there.
   const quote = (arg: string) => `'${arg.replace(/'/g, "'\\''")}'`;

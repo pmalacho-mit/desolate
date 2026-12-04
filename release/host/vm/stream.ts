@@ -6,17 +6,15 @@
 // No timer is in here (docs/v3/limits.md, R4): the program runs until it ends, or until
 // whoever is waiting stops it. It stays in this process's group, so a terminal's Ctrl-C
 // reaches it as it reaches desolate.
-import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import * as fs from "node:fs";
 import { Duplex } from "node:stream";
-import { RUN_MAX } from "../../shared/run.ts";
+import { RUN_MAX, started } from "../../shared/run.ts";
 import type { RunResult } from "../../shared/run.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type { emptyScratch, scratch } from "../../.harness/shared-files.ts";
 import type { hexOf, streamed } from "../../.harness/host-stream.ts";
-import type { endOf, spawnFailed } from "../../.harness/host-vm.ts";
 
 export type StreamOptions = {
   env?: NodeJS.ProcessEnv;
@@ -41,10 +39,11 @@ export const runStreamed = (
   options: StreamOptions = {},
 ): Promise<RunResult> =>
   new Promise((resolve) => {
-    const child = spawn(command, args, {
+    // (Its pipes, asked for, which `started` gives a child that could not start too.)
+    const child = started(command, args, {
       env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
-    });
+    }) as ChildProcessWithoutNullStreams;
     let stdout = "";
     let stderr = "";
     let kept = 0;
@@ -91,6 +90,7 @@ export const runStreamed = (
     child.stderr.on("data", (chunk: Buffer) => {
       if (keepable(chunk)) stderr += chunk;
     });
+    // (Of a child that started: a kill it refused. One that could not start has none: started.)
     child.on("error", (error) => {
       file?.destroy();
       resolve({ code: 127, stdout, stderr: stderr + String(error.message) });
@@ -192,20 +192,16 @@ declare namespace runStreamed {
   export type Missing = Expect<
     Invoke<typeof runStreamed, [command: "desolate-no-such-program", args: []]>,
     "matches",
-    { code: 127; stderr: "spawn desolate-no-such-program ENOENT" }
+    { code: 127; stderr: "spawn desolate-no-such-program ENOENT: no such file or directory\n" }
   >;
 }
 
 /** A child process's stdio as one Duplex stream. */
 export const duplexOf = (child: ChildProcess): Duplex => {
-  const { stdin, stdout } = child;
-  // No pipes: the spawn failed before it made them (EMFILE, ENFILE: this process holds too
-  // many files). Its error comes on the next tick and ends the stream, which is not thrown.
-  if (!stdin || !stdout) {
-    const failed = new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() });
-    child.once("error", (error) => failed.destroy(error));
-    return failed;
-  }
+  // (A child of the backend's has its pipes, and never an 'error', even when it could not
+  // start: shared/run.ts, started.)
+  const stdin = child.stdin!;
+  const stdout = child.stdout!;
   const stream = new Duplex({
     read() {
       stdout.resume();
@@ -229,15 +225,3 @@ export const duplexOf = (child: ChildProcess): Duplex => {
   child.on("error", (error) => stream.destroy(error));
   return stream;
 };
-
-declare namespace duplexOf {
-  /** a spawn that could not make its pipes gives a stream ended by its error, not a throw */
-  export type NoPipes = Expect<
-    Invoke<
-      typeof endOf,
-      [stream: Invoke<typeof duplexOf, [child: Invoke<typeof spawnFailed, [code: "EMFILE"]>]>]
-    >,
-    "=",
-    "spawn socat EMFILE"
-  >;
-}

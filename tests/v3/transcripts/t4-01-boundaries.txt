@@ -54,6 +54,7 @@ desolate <id> (<time>)<changes> from <release>
   ok   the root's records are in a form this Mac takes: 0 domain(s)
   ok   root: runs this desolate's code: its share of the release is <repo>/release
   ok   host daemon holds its port: 127.0.0.1:31591: the dashboard, the editors and the approval page
+  ok   the Mac's file slots: this home's VMs hold <n> of the Mac's <n> (kern.maxvnodes); the most, <vm>: <n>
   ok   root: the Mac's loopback is walled off: the root's own user cannot reach a port that answers on the Mac's 127.0.0.1, at <forge> or .3
 doctor: all checks passed.
 [exit 0]

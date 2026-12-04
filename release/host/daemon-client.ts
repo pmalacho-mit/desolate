@@ -22,6 +22,10 @@ import type { refusalOf } from "../.harness/refusal.ts";
 export const SOCKET = path.join(paths.state, "daemon.sock");
 export const DAEMON_LOCK = path.join(paths.state, "daemon.lock");
 export const LOG = path.join(paths.logs, "daemon.log");
+/** The running daemon's pid, removed when it is told to stop: one left with no daemon
+ *  answering is a daemon that ended without being told (killed, crashed, or the Mac
+ *  restarted). */
+export const PIDFILE = path.join(paths.state, "daemon.pid");
 
 /** What code the daemon runs: the host's and the shared files, hashed as it starts (daemon.ts,
  *  CODE) and by a command that would use it (ensureDaemon). An updated desolate means nothing
@@ -66,7 +70,7 @@ const ask = (
 
 /** What the running daemon says it runs (`code`, which every daemon answers); null: none. */
 const running = () => ask({ op: "code" }, 3000).catch(() => null);
-const alive = async () => (await running()) !== null;
+export const alive = async () => (await running()) !== null;
 
 /** Tell `desolate events` of an approval given at a terminal. Best effort: no daemon, no event. */
 export const announceApproved = (message: string) =>
@@ -116,6 +120,10 @@ export const ensureDaemon = async (again = true): Promise<void> => {
   // after 10 s whatever, and found the lock held).
   await letGo(true);
   if (await alive()) return ensureDaemon(false);
+  // Said, so that a daemon's end is not silent: until it runs again, every page is refused
+  // and every workspace's connections are reset, while `desolate list` says each is running.
+  if (fs.existsSync(PIDFILE))
+    process.stderr.write("desolate: started the host daemon: it was not running\n");
   fs.mkdirSync(paths.logs, { recursive: true });
   const log = fs.openSync(LOG, "a");
   const child = spawn(
