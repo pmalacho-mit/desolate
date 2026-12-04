@@ -7,7 +7,11 @@
 // long it has run. `timeoutMs`, a total, is for the callers not yet moved to those.
 import { StringDecoder } from "node:string_decoder";
 import { spawn } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import { PassThrough, Writable } from "node:stream";
+import { getSystemErrorMap } from "node:util";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type {
   Configure,
@@ -20,6 +24,7 @@ import type { never, throwsUntil, trueOnCall } from "../.harness/shared-probe.ts
 import type {
   abortedIn,
   answerWhenItsRunnerEnds,
+  childWhen,
   answerWithAnEscapee,
   leftRunning,
   nestedLeftRunning,
@@ -167,6 +172,91 @@ const kept = (most: number) => {
   };
 };
 
+/** A child that ended saying `why` on its stderr, with `code`, and no process at all: a
+ *  refusal, or a program that could not be started, where a process to say so could not be
+ *  started either (under ENFILE no `sh` starts). What its callers use of a child: its pipes
+ *  (what is written to it is dropped, as by a child that has ended), its 'exit' and 'close',
+ *  and kill and unref, which have nothing to do. */
+export const ended = (why: string | Promise<string>, code: number): ChildProcess => {
+  const stdin = new Writable({ write: (_chunk, _encoding, done) => done() });
+  const stdout = new PassThrough().end();
+  const stderr = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    ...{ stdin, stdout, stderr, stdio: [stdin, stdout, stderr], pid: undefined },
+    ...{ kill: () => false, ref: () => {}, unref: () => {} },
+  });
+  void Promise.resolve(why).then((text) => {
+    stderr.end(`${text}\n`);
+    child.emit("exit", code, null);
+    // After what it said has reached whoever listens, as node's 'close' comes after the pipes'.
+    setImmediate(() => child.emit("close", code, null));
+  });
+  return child as unknown as ChildProcess;
+};
+
+/** `spawn`, whose child never emits 'error': one that could not be started (no such program;
+ *  EMFILE or ENFILE, this process's or the Mac's files all taken) is a child that ended with
+ *  127 (`ended`), saying why in the system's words. Unheard, that event ends this process:
+ *  the Mac's daemon died so twice, `spawn sh ENFILE` and `spawn ssh ENFILE`, when the Mac's
+ *  file table was full. Node tells a failed start at once (no pid), and why only on the next
+ *  tick; under EMFILE and ENFILE it gives the child no pipes either. */
+export const started = (command: string, args: string[], options: SpawnOptions): ChildProcess => {
+  const child = spawn(command, args, options);
+  if (child.pid !== undefined) return child;
+  const reason = (error: NodeJS.ErrnoException) =>
+    `${error.message}: ${getSystemErrorMap().get(error.errno ?? 0)?.[1] ?? "no reason given"}`;
+  return ended(new Promise((said) => child.once("error", (error) => said(reason(error)))), 127);
+};
+
+declare namespace started {
+  /** a program that cannot start, in a process whose files are all taken (EMFILE: node's same
+   *  path as ENFILE, no pipes), is a child that ended saying why, and never emits 'error'; the
+   *  same with node's own spawn emits 'error' (which, unheard, throws) and has no pipes. A
+   *  program not there is the same ended child; the control, one that starts, streams. */
+  export type CannotStart = Configure<
+    { timeout: 30_000 },
+    Table<
+      typeof childWhen,
+      [
+        [
+          args: [how: "started", files: "all taken"],
+          expected: {
+            events: ["exit", "close"];
+            code: 127;
+            stdout: "";
+            stderr: "spawn sh EMFILE: too many open files\n";
+            pipes: true;
+          },
+        ],
+        [
+          args: [how: "spawn", files: "all taken"],
+          expected: { events: ["error", "close"]; code: -24; stdout: ""; stderr: ""; pipes: false },
+        ],
+        [
+          args: [how: "started", files: "free", command: "desolate-no-such-program"],
+          expected: {
+            events: ["exit", "close"];
+            code: 127;
+            stdout: "";
+            stderr: "spawn desolate-no-such-program ENOENT: no such file or directory\n";
+            pipes: true;
+          },
+        ],
+        [
+          args: [how: "started", files: "free"],
+          expected: {
+            events: ["spawn", "exit", "close"];
+            code: 0;
+            stdout: "out\n";
+            stderr: "err\n";
+            pipes: true;
+          },
+        ],
+      ]
+    >
+  >;
+}
+
 export const run = (
   command: string,
   args: string[],
@@ -184,9 +274,9 @@ export const run = (
       } catch (error) {
         return resolve({ code: 127, stdout: "", stderr: (error as Error).message });
       }
-    let child: ReturnType<typeof spawn>;
+    let child: ChildProcess;
     try {
-      child = spawn(command, args, {
+      child = started(command, args, {
         env: options.env ?? process.env,
         cwd: options.cwd,
         stdio: ["pipe", file ?? "pipe", "pipe"],
@@ -271,6 +361,8 @@ export const run = (
         if (rest && !over) say(rest);
       });
     }
+    // (Of a child that started: a kill it refused, EPERM, as one that changed its user does.
+    // One that could not start has no 'error': started.)
     child.on("error", (error) => {
       done();
       const { stdout, stderr } = text();
@@ -323,11 +415,15 @@ declare namespace run {
     "matches",
     { code: 0; stdout: "fed in" }
   >;
-  /** a program that is not there: 127, as a shell says it, and the reason */
+  /** a program that is not there: 127, as a shell says it, and the reason (started) */
   export type Missing = Expect<
     Invoke<typeof run, [command: "desolate-no-such-program", args: []]>,
     "matches",
-    { code: 127; stdout: ""; stderr: "spawn desolate-no-such-program ENOENT" }
+    {
+      code: 127;
+      stdout: "";
+      stderr: "spawn desolate-no-such-program ENOENT: no such file or directory\n";
+    }
   >;
   /** past its most output it is killed, and says so: 128, never a success */
   export type TooMuch = Expect<

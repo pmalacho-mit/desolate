@@ -48,7 +48,7 @@ import {
 } from "../shared/names.ts";
 import { handler as approvePage } from "./approve-web.ts";
 import { signClicked } from "./approver.ts";
-import { codeOf, DAEMON_LOCK, LOG, SOCKET } from "./daemon-client.ts";
+import { codeOf, DAEMON_LOCK, LOG, PIDFILE, SOCKET } from "./daemon-client.ts";
 import { secretOps } from "./domains.ts";
 import { decide, importEnv } from "./env-import.ts";
 import { handler as gitPage, pageOf } from "./git-web.ts";
@@ -142,8 +142,6 @@ import type {
   sixGiB,
 } from "../.harness/host-daemon.ts";
 import type { repeated } from "../.harness/shared-bytes.ts";
-
-const PIDFILE = path.join(paths.state, "daemon.pid");
 
 /** The workspace daemon's socket in its VM (workspace/wsd.ts). wsd runs as the VM's login
  *  user (workspace/start.sh: runuser with the Mac user's uid, which is the login user's, as

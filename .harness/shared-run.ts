@@ -252,3 +252,47 @@ export const pacedLooks = async (
   }
   return looks;
 };
+
+/** A child had through shared/run.ts's `started` or node's own `spawn` (`how`), in a process
+ *  of its own whose files are all taken (64 allowed, and every one opened: node then gives a
+ *  child no pipes and fails it EMFILE, its same path as ENFILE, where the Mac's file table is
+ *  full) or not (`free`). The child runs `command` (sh by default, which says "out" and
+ *  "err"). What its caller met: the events the child emitted, in order (an 'error' written
+ *  down, not thrown), its code, what it said, and whether it had pipes. */
+export const childWhen = async (
+  how: "started" | "spawn",
+  files: "all taken" | "free",
+  command = "sh",
+): Promise<{ events: string[]; code: number; stdout: string; stderr: string; pipes: boolean }> => {
+  const script = `import * as fs from "node:fs";
+    import { spawn } from "node:child_process";
+    import { started } from ${JSON.stringify(RUN_TS)};
+    const [how, files, command] = process.argv.slice(1);
+    const held = [];
+    if (files === "all taken")
+      try { for (;;) held.push(fs.openSync("/dev/null", "r")); } catch {}
+    const child = (how === "started" ? started : spawn)(command, ["-c", "echo out; echo err >&2"], { stdio: "pipe" });
+    const events = [];
+    const emit = child.emit.bind(child);
+    child.emit = (event, ...args) => (events.push(event), event === "error" || emit(event, ...args));
+    let stdout = "", stderr = "";
+    child.stdout?.on("data", (chunk) => (stdout += chunk));
+    child.stderr?.on("data", (chunk) => (stderr += chunk));
+    child.on("close", (code) => {
+      for (const fd of held) fs.closeSync(fd);
+      fs.writeSync(1, JSON.stringify({ events, code, stdout, stderr, pipes: Boolean(child.stdout) }));
+    });`;
+  const limited = await run("/bin/sh", [
+    "-c",
+    'ulimit -Sn 64 && ulimit -Hn 64 && exec "$@"',
+    "sh",
+    ...NODE,
+    "-e",
+    script,
+    how,
+    files,
+    command,
+  ]);
+  if (limited.code !== 0) throw new Error(`the child's process failed: ${limited.stderr}`);
+  return JSON.parse(limited.stdout);
+};

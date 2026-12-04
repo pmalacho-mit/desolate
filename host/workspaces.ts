@@ -32,7 +32,7 @@ import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
 import { resetOnExit, screenOf, terminalFilter } from "./terminal-filter.ts";
 import { BEAT_MS, elapsed } from "../shared/step.ts";
-import { connectWorkspace, disconnectWorkspace, editorPort } from "./daemon-client.ts";
+import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daemon-client.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
@@ -58,6 +58,7 @@ import type {
   said,
   vmAnswers,
 } from "../.harness/host-stack.ts";
+import type { daemonAnswering } from "../.harness/host-daemon.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 type Out = (line: string) => void;
@@ -1109,6 +1110,12 @@ export const list = async (out: Out, json: boolean, only?: string) => {
       })),
   }));
   if (json) return out(JSON.stringify(view));
+  // A VM running and no daemon (asked, never started: a list is a read): said, since "running"
+  // below is the VM's alone.
+  if ([...vms.values()].includes("running") && !(await alive()))
+    out(
+      "the host daemon is not running: the pages and every workspace's network are down until it runs. Start it: desolate ui",
+    );
   if (view.length === 0) return out("no domains yet. Start with: desolate domain create <slug>");
   for (const d of view) {
     out(
@@ -1197,6 +1204,48 @@ declare namespace list {
           [
             'acme  "acme"  (no repositories: desolate domain acme add --repo <owner>/<repo>)',
             "  acme/w1  missing    started by you",
+          ]
+        >
+      >,
+    ]
+  >;
+  /** a VM running while no host daemon answers is said, with what it means and the command
+   *  that starts it (a list starts nothing); the control, the same with a daemon answering,
+   *  says nothing of it */
+  export type DaemonNotRunning = Given<
+    [
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof rootAnswers, [answers: Listed]>,
+      Invoke<
+        typeof vmAnswers,
+        [answers: { list: [{ name: "dsl-main-ddb30a57cc"; status: "running"; labels: {} }] }]
+      >,
+    ],
+    [
+      Given<
+        [Invoke<typeof said>, Invoke<typeof list, [out: typeof collect, json: false]>],
+        Expect<
+          Invoke<typeof said>,
+          "=",
+          [
+            "the host daemon is not running: the pages and every workspace's network are down until it runs. Start it: desolate ui",
+            'acme  "acme"  (no repositories: desolate domain acme add --repo <owner>/<repo>)',
+            "  acme/w1  running    started by you",
+          ]
+        >
+      >,
+      Given<
+        [
+          Invoke<typeof daemonAnswering, [reply: { ok: true; code: "any" }]>,
+          Invoke<typeof said>,
+          Invoke<typeof list, [out: typeof collect, json: false]>,
+        ],
+        Expect<
+          Invoke<typeof said>,
+          "=",
+          [
+            'acme  "acme"  (no repositories: desolate domain acme add --repo <owner>/<repo>)',
+            "  acme/w1  running    started by you",
           ]
         >
       >,
