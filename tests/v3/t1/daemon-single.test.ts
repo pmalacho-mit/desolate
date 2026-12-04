@@ -199,6 +199,26 @@ describe(
       assert.ok(await answers(at), "its own daemon answers");
     });
 
+    it("a daemon that ended without being told (its pid file left, its process gone) is said to have been started again", async () => {
+      const { at } = home();
+      fs.mkdirSync(path.join(at, "state"), { recursive: true });
+      const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+      await new Promise((resolve) => gone.on("exit", resolve));
+      fs.writeFileSync(path.join(at, "state", "daemon.pid"), String(gone.pid));
+      const result = await ensure(at, await freePort());
+      assert.equal(result.code, 0, result.said);
+      assert.match(result.said, /^desolate: started the host daemon: it was not running$/m);
+      assert.ok(await answers(at));
+    });
+
+    it("control: a first start, with no pid file left, says nothing of it", async () => {
+      const { at } = home();
+      const result = await ensure(at, await freePort());
+      assert.equal(result.code, 0, result.said);
+      assert.doesNotMatch(result.said, /it was not running/);
+      assert.ok(await answers(at));
+    });
+
     it("control: one that ends at once is followed at once", async () => {
       const { at } = home();
       await standInDaemon(at, 0);

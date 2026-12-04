@@ -664,6 +664,9 @@ else {
       await until(async () => !(await accepts("127.0.0.1", pagesPort))),
       "the daemon is gone",
     );
+    // A list is a read, and starts no daemon: it says the daemon is not running, and what that
+    // means, while the VMs run.
+    stack.desolate("list", "web/one");
     const squatter = spawn(
       process.execPath,
       [

@@ -11,7 +11,7 @@
 // make, and `doctor` fails while Lima's user-wide _config overrides, which could add a
 // network, are there.
 import { attachFiltered } from "./attach.ts";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -21,7 +21,7 @@ import { Duplex } from "node:stream";
 import type { Socket } from "node:net";
 import { refuse } from "../../shared/exit.ts";
 import { withLock } from "../../shared/lock.ts";
-import { run } from "../../shared/run.ts";
+import { ended, run, started } from "../../shared/run.ts";
 import type { RunResult } from "../../shared/run.ts";
 import { readJson, writeJson } from "../../shared/json.ts";
 import { rootVmName } from "../../shared/names.ts";
@@ -2127,8 +2127,22 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   };
   /** Why no session can be had in a VM now, or null: it is not running (`up`), or it is and
    *  Lima's ssh configuration for it is not there. Said as desolate says it, with what to do,
-   *  where ssh would say only that it could not connect. */
+   *  where ssh would say only that it could not connect. A file of Lima's that `up` was read
+   *  from, or that ssh reads, that is there and could not be opened is said so, in the
+   *  system's words, and never as a VM not running or a file not there: with the Mac's file
+   *  table full (ENFILE), a VM that ran was said to have no ssh configuration. (Looked at
+   *  again here, for the words alone: the refusal is the same either way.) */
   const unreachable = (name: string, up: boolean): string | null => {
+    for (const file of up ? ["ssh.config"] : ["ha.pid", "vz.pid"])
+      try {
+        fs.closeSync(fs.openSync(path.join(LIMA_HOME, name, file), "r"));
+      } catch (error) {
+        const { code, message } = error as NodeJS.ErrnoException;
+        if (code !== "ENOENT")
+          return `${name} could not be reached: this Mac could not open its ${file} (${message}): desolate doctor`;
+        if (up)
+          return `${name} is running, but Lima's ssh configuration for it (${path.join(LIMA_HOME, name, file)}) is not there: desolate doctor`;
+      }
     if (!up) {
       const m = meta(name);
       const labels = m?.spec.labels ?? {};
@@ -2140,9 +2154,6 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             : "desolate bootstrap";
       return `${labels.title ?? name} is not running; start it: ${fix}`;
     }
-    const config = path.join(LIMA_HOME, name, "ssh.config");
-    if (!fs.existsSync(config))
-      return `${name} is running, but Lima's ssh configuration for it (${config}) is not there: desolate doctor`;
     return null;
   };
 
@@ -2965,12 +2976,10 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     spawn(name, argv, options = {}) {
       // (Asked by the VM's processes alone: a spawn is answered at once, and the socket's
       // answer is not. A host agent gone while its pid lives on leaves ssh to say so.) Refused,
-      // it is a session that ended saying why: a real one, so it ends as any child does.
+      // it is a child that ended saying why, with no process; and so is an ssh that could not
+      // start (started): a child, never an 'error' event, which unheard ends the daemon.
       const why = unreachable(named(name), processesUp(path.join(LIMA_HOME, name)));
-      if (why)
-        return spawn("sh", ["-c", 'printf "%s\\n" "$1" >&2; exit 1', "sh", why], {
-          stdio: ["pipe", "pipe", "pipe"],
-        });
+      if (why) return ended(why, 1);
       // Root in the root VM: ssh as root with this home's key, as exec reaches it, never
       // through the login user. On exec's shared connection: a session held open (a review,
       // as long as a person reads a push) starves nothing there, where sshd allows a thousand
@@ -2978,11 +2987,11 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       // Root's key is put there at bootstrap (ensureRootSsh); until then ssh is refused, and
       // the child fails saying so.
       if (options.root && isRootVm(name))
-        return spawn("ssh", rootSshArgs(name, argv, options), {
+        return started("ssh", rootSshArgs(name, argv, options), {
           stdio: ["pipe", "pipe", "pipe"],
           env: env(),
         });
-      return spawn("ssh", sessionArgs(name, argv, options), {
+      return started("ssh", sessionArgs(name, argv, options), {
         stdio: ["pipe", "pipe", "pipe"],
         env: env(),
       });
@@ -3555,6 +3564,24 @@ declare namespace limaBackend {
           stderr: "acme/w1 is not running; start it: desolate start acme/w1\n";
         },
       ],
+      /** spawn into a running VM, with an ssh that cannot be started (none on PATH): a child
+       *  that ended saying why, never an 'error' event (which, unheard, ends the daemon); the
+       *  control, "spawn: the same session, live", above */
+      [
+        args: [
+          backend: Vz,
+          call: "spawn",
+          name: "dsl-main-w1",
+          argv: ["true"],
+          options: { sshMissing: true },
+        ],
+        expected: {
+          ssh: [];
+          said: [];
+          code: 127;
+          stderr: "spawn ssh ENOENT: no such file or directory\n";
+        },
+      ],
       /** attach: said to the person, as desolate says a refusal */
       [
         args: [
@@ -3604,6 +3631,42 @@ declare namespace limaBackend {
           said: [];
           code: 1;
           stderr: "dsl-main-w1 is running, but Lima's ssh configuration for it (<home>/lima/dsl-main-w1/ssh.config) is not there: desolate doctor\n";
+        },
+      ],
+      /** one that is there and could not be opened is said so, in the system's words (with the
+       *  Mac's file table full, ENFILE): never "not there" (the row above, the control) */
+      [
+        args: [
+          backend: Vz,
+          call: "exec",
+          name: "dsl-main-w1",
+          argv: ["true"],
+          options: {},
+          vm: "ssh.config unreadable",
+        ],
+        expected: {
+          ssh: [];
+          said: [];
+          code: 1;
+          stderr: "dsl-main-w1 could not be reached: this Mac could not open its ssh.config (EACCES: permission denied, open '<home>/lima/dsl-main-w1/ssh.config'): desolate doctor\n";
+        },
+      ],
+      /** nor is a VM whose pid files could not be opened said not to be running (the control:
+       *  spawn into a stopped one, above) */
+      [
+        args: [
+          backend: Vz,
+          call: "spawn",
+          name: "dsl-main-w1",
+          argv: ["true"],
+          options: {},
+          vm: "pid files unreadable",
+        ],
+        expected: {
+          ssh: [];
+          said: [];
+          code: 1;
+          stderr: "dsl-main-w1 could not be reached: this Mac could not open its ha.pid (EACCES: permission denied, open '<home>/lima/dsl-main-w1/ha.pid'): desolate doctor\n";
         },
       ],
     ]

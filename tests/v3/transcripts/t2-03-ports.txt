@@ -76,6 +76,12 @@ web/two
 
 ## the pages' port held on ::1
 
+$ desolate list web/one
+the host daemon is not running: the pages and every workspace's network are down until it runs. Start it: desolate ui
+web  "web"  acme/app
+  web/one  running  [not isolated]  acme/app@main  (<size>)  started by you
+[exit 0]
+
 $ desolate bootstrap --forge stand-in:ssh://git@<forge>:22 --forge-known-hosts <work>/forge-state/known_hosts
 desolate bootstrap: backend fake (NOT ISOLATED: containers standing in for VMs; tests only), instance <instance>
   = home <home>
