@@ -60,7 +60,7 @@ import type {
 } from "../../.harness/host-lima.ts";
 import type { refusalOf } from "../../.harness/refusal.ts";
 
-const LIMA_HOME = path.join(paths.home, "lima");
+export const LIMA_HOME = path.join(paths.home, "lima");
 /** The base VM's disk, which every desolate VM is cloned from: the smallest any of them has. */
 export const BASE_DISK_GIB = 30;
 const LIMACTL = process.env.DESOLATE_LIMACTL ?? "limactl";

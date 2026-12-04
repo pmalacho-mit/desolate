@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { refuse } from "../shared/exit.ts";
 import { formatBytes } from "../shared/limits.ts";
-import { waitFor } from "../shared/run.ts";
+import { run, waitFor } from "../shared/run.ts";
 import { printable } from "../shared/text.ts";
 import * as approver from "./approver.ts";
 import {
@@ -34,7 +34,7 @@ import {
   saveConfig,
 } from "./stack.ts";
 import type { Config, ForgeConfig } from "./stack.ts";
-import { provisionStep } from "./vm/lima.ts";
+import { LIMA_HOME, provisionStep } from "./vm/lima.ts";
 import type { Check } from "./vm/types.ts";
 import type { Expect, Invoke, Table, TempDir } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
@@ -473,6 +473,128 @@ declare namespace recordsCheck {
   >;
 }
 
+/** Doctor's line for the Mac's file slots (kern.maxvnodes). A vz VM's process keeps a Mac
+ *  file open for each shared file or folder its Linux side has cached; with all of the Mac's
+ *  taken, nothing on it can open a file (ENFILE), and the host daemon died of it. One
+ *  workspace VM held 139,047 of 263,168 after an agent's night in a checkout with many git
+ *  worktrees and node_modules. From this user's lsof of its VM processes (`lsof`: -Fpn lines,
+ *  each process's VM known by the disk it holds in this home's Lima folder, `lima`; null: no
+ *  answer) and kern.maxvnodes (`most`). Past half, held by this home's VMs together, it fails,
+ *  naming the one that holds the most (by its workspace, from `workspaces`). */
+export const fileSlotsCheck = (
+  lsof: string | null,
+  most: string | null,
+  lima: string,
+  workspaces: Record<string, string>,
+): Check => {
+  const name = "the Mac's file slots";
+  const max = Number(most?.trim() || NaN);
+  if (lsof === null || !Number.isSafeInteger(max) || max <= 0)
+    return { name, ok: false, detail: "could not be asked (lsof, sysctl)", fix: "desolate doctor" };
+  const files = new Map<string, number>();
+  const vmOf = new Map<string, string>();
+  let pid = "";
+  for (const line of lsof.split("\n")) {
+    // A VM's process holds its disk: <lima>/<vm>/disk.
+    const vm =
+      line.startsWith(`n${lima}/`) && line.endsWith("/disk") && line.slice(lima.length + 2, -5);
+    if (line.startsWith("p")) pid = line.slice(1);
+    else if (line.startsWith("f")) files.set(pid, (files.get(pid) ?? 0) + 1);
+    else if (vm && !vm.includes("/")) vmOf.set(pid, vm);
+  }
+  const held = [...vmOf].map(([p, vm]) => ({ vm, count: files.get(p) ?? 0 }));
+  const total = held.reduce((sum, h) => sum + h.count, 0);
+  const top = held.sort((a, b) => b.count - a.count)[0];
+  const of = `of the Mac's ${max} (kern.maxvnodes)`;
+  if (!top) return { name, ok: true, detail: `this home's VMs hold none ${of}` };
+  const which = workspaces[top.vm] ?? top.vm;
+  if (total * 2 <= max)
+    return {
+      name,
+      ok: true,
+      detail: `this home's VMs hold ${total} ${of}; the most, ${which}: ${top.count}`,
+    };
+  return {
+    name,
+    ok: false,
+    detail: `this home's VMs hold ${total} ${of}, past half; the most, ${which}: ${top.count}. A VM keeps a Mac file open for each shared file or folder it has read, and with all of them taken nothing on the Mac can open a file`,
+    fix: workspaces[top.vm]
+      ? `desolate stop ${which}, then desolate start ${which}: a VM started again holds none of them`
+      : "desolate down, then desolate bootstrap: VMs started again hold none of them",
+  };
+};
+
+declare namespace fileSlotsCheck {
+  /** past half of the Mac's slots (8 here), held by this home's VMs together, fails, naming
+   *  the workspace that holds the most and the stop and start that let them go; at half it
+   *  passes (the control); a VM of another Lima folder (colima's) is not counted, nor a
+   *  process holding no disk of this home's; no answer is a failure, never a pass */
+  export type Judged = Table<
+    typeof fileSlotsCheck,
+    [
+      [
+        args: [
+          lsof: "p1\nf0\nn/h/lima/dsl-main-w1/disk\nf1\nn/x\nf2\nn/y\np2\nf0\nn/h/lima/dsl-main-root/disk\n",
+          most: "8\n",
+          lima: "/h/lima",
+          workspaces: { "dsl-main-w1": "acme/w1" },
+        ],
+        expected: {
+          name: "the Mac's file slots";
+          ok: true;
+          detail: "this home's VMs hold 4 of the Mac's 8 (kern.maxvnodes); the most, acme/w1: 3";
+        },
+      ],
+      [
+        args: [
+          lsof: "p1\nf0\nn/h/lima/dsl-main-w1/disk\nf1\nn/x\nf2\nn/y\np2\nf0\nn/h/lima/dsl-main-root/disk\nf1\nn/z\n",
+          most: "8\n",
+          lima: "/h/lima",
+          workspaces: { "dsl-main-w1": "acme/w1" },
+        ],
+        expected: {
+          name: "the Mac's file slots";
+          ok: false;
+          detail: "this home's VMs hold 5 of the Mac's 8 (kern.maxvnodes), past half; the most, acme/w1: 3. A VM keeps a Mac file open for each shared file or folder it has read, and with all of them taken nothing on the Mac can open a file";
+          fix: "desolate stop acme/w1, then desolate start acme/w1: a VM started again holds none of them";
+        },
+      ],
+      [
+        args: [
+          lsof: "p1\nf0\nn/h/lima/dsl-main-root/disk\nf1\nn/x\nf2\nn/y\nf3\nn/z\nf4\nn/w\np2\nf0\nn/u/.colima/_lima/colima/disk\nf1\nn/v\np3\nf0\nn/h/lima/dsl-main-w1/diffdisk\n",
+          most: "8",
+          lima: "/h/lima",
+          workspaces: {},
+        ],
+        expected: {
+          name: "the Mac's file slots";
+          ok: false;
+          detail: "this home's VMs hold 5 of the Mac's 8 (kern.maxvnodes), past half; the most, dsl-main-root: 5. A VM keeps a Mac file open for each shared file or folder it has read, and with all of them taken nothing on the Mac can open a file";
+          fix: "desolate down, then desolate bootstrap: VMs started again hold none of them";
+        },
+      ],
+      [
+        args: [lsof: "", most: "263168\n", lima: "/h/lima", workspaces: {}],
+        expected: {
+          name: "the Mac's file slots";
+          ok: true;
+          detail: "this home's VMs hold none of the Mac's 263168 (kern.maxvnodes)";
+        },
+      ],
+      [
+        args: [lsof: null, most: "263168\n", lima: "/h/lima", workspaces: {}],
+        condition: "matches",
+        expected: { ok: false; detail: "could not be asked (lsof, sysctl)" },
+      ],
+      [
+        args: [lsof: "", most: "", lima: "/h/lima", workspaces: {}],
+        condition: "matches",
+        expected: { ok: false; detail: "could not be asked (lsof, sysctl)" },
+      ],
+    ]
+  >;
+}
+
 /** Which desolate this is: the commit of the checkout `dir` is in, and whether `dir` has
  *  changes not committed. For a person, `dir` is a checkout of the `release` branch; for a
  *  developer, the `release/` folder of the repository, whose other folders are not counted.
@@ -652,6 +774,27 @@ export const doctor = async (out: Out, json = false): Promise<number> => {
           ? "desolate bootstrap"
           : `stop what holds port ${port}, or give this stack another: desolate settings set editor.port <port>, desolate down, then desolate bootstrap`,
     });
+  }
+  // The Mac's file slots, from this user's lsof of its VM processes (Apple's VirtualMachine
+  // service, one a VM) and the Mac's most: doctor alone asks, since lsof over a VM that holds
+  // a hundred thousand files takes seconds. (The fake backend's VMs are containers.)
+  if (b.kind === "vz") {
+    const [lsof, most] = await Promise.all([
+      run(
+        "lsof",
+        ["-nFpn", "-a", "-u", String(process.getuid!()), "-c", "com.apple.Virtualization"],
+        { timeoutMs: 60_000 },
+      ),
+      run("sysctl", ["-n", "kern.maxvnodes"], { timeoutMs: 10_000 }),
+    ]);
+    const workspaces = Object.fromEntries(
+      (await b.list().catch(() => []))
+        .filter((vm) => vm.labels.domain && vm.labels.workspace)
+        .map((vm) => [vm.name, `${vm.labels.domain}/${vm.labels.workspace}`]),
+    );
+    // (lsof ends 1, saying nothing, when no such process runs.)
+    const said = lsof.code === 0 || (lsof.code === 1 && !lsof.stdout) ? lsof.stdout : null;
+    checks.push(fileSlotsCheck(said, most.code === 0 ? most.stdout : null, LIMA_HOME, workspaces));
   }
   // The Mac's loopback, from the root's own user, asked by trying: a listener of doctor's own
   // on the Mac's 127.0.0.1 (so the port certainly answers there), tried at both addresses
