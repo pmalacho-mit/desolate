@@ -90,6 +90,11 @@ export const runStreamed = (
     child.stderr.on("data", (chunk: Buffer) => {
       if (keepable(chunk)) stderr += chunk;
     });
+    // (Of a child that started: a kill it refused. One that could not start has none: started.)
+    child.on("error", (error) => {
+      file?.destroy();
+      resolve({ code: 127, stdout, stderr: stderr + String(error.message) });
+    });
     child.on("close", async (code, killed) => {
       if (line !== "") options.lines?.(line);
       const failed = await written;
@@ -217,5 +222,6 @@ export const duplexOf = (child: ChildProcess): Duplex => {
   });
   stdout.on("end", () => stream.push(null));
   stdin.on("error", () => {});
+  child.on("error", (error) => stream.destroy(error));
   return stream;
 };

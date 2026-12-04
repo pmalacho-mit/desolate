@@ -361,6 +361,13 @@ export const run = (
         if (rest && !over) say(rest);
       });
     }
+    // (Of a child that started: a kill it refused, EPERM, as one that changed its user does.
+    // One that could not start has no 'error': started.)
+    child.on("error", (error) => {
+      done();
+      const { stdout, stderr } = text();
+      resolve({ code: 127, stdout, stderr: stderr + String(error.message) });
+    });
     child.on("close", (code, killed) => {
       done();
       resolve({ code: ended ? 128 : (code ?? (killed ? 128 : 1)), ...text() });
