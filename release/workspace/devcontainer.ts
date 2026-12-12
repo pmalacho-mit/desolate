@@ -816,7 +816,7 @@ export const lastWords = (log: string): string | undefined => {
   // leaves five retries of them after the one line that says why).
   words ??= lines.filter(
     (line) =>
-      !/^\s*$|^\s+at |^\s*'?(Error: )?Command failed: |^'$|^\[\]$|^Exit code \d+$|^\{"outcome":|^Retrying \(Attempt \d+\) with error\s*$|^@devcontainers\/cli \d/.test(
+      !/^\s*$|^\s+at |^\s*'?(Error: )?Command failed: |^'$|^\[\]$|^Exit code \d+$|^\{"outcome":|^Retrying \(Attempt \d+\) with error\s*$|^Start: Run: |^@devcontainers\/cli \d|control manifest/.test(
         line,
       ),
   );
@@ -824,6 +824,8 @@ export const lastWords = (log: string): string | undefined => {
   const last = words
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter((line) => !/^[\^~ ]*$/.test(line))
+    // A retry says the same again: once.
+    .filter((line, at, all) => line !== all[at + 1])
     .slice(-6);
   while (last.length > 1 && last.join(" ⏎ ").length > 2000) last.shift();
   return last.length ? printable(last.join(" ⏎ "), 2000) : undefined;
@@ -878,6 +880,19 @@ declare namespace lastWords {
           log: '[2026-12-12T18:05:22.719Z] @devcontainers/cli 0.88.0. Node.js v24.18.0. linux 6.8.0-151-generic arm64.\n[2026-12-12T18:05:22.992Z] Error fetching image details: Client network socket disconnected before secure TLS connection was established\n[2026-12-12T18:05:23.021Z] Retrying (Attempt 0) with error \n\t\t\t  \'Command failed: docker pull registry.invalid/dev:1\r\n\'\n[2026-12-12T18:05:27.133Z] Retrying (Attempt 4) with error \n\t\t\t  \'Command failed: docker pull registry.invalid/dev:1\r\n\'\n[2026-12-12T18:05:28.136Z] Command failed: docker inspect --type image registry.invalid/dev:1\n[2026-12-12T18:05:28.136Z] []\n[2026-12-12T18:05:28.136Z] Error response from daemon: No such image: registry.invalid/dev:1\r\n\n[2026-12-12T18:05:28.137Z] Command failed: docker pull registry.invalid/dev:1\nError: Command failed: docker pull registry.invalid/dev:1\n    at g9 (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:467:1277)\n\n{"outcome":"error","message":"Command failed: docker pull registry.invalid/dev:1","description":"An error occurred setting up the container."}',
         ],
         expected: "Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: No such image: registry.invalid/dev:1",
+      ],
+    ]
+  >;
+  /** compose's pull, tried three times: its error once, without the CLI's `Start: Run:` and
+   *  its own fetch of its control manifest, which is not this failure */
+  export type Retries = Table<
+    typeof lastWords,
+    [
+      [
+        args: [
+          log: '[2026-12-12T18:05:22.992Z] Failed to fetch control manifest: Client network socket disconnected\n[2026-12-12T18:05:23.000Z] Start: Run: docker pull registry.invalid/dev:1\n[2026-12-12T18:05:23.100Z] Error response from daemon: failed to resolve reference "registry.invalid/dev:1": EOF\n[2026-12-12T18:05:24.000Z] Start: Run: docker pull registry.invalid/dev:1\n[2026-12-12T18:05:24.100Z] Error response from daemon: failed to resolve reference "registry.invalid/dev:1": EOF\nError: Command failed: docker pull registry.invalid/dev:1\n',
+        ],
+        expected: 'Error response from daemon: failed to resolve reference "registry.invalid/dev:1": EOF',
       ],
     ]
   >;
