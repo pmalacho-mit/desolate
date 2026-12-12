@@ -360,7 +360,7 @@ export const overrideOf = (
     bind("/desolate/release", "/desolate/release", true),
     bind("/run/desolate", "/run/desolate"),
     bind("/opt/desolate/editor", "/opt/desolate/editor", true),
-    bind(`${home}/.desolate-editor`, "/desolate/editor-data"),
+    bind(`${home}/.desolate-editor/container`, "/desolate/editor-data"),
     bind("/etc/ssl/certs", "/desolate/ca", true),
     bind("/usr/local/bin/node", "/desolate/bin/node", true),
     // Each runs the release's script of its own name, through one file that never changes:
@@ -401,15 +401,19 @@ export const overrideOf = (
     ...CACHE_ENV,
     ...env(spec.containerEnv),
   };
+  // The container's user keeps the image's own number: renumbering it to the VM user's
+  // re-owns only its home and breaks what the image owns elsewhere (pipx's shared folder).
   if (compose)
     return {
       ...spec,
+      updateRemoteUserUID: false,
       workspaceFolder: checkout,
       mounts: [...list(spec.mounts), ...ours, bind("/workspaces", "/workspaces")],
       containerEnv,
     };
   return {
     ...spec,
+    updateRemoteUserUID: false,
     workspaceMount: bind("/workspaces", "/workspaces"),
     workspaceFolder: checkout,
     mounts: [...list(spec.mounts), ...ours],
@@ -435,6 +439,7 @@ declare namespace overrideOf {
     "=",
     {
       image: "node:22";
+      updateRemoteUserUID: false;
       workspaceMount: "source=/workspaces,target=/workspaces,type=bind";
       workspaceFolder: "/workspaces/acme/app";
       mounts: [
@@ -444,7 +449,7 @@ declare namespace overrideOf {
         "source=/desolate/release,target=/desolate/release,type=bind,readonly",
         "source=/run/desolate,target=/run/desolate,type=bind",
         "source=/opt/desolate/editor,target=/opt/desolate/editor,type=bind,readonly",
-        "source=/home/acme/.desolate-editor,target=/desolate/editor-data,type=bind",
+        "source=/home/acme/.desolate-editor/container,target=/desolate/editor-data,type=bind",
         "source=/etc/ssl/certs,target=/desolate/ca,type=bind,readonly",
         "source=/usr/local/bin/node,target=/desolate/bin/node,type=bind,readonly",
         "source=/desolate/release/workspace/entry,target=/usr/local/bin/desolate,type=bind,readonly",
@@ -517,8 +522,8 @@ declare namespace overrideOf {
   >;
 
   /** where the project and desolate both say something: the workspace's folder and mount are
-   *  the VM's (git works only on its paths), and the project's environment wins over
-   *  desolate's defaults, which are only defaults */
+   *  the VM's (git works only on its paths), the container's user is never renumbered, and
+   *  the project's environment wins over desolate's defaults, which are only defaults */
   export type ProjectAndDesolate = Expect<
     Invoke<
       typeof overrideOf,
@@ -527,6 +532,7 @@ declare namespace overrideOf {
           image: "node:22";
           workspaceMount: "source=${localWorkspaceFolder},target=/src,type=bind";
           workspaceFolder: "/src";
+          updateRemoteUserUID: true;
           containerEnv: { NODE_ENV: "development"; SSL_CERT_FILE: "/etc/ssl/project.pem" };
         },
         checkout: "/workspaces/acme/app",
@@ -537,6 +543,7 @@ declare namespace overrideOf {
     {
       workspaceMount: "source=/workspaces,target=/workspaces,type=bind";
       workspaceFolder: "/workspaces/acme/app";
+      updateRemoteUserUID: false;
       containerEnv: {
         NODE_ENV: "development";
         SSL_CERT_FILE: "/etc/ssl/project.pem";
@@ -568,6 +575,7 @@ declare namespace overrideOf {
     {
       dockerComposeFile: "compose.yml";
       service: "app";
+      updateRemoteUserUID: false;
       workspaceFolder: "/workspaces/acme/app";
       mounts: [
         "source=..,target=/src,type=bind",
@@ -577,7 +585,7 @@ declare namespace overrideOf {
         "source=/desolate/release,target=/desolate/release:ro,type=bind",
         "source=/run/desolate,target=/run/desolate,type=bind",
         "source=/opt/desolate/editor,target=/opt/desolate/editor:ro,type=bind",
-        "source=/home/acme/.desolate-editor,target=/desolate/editor-data,type=bind",
+        "source=/home/acme/.desolate-editor/container,target=/desolate/editor-data,type=bind",
         "source=/etc/ssl/certs,target=/desolate/ca:ro,type=bind",
         "source=/usr/local/bin/node,target=/desolate/bin/node:ro,type=bind",
         "source=/desolate/release/workspace/entry,target=/usr/local/bin/desolate:ro,type=bind",
@@ -1070,7 +1078,9 @@ const main = async () => {
       config,
     });
   const home = os.homedir();
-  fs.mkdirSync(`${home}/.desolate-editor`, { recursive: true, mode: 0o700 });
+  // Made here, not by docker for the bind, which would make it root's; editor.sh gives it to
+  // the container's user.
+  fs.mkdirSync(`${home}/.desolate-editor/container`, { recursive: true, mode: 0o700 });
   const instance = /^dsl-([a-z0-9]{1,12})-/.exec(plan.vm)?.[1];
   const merged = overrideOf(spec, checkout.path, home, {
     domain: plan.domain,
