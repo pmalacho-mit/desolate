@@ -66,7 +66,7 @@ else
   UID_IN=$(docker exec -u "$U" "$WHERE" id -u)
   [ "$(stat -c %u "$DATA/container")" = "$UID_IN" ] || docker exec -u 0 "$WHERE" chown -R "$UID_IN" /desolate/editor-data
   docker exec -u "$U" "$WHERE" mkdir -p /desolate/editor-data/extensions /desolate/editor-data/data/Machine
-  docker exec -u "$U" "$WHERE" /desolate/bin/node --disable-warning=ExperimentalWarning \
+  docker exec -u "$U" "$WHERE" /opt/desolate/editor/node --disable-warning=ExperimentalWarning \
     /desolate/release/workspace/editor-settings.ts /desolate/editor-data/data/Machine/settings.json plain "$STATE"
 fi
 HAVE=$(cat "$DATA/server.where" 2>/dev/null || true)
