@@ -794,8 +794,8 @@ const UP_QUIET_MS = 3_600_000;
  *  stdout), as one line, or undefined. The CLI's own error quotes the command that failed
  *  (`docker buildx build ...`), which says nothing; the reason is what that command printed.
  *  A build: the end of buildkit's summary of the failed step (the last block between
- *  `------` lines). Anything else (a lifecycle command): the end of the log, after the CLI's
- *  stack and result. Six lines, 2,000 characters: a reason is a few lines, and the whole
+ *  `------` lines). Anything else (a lifecycle command, a pull): the end of the log without
+ *  the CLI's own lines. Six lines, 2,000 characters: a reason is a few lines, and the whole
  *  line (with the CLI's 1,000 and the command to read the log) stays under what the host
  *  shows of a VM's line (shared/text.ts, SAFE_MOST). */
 export const lastWords = (log: string): string | undefined => {
@@ -811,14 +811,15 @@ export const lastWords = (log: string): string | undefined => {
     words = lines.slice(at + 2, end).map((line) => line.replace(/^\d+\.\d+ /, ""));
     at = end;
   }
-  if (!words) {
-    words = [...lines];
-    while (
-      words.length &&
-      /^\s*$|^\s+at |^Error: Command failed: |^Exit code \d+$|^\{"outcome":/.test(words.at(-1)!)
-    )
-      words.pop();
-  }
+  // The CLI's own lines, wherever they are: its version, its retries, its error, stack and
+  // result. They quote the command that failed, not what the command said (a pull that fails
+  // leaves five retries of them after the one line that says why).
+  words ??= lines.filter(
+    (line) =>
+      !/^\s*$|^\s+at |^\s*'?(Error: )?Command failed: |^'$|^\[\]$|^Exit code \d+$|^\{"outcome":|^Retrying \(Attempt \d+\) with error\s*$|^@devcontainers\/cli \d/.test(
+        line,
+      ),
+  );
   // Python's ^^^ under a traceback's line says nothing without the line's columns.
   const last = words
     .map((line) => line.replace(/\s+/g, " ").trim())
@@ -864,6 +865,19 @@ declare namespace lastWords {
           log: "------\n > [a 1/2] RUN one\n1.0 the first\n------\n#9 [b 2/2] RUN two\n------\n > [b 2/2] RUN two\n2.5 the second\n------\nERROR: failed to solve\n",
         ],
         expected: "the second",
+      ],
+    ]
+  >;
+  /** an image that cannot be pulled: the CLI's retries and errors quote the command; what is
+   *  left is the two lines that say why */
+  export type Pull = Table<
+    typeof lastWords,
+    [
+      [
+        args: [
+          log: "[2026-12-12T18:05:22.719Z] @devcontainers/cli 0.88.0. Node.js v24.18.0. linux 6.8.0-151-generic arm64.\n[2026-12-12T18:05:22.992Z] Error fetching image details: Client network socket disconnected before secure TLS connection was established\n[2026-12-12T18:05:23.021Z] Retrying (Attempt 0) with error \n\t\t\t  'Command failed: docker pull registry.invalid/dev:1\r\n'\n[2026-12-12T18:05:27.133Z] Retrying (Attempt 4) with error \n\t\t\t  'Command failed: docker pull registry.invalid/dev:1\r\n'\n[2026-12-12T18:05:28.136Z] Command failed: docker inspect --type image registry.invalid/dev:1\n[2026-12-12T18:05:28.136Z] []\n[2026-12-12T18:05:28.136Z] Error response from daemon: No such image: registry.invalid/dev:1\r\n\n[2026-12-12T18:05:28.137Z] Command failed: docker pull registry.invalid/dev:1\nError: Command failed: docker pull registry.invalid/dev:1\n    at g9 (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:467:1277)\n\n{\"outcome\":\"error\",\"message\":\"Command failed: docker pull registry.invalid/dev:1\",\"description\":\"An error occurred setting up the container.\"}",
+        ],
+        expected: "Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: No such image: registry.invalid/dev:1",
       ],
     ]
   >;
