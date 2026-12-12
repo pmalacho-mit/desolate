@@ -46,7 +46,7 @@ $ desolate up svc
 workspace svc/w1 is up  [NOT ISOLATED: fake backend]
   acme/composed  main checkout (main)  /workspaces/acme/composed
   size         <size>
-  devcontainer FAILED: An error occurred setting up the container. (Error: Command failed: docker pull registry.invalid/desolate-test/dev:1) (the whole log: /home/desolate/.desolate-devcontainer/up.log in the workspace)
+  devcontainer FAILED: An error occurred setting up the container. (networks: ⏎ default: ⏎ name: devcontainer_default ⏎ Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: failed to resolve reference "registry.invalid/desolate-test/dev:1": failed to do request: Head "https://registry.invalid/v2/desolate-test/dev/manifests/1": EOF ⏎ Error response from daemon: No such image: registry.invalid/desolate-test/dev:1) (the whole log: desolate exec svc/w1 --vm -- cat /home/desolate/.desolate-devcontainer/up.log)
   editor       http://svc-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fcomposed
   dev servers  http://svc-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
 the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>

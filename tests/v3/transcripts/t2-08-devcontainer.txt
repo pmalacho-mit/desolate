@@ -46,7 +46,7 @@ $ desolate up app
 workspace app/w1 is up  [NOT ISOLATED: fake backend]
   acme/app  main checkout (main)  /workspaces/acme/app
   size         <size>
-  devcontainer FAILED: An error occurred setting up the container. (Error: Command failed: docker pull registry.invalid/desolate-test/dev:1) (the whole log: /home/desolate/.desolate-devcontainer/up.log in the workspace)
+  devcontainer FAILED: An error occurred setting up the container. (Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: No such image: registry.invalid/desolate-test/dev:1) (the whole log: desolate exec app/w1 --vm -- cat /home/desolate/.desolate-devcontainer/up.log)
   editor       http://app-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fapp
   dev servers  http://app-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
 the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
