@@ -52,7 +52,13 @@ import { printable } from "../shared/text.ts";
 import { urlRules } from "./git-urls.ts";
 import { requester, saying } from "../shared/step.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Invoke, Table, TempDir } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Invoke,
+  Repeat,
+  Table,
+  TempDir,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { specWithSettingsOf } from "../.harness/workspace-files.ts";
 
 export const STATE = "/run/desolate/devcontainer.json";
@@ -784,6 +790,202 @@ const DOCKER_WAIT_MS = 90_000;
  *  and one stuck on a prompt is the usual reason for silence. */
 const UP_QUIET_MS = 3_600_000;
 
+/** The last words of a `devcontainer up` that failed, from its log (the CLI's stderr, then its
+ *  stdout), as one line, or undefined. The CLI's own error quotes the command that failed
+ *  (`docker buildx build ...`), which says nothing; the reason is what that command printed.
+ *  A build: the end of buildkit's summary of the failed step (the last block between
+ *  `------` lines). Anything else (a lifecycle command): the end of the log, after the CLI's
+ *  stack and result. Six lines, 2,000 characters: a reason is a few lines, and the whole
+ *  line (with the CLI's 1,000 and the command to read the log) stays under what the host
+ *  shows of a VM's line (shared/text.ts, SAFE_MOST). */
+export const lastWords = (log: string): string | undefined => {
+  // Without the CLI's time and buildkit's step number and seconds: as the tool wrote it.
+  const lines = String(log)
+    .split(/\r?\n|\r/)
+    .map((line) => line.replace(/^\[\d{4}-[^\]]*Z\] ?/, "").replace(/^#\d+ (\d+\.\d+ )?/, ""));
+  let words: string[] | undefined;
+  for (let at = 0; at < lines.length; at++) {
+    if (lines[at] !== "------" || !lines[at + 1]?.startsWith(" > [")) continue;
+    const end = lines.indexOf("------", at + 2);
+    if (end < 0) break;
+    words = lines.slice(at + 2, end).map((line) => line.replace(/^\d+\.\d+ /, ""));
+    at = end;
+  }
+  if (!words) {
+    words = [...lines];
+    while (
+      words.length &&
+      /^\s*$|^\s+at |^Error: Command failed: |^Exit code \d+$|^\{"outcome":/.test(words.at(-1)!)
+    )
+      words.pop();
+  }
+  // Python's ^^^ under a traceback's line says nothing without the line's columns.
+  const last = words
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => !/^[\^~ ]*$/.test(line))
+    .slice(-6);
+  while (last.length > 1 && last.join(" ⏎ ").length > 2000) last.shift();
+  return last.length ? printable(last.join(" ⏎ "), 2000) : undefined;
+};
+
+declare namespace lastWords {
+  /** a feature that fails in the build: the end of buildkit's block (its last six lines),
+   *  not of the log, without buildkit's columns */
+  export type Build = Table<
+    typeof lastWords,
+    [
+      [
+        args: [
+          log: '[2026-12-12T02:34:09.457Z] Cannot write the shared pip path in\r\n#15 6.313 /usr/local/py-utils/venvs/poetry/lib/python3.12/site-packages. Another account\r\n#15 6.313 can change /usr/local/py-utils/venvs. Set PIPX_HOME to a directory only you\r\n#15 6.313 can change.\r\n\n[2026-12-12T02:34:09.864Z] #15 ERROR: process "/bin/sh -c cp -ar /tmp/build-features-src/poetry_1 /tmp/dev-container-features" did not complete successfully: exit code: 1\r\n------\r\n > [dev_containers_target_stage 6/6] RUN --mount=type=bind,from=dev_containers_feature_content_source,source=poetry_1,target=/tmp/build-features-src/poetry_1     cp -ar /tmp/build-features-src/poetry_1 /tmp/dev-container-features\r\n6.403   File "click.core", line 1434, in invoke\r\n6.404   File "click.core", line 783, in invoke\r\n6.404   File "typer.main", line 683, in wrapper\r\n6.404   File "nanolayer.cli.install", line 65, in install_devcontainer_feature\r\n6.404   File "nanolayer.installers.devcontainer_feature.oci_feature_installer", line 131, in install\r\n6.404   File "nanolayer.utils.invoker", line 59, in invoke\r\n6.405 nanolayer.utils.invoker.Invoker.InvokerException: The command \'cd /tmp/tmp69zcxymu && bash -i +H ./install.sh\' failed. error: Return Code: 1. see logs for details.\r\n6.655 ERROR: Feature "Poetry (via pipx)" (ghcr.io/devcontainers-extra/features/poetry) failed to install! Look at the documentation at http://github.com/devcontainers-extra/features/tree/main/src/poetry for help troubleshooting this error.\r\n------\r\n\n[2026-12-12T02:34:09.867Z] Dockerfile.extended:36\r\n--------------------\r\n  36 | >>> RUN --mount=type=bind,from=dev_containers_feature_content_source,source=poetry_1,target=/tmp/build-features-src/poetry_1 \\\r\n--------------------\r\nERROR: failed to build: failed to solve: process "/bin/sh -c cp -ar /tmp/build-features-src/poetry_1 /tmp/dev-container-features" did not complete successfully: exit code: 1\r\n\n[2026-12-12T02:34:09.873Z] Exit code 1\nError: Command failed: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -t vsc-dcb-f064a3213f2b-features /tmp/devcontainercli-desolate/empty-folder\n    at g9 (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:467:1277)\n\n{"outcome":"error","message":"Command failed: docker buildx build --load -t vsc-dcb-f064a3213f2b-features /tmp/devcontainercli-desolate/empty-folder","description":"An error occurred setting up the container."}',
+        ],
+        expected: 'File "typer.main", line 683, in wrapper ⏎ File "nanolayer.cli.install", line 65, in install_devcontainer_feature ⏎ File "nanolayer.installers.devcontainer_feature.oci_feature_installer", line 131, in install ⏎ File "nanolayer.utils.invoker", line 59, in invoke ⏎ nanolayer.utils.invoker.Invoker.InvokerException: The command \'cd /tmp/tmp69zcxymu && bash -i +H ./install.sh\' failed. error: Return Code: 1. see logs for details. ⏎ ERROR: Feature "Poetry (via pipx)" (ghcr.io/devcontainers-extra/features/poetry) failed to install! Look at the documentation at http://github.com/devcontainers-extra/features/tree/main/src/poetry for help troubleshooting this error.',
+      ],
+    ]
+  >;
+  /** a postCreateCommand that fails: the end of what it printed, before the CLI's own stack
+   *  and result, without its times */
+  export type Lifecycle = Table<
+    typeof lastWords,
+    [
+      [
+        args: [
+          log: '[2026-12-12T02:32:39.957Z] Running the postCreateCommand from devcontainer.json...\r\n\n[2026-12-12T02:32:40.301Z] Traceback (most recent call last):\n  File "/usr/local/py-utils/bin/pipx", line 6, in <module>\n  File "/usr/local/py-utils/venvs/pipx/lib/python3.12/site-packages/filelock/_native/_unix.py", line 183, in _open_lock_file\n[2026-12-12T02:32:40.304Z]     return open_into(created, self._lock_path, open_flags | os.O_CREAT | os.O_EXCL, open_mode)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File "/usr/local/py-utils/venvs/pipx/lib/python3.12/site-packages/filelock/_filesystem/_files.py", line 75, in open_into\n[2026-12-12T02:32:40.304Z]     opened.extend(map(os.open, (path,), (flags,), (mode,)))\n[2026-12-12T02:32:40.304Z] PermissionError: [Errno 13] Permission denied: \'/usr/local/py-utils/venvs/.poetry.lock\'\n[2026-12-12T02:32:40.339Z] postCreateCommand from devcontainer.json failed with exit code 1. Skipping any further user-provided commands.\nError: Command failed: /bin/sh -c umask 0022 && pipx install poetry && poetry --version\n    at Q (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:233:157)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n\n{"outcome":"error","message":"Command failed: /bin/sh -c umask 0022 && pipx install poetry && poetry --version","description":"postCreateCommand from devcontainer.json failed.","containerId":"501d700aac1f"}',
+        ],
+        expected: 'File "/usr/local/py-utils/venvs/pipx/lib/python3.12/site-packages/filelock/_native/_unix.py", line 183, in _open_lock_file ⏎ return open_into(created, self._lock_path, open_flags | os.O_CREAT | os.O_EXCL, open_mode) ⏎ File "/usr/local/py-utils/venvs/pipx/lib/python3.12/site-packages/filelock/_filesystem/_files.py", line 75, in open_into ⏎ opened.extend(map(os.open, (path,), (flags,), (mode,))) ⏎ PermissionError: [Errno 13] Permission denied: \'/usr/local/py-utils/venvs/.poetry.lock\' ⏎ postCreateCommand from devcontainer.json failed with exit code 1. Skipping any further user-provided commands.',
+      ],
+    ]
+  >;
+  /** two failed steps: the last one's */
+  export type LastBlock = Table<
+    typeof lastWords,
+    [
+      [
+        args: [
+          log: "------\n > [a 1/2] RUN one\n1.0 the first\n------\n#9 [b 2/2] RUN two\n------\n > [b 2/2] RUN two\n2.5 the second\n------\nERROR: failed to solve\n",
+        ],
+        expected: "the second",
+      ],
+    ]
+  >;
+  /** an empty log, or only the CLI's own (its result, its error and stack quote the command,
+   *  not a reason): nothing */
+  export type Nothing = Table<
+    typeof lastWords,
+    [
+      [args: [log: ""], expected: undefined],
+      [
+        args: [
+          log: 'Exit code 1\nError: Command failed: docker pull x:1\n    at Q (cli.js:1:1)\n\n{"outcome":"error","message":"Command failed: docker pull x:1"}',
+        ],
+        expected: undefined,
+      ],
+    ]
+  >;
+  /** odd input: a block that never closes is not a block (the end of the log), and a flood of
+   *  one line is cut, the cut marked */
+  export type Odd = Table<
+    typeof lastWords,
+    [
+      [
+        args: [log: "------\n > [a 1/1] RUN one\n1.0 cut off"],
+        expected: "------ ⏎ > [a 1/1] RUN one ⏎ 1.0 cut off",
+      ],
+      [args: [log: `x${Repeat<"y", 3000>}`], expected: `x${Repeat<"y", 1998>}…`],
+    ]
+  >;
+}
+
+/** What is said of a `devcontainer up` that failed: the CLI's own summary, why (lastWords, or
+ *  else the command that failed: all there is), and the command that reads the whole log from
+ *  the Mac, since the log is in this VM. Each part is bounded (and a cut is marked) so that
+ *  the last always fits in what the host shows of a VM's line (shared/text.ts, SAFE_MOST). */
+export const upFailed = (
+  result: { description?: string; message?: string },
+  log: string,
+  workspace: string,
+  file: string,
+): string => {
+  const summary = (result.description ?? result.message ?? "devcontainer up failed").replace(
+    /\s+/g,
+    " ",
+  );
+  const cause = lastWords(log) ?? result.message;
+  return `${printable(summary, 1000)}${cause ? ` (${printable(cause.replace(/\s+/g, " "), 2000)})` : ""} (the whole log: desolate exec ${workspace} --vm -- cat ${file})`;
+};
+
+declare namespace upFailed {
+  /** the reason from the log when it has one, the command that failed only when not; and
+   *  always how to read the log from the Mac */
+  export type Says = Table<
+    typeof upFailed,
+    [
+      [
+        args: [
+          result: {
+            description: "An error occurred setting up the container.";
+            message: "Command failed: docker buildx build -t vsc-x-features /tmp/empty";
+          },
+          log: '------\n > [stage 7/11] RUN ./install.sh\n150.2 ERROR: Feature "Python" failed to install!\n------\n',
+          workspace: "app/w1",
+          file: "/home/u.guest/.desolate-devcontainer/up.log",
+        ],
+        expected: 'An error occurred setting up the container. (ERROR: Feature "Python" failed to install!) (the whole log: desolate exec app/w1 --vm -- cat /home/u.guest/.desolate-devcontainer/up.log)',
+      ],
+      [
+        args: [
+          result: {
+            description: "An error occurred setting up the container.";
+            message: "Command failed: docker pull registry.invalid/dev:1";
+          },
+          log: '{"outcome":"error"}',
+          workspace: "app/w1",
+          file: "/home/u.guest/.desolate-devcontainer/up.log",
+        ],
+        expected: "An error occurred setting up the container. (Command failed: docker pull registry.invalid/dev:1) (the whole log: desolate exec app/w1 --vm -- cat /home/u.guest/.desolate-devcontainer/up.log)",
+      ],
+    ]
+  >;
+  /** a flood in every part, of the log or of the CLI's result, still leaves the command to
+   *  read the log whole at the end of what the host shows of the line (printable's bound) */
+  export type Flood = Expect<
+    Invoke<
+      typeof printable,
+      [
+        value: Invoke<
+          typeof upFailed,
+          [
+            result: { description: Repeat<"d", 5000>; message: Repeat<"m", 5000> },
+            log: Repeat<"w", 5000>,
+            workspace: "app/w1",
+            file: "/home/u.guest/.desolate-devcontainer/up.log",
+          ]
+        >,
+      ]
+    >,
+    "endsWith",
+    "w…) (the whole log: desolate exec app/w1 --vm -- cat /home/u.guest/.desolate-devcontainer/up.log)"
+  >;
+  /** and with no words in the log, the CLI's own command, as long, is bounded the same */
+  export type FloodNoWords = Expect<
+    Invoke<
+      typeof printable,
+      [
+        value: Invoke<
+          typeof upFailed,
+          [
+            result: { description: Repeat<"d", 5000>; message: Repeat<"m", 5000> },
+            log: "",
+            workspace: "app/w1",
+            file: "/home/u.guest/.desolate-devcontainer/up.log",
+          ]
+        >,
+      ]
+    >,
+    "endsWith",
+    "m…) (the whole log: desolate exec app/w1 --vm -- cat /home/u.guest/.desolate-devcontainer/up.log)"
+  >;
+}
+
 const main = async () => {
   const gone = requester();
   const name = process.argv[2] ?? "";
@@ -883,7 +1085,8 @@ const main = async () => {
         { idleMs: UP_QUIET_MS, signal: gone, env: { ...process.env, DOCKER_BUILDKIT: "1" } },
       ),
   );
-  fs.writeFileSync(path.join(dir, "up.log"), `${up.stderr}\n${up.stdout}`);
+  const log = `${up.stderr}\n${up.stdout}`;
+  fs.writeFileSync(path.join(dir, "up.log"), log);
   let result: {
     outcome?: string;
     containerId?: string;
@@ -898,27 +1101,9 @@ const main = async () => {
     /* no result line */
   }
   if (up.code !== 0 || result.outcome !== "success" || !result.containerId) {
-    // The CLI's own summary is general ("An error occurred setting up the container"); the
-    // line that says what happened is docker's or the build's, further up its log.
-    const cause = up.stderr
-      .split("\n")
-      .map((line) => line.replace(/^\[[^\]]*\]\s*/, "").trim())
-      .filter(
-        (line) =>
-          /error|denied|not found|no such|failed|refused/i.test(line) &&
-          !/^at /.test(line) &&
-          !/control manifest/.test(line),
-      )
-      .pop();
-    const summary = (result.description ?? result.message ?? "devcontainer up failed").replace(
-      /\s+/g,
-      " ",
-    );
-    // Each part is bounded (and a cut is marked) so that the last one, where all of it is,
-    // always fits in what the host will show of a VM's line (shared/text.ts, SAFE_MOST).
     return done({
       state: "failed",
-      why: `${printable(summary, 1000)}${cause ? ` (${printable(cause.replace(/\s+/g, " "), 2000)})` : ""} (the whole log: ${dir}/up.log in the workspace)`,
+      why: upFailed(result, log, `${plan.domain}/${plan.workspace}`, `${dir}/up.log`),
       config,
     });
   }
