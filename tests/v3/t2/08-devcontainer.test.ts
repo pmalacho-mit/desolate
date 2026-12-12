@@ -143,10 +143,14 @@ describe("T2 section 4.2: the project's devcontainer, inside the workspace's VM"
     stack.step("a devcontainer whose image cannot be had");
     const up = stack.desolate("up", "app");
     assert.equal(up.code, 0, up.stderr);
-    assert.match(
-      up.stdout,
-      /^ {2}devcontainer FAILED: .*\(the whole log: \S+\/up\.log in the workspace\)$/m,
-    );
+    const read =
+      /^ {2}devcontainer FAILED: .*\(the whole log: desolate exec (app\/w1) (--vm) -- (cat) (\S+\/up\.log)\)$/m.exec(
+        up.stdout,
+      );
+    assert.ok(read, up.stdout);
+    // The command it gives reads the log from the Mac: it ends in the CLI's result line.
+    const log = stack.quiet("exec", ...read.slice(1, 3), "--", ...read.slice(3));
+    assert.match(log.stdout, /"outcome":"error"/, log.stderr);
     assert.match(up.stdout, /^ {2}editor {7}http:/m, "the editor is there all the same, in the VM");
     const there = exec("app/w1", "cat /etc/desolate-test-image 2>/dev/null || echo in-the-vm; pwd");
     assert.equal(there.stdout, "in-the-vm\n/workspaces/acme/app\n", "exec runs in the VM itself");

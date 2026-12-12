@@ -47,7 +47,7 @@ workspace sized/w1 is up  [NOT ISOLATED: fake backend]
   acme/sized  main checkout (main)  /workspaces/acme/sized
   size         <size>
   project asks <size> (acme/sized, .devcontainer.json)
-  devcontainer FAILED: An error occurred setting up the container. (Error: Command failed: docker pull desolate.invalid/none:1) (the whole log: /home/desolate/.desolate-devcontainer/up.log in the workspace)
+  devcontainer FAILED: An error occurred setting up the container. (Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: No such image: desolate.invalid/none:1) (the whole log: desolate exec sized/w1 --vm -- cat /home/desolate/.desolate-devcontainer/up.log)
   editor       http://sized-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fsized
   dev servers  http://sized-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
 the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
@@ -64,7 +64,7 @@ workspace sized/w2 is up  [NOT ISOLATED: fake backend]
   project asks <size> (acme/sized, .devcontainer.json)
     2 CPUs instead: up's flag decides
     4 GiB memory instead: the domain's size decides
-  devcontainer FAILED: An error occurred setting up the container. (Error: Command failed: docker pull desolate.invalid/none:1) (the whole log: /home/desolate/.desolate-devcontainer/up.log in the workspace)
+  devcontainer FAILED: An error occurred setting up the container. (Error fetching image details: Client network socket disconnected before secure TLS connection was established ⏎ Error response from daemon: No such image: desolate.invalid/none:1) (the whole log: desolate exec sized/w2 --vm -- cat /home/desolate/.desolate-devcontainer/up.log)
   editor       http://sized-w2-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fsized%2F.worktrees%2Fw2
   dev servers  http://sized-w2-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
 the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
