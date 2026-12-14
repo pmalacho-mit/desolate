@@ -528,6 +528,10 @@ Then, on GitHub, delete the deploy keys titled `desolate read (host ...)` and
 - **Something in a workspace cannot reach a host**: that is usually the point. Its requests,
   and why each was refused, are in `desolate net log you--app`; `desolate domain you--app net
   allow <host>` lets one through.
+- **A devcontainer does not come up**, or a tool in it is refused permission: the line `up`
+  prints names the step that failed and the command that reads its whole log. Why a spec
+  that works on your own machine can fail in a workspace, and what to do, is under "When a
+  devcontainer does not come up" in the [reference](reference.md).
 - **The editor says "Can't push refs to remote"** after Publish Branch or Sync, or `git push`
   ends with `! [remote rejected] ... (offered for review, not pushed ...)`: the branch was
   offered, which is all a workspace can do. Review and push it from the dashboard. See

@@ -290,8 +290,8 @@ a backend container behind Vite and Postgres:
   single-container devcontainer runs on the VM's network (`--network=host`), so Docker
   cannot join it to a compose network (`container sharing network namespace ... cannot be
   connected`), and a container's name does not resolve there: give a dev server's proxy
-  `http://localhost:8000`, not `http://backend:80`. `host.docker.internal` does not resolve
-  either: use `localhost`. Containers reach each other by name on their own network, as
+  `http://localhost:8000`, not `http://backend:80`. `host.docker.internal` is not your Mac
+  either (like every name, it resolves to the workspace's proxy): use `localhost`. Containers reach each other by name on their own network, as
   anywhere. A published port is also forwarded to your Mac, like any server's.
 - **Keep a database's data on the VM's disk, in a named volume, not on `/workspaces`.** The
   share is the Mac's own folder, and macOS's virtiofs does not keep the owner a VM sets: a
@@ -488,6 +488,43 @@ nothing, and it shares the VM's images. `docker-in-docker` works in a compose se
 (privileged, with a store of its own); avoid it in a single-container spec, where it shares
 the VM's network and its `docker0` with the VM's own daemon, and both hand out the same
 addresses.
+
+**When a devcontainer does not come up, or a tool in it is refused.** `up` prints
+`devcontainer FAILED:` with the last lines of the step that failed, and the command that
+reads the whole log from your Mac. A spec that works on your own machine can fail in a
+workspace for three reasons, and the log tells them apart.
+
+- **A feature changed under the spec.** A feature named `:latest` or `:1` is fetched again
+  each time the environment is built, and so is whatever its install script downloads.
+  desolate reads a `devcontainer-lock.json` only when the project commits one beside the
+  spec. So a build can fail on a day when nothing in the project changed. That is not
+  desolate's doing: features install as root while the image is built, and there desolate
+  changes nothing but the way to the network. An example from December 2026: pipx
+  1.19.3 began to refuse a shared folder that another account can change, which is the
+  folder the Python feature (before 1.8.2) and the Poetry feature of `devcontainers-extra`
+  (2.0.18) set up. Their install ends with `Another account can change /usr/local/py-utils`
+  and `ERROR: Feature "Python" ... failed to install!`. What to do: take the feature's fixed
+  version (and remove a committed `devcontainer-lock.json` that pins the old one), or drop
+  the feature and install the tool in `postCreateCommand` with its own installer.
+- **The container's user has your Mac user's number, not 1000.** The devcontainer CLI gives
+  the spec's user the number of the user who runs it (`updateRemoteUserUID`, its default on
+  Linux). In a workspace that is the VM's user, who has your Mac user's number (501, 502,
+  ...). Docker Desktop on a Mac does not do this, so a spec can work there and not here. The
+  renumbering hands the user its home and nothing else: what the image or a feature made for
+  user 1000 outside the home stays 1000's. Where that is open to a group the user is in,
+  nothing is lost (the Node feature: `npm install -g` works). Where it is the owner's alone,
+  the user is refused: with the Python feature, `pipx install` ends in `PermissionError:
+  [Errno 13] Permission denied: '/usr/local/py-utils/venvs/...'`. This is the CLI's
+  convenience, not one of desolate's protections. What to do, in `postCreateCommand`:
+  install for the user alone (`pip install --user`, or the tool's own installer: for
+  Poetry, `curl -sSL https://install.python-poetry.org | python3 -`, with
+  `/home/<user>/.local/bin` added to the `PATH` in `remoteEnv`), or take the folder:
+  `sudo chown -R "$(id -u)" /usr/local/py-utils`. Each was tried on 2026-12-14.
+- **The build could not reach a host.** Images, features and what their scripts download
+  all leave through the domain's proxy: ports 80 and 443, by name. Under `net enforce` each
+  host has to be on the list: `desolate net log <domain>` shows what was refused, and
+  `desolate domain <d> net recommend` prints the `net allow` lines. A build step that talks
+  to a secret's host fails TLS (above): do that install in `postCreateCommand`.
 
 **Secrets.** A workspace never holds a secret's value. It holds the name
 (`export OPENAI_API_KEY=MYAPP-OPENAI-KEY`), and the root puts the value in its place on the
