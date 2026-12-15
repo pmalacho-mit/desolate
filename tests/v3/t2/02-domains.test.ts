@@ -676,7 +676,12 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
       "cd /workspaces/acme/consumer/.worktrees/w1 && git status --short && git fetch -q origin && git log -1 --format=%s origin/main && git -C /workspaces/acme/widgets status --short && git -C /workspaces/acme/widgets branch --show-current",
     );
     assert.equal(work.code, 0, work.stderr);
-    assert.deepEqual(work.stdout.trim().split("\n"), ["seed", "main"], "both checkouts, clean");
+    // (Its remote has commits of earlier tests: origin/main has whichever is last.)
+    const [subject, branch, ...rest] = work.stdout.trim().split("\n");
+    assert.ok(
+      subject && branch === "main" && rest.length === 0,
+      `both checkouts, clean: ${work.stdout}`,
+    );
     // An ordinary start after that changes nothing, and says nothing of it.
     assert.equal(stack.desolate("stop", "grows/w1").code, 0);
     const again = stack.desolate("start", "grows/w1");
