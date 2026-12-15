@@ -192,12 +192,54 @@ desolate: the domain 'other' still has 1 workspace(s): w1
   fix: desolate rm other/w1
 [exit 75]
 
-$ desolate rm other/w1
+$ desolate rm other/w1 --if-clean
 removed other/w1. Its branches and worktrees stay in the domain's clones.
 [exit 0]
 
 $ desolate rm other
 removed the domain other; the root clones keep this domain's branches for as long as they are wanted.
+[exit 0]
+
+## remove a domain that holds unpushed work
+
+$ desolate domain create lost-dev --title unpushed
+created the domain lost-dev ("unpushed").
+next: desolate domain lost-dev add --repo <owner>/<repo>
+[exit 0]
+
+$ desolate domain lost-dev add --repo acme/consumer
+acme/consumer is now in the domain lost-dev: every workspace in it gets a checkout, borrowing the mirror's objects.
+next: desolate up lost-dev
+[exit 0]
+
+$ desolate up lost-dev
+workspace lost-dev/w1 is up  [NOT ISOLATED: fake backend]
+  acme/consumer  main checkout (main)  /workspaces/acme/consumer
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+  editor       http://lost-dev-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fconsumer
+  dev servers  http://lost-dev-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
+the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
+next: desolate editor lost-dev/w1 --open      its editor, in your browser
+      desolate exec lost-dev/w1 -- <command>     a command in its devcontainer (bash, for a shell)
+[exit 0]
+
+$ desolate rm lost-dev/w1 --if-clean
+removed lost-dev/w1. Its branches and worktrees stay in the domain's clones.
+[exit 0]
+
+$ desolate rm lost-dev
+desolate: the domain lost-dev was not removed: it holds what would be lost: acme/consumer: 1 commit(s) on main that the remote does not have
+  fix: push it or discard it first (desolate up lost-dev/<name> to work on it), or remove it and lose it: desolate rm lost-dev --discard
+[exit 75]
+
+$ desolate rm lost-dev --if-clean
+desolate: --if-clean and --if-pushed are for a workspace: a domain is removed only if nothing would be lost
+  fix: desolate rm lost-dev
+[exit 64]
+
+$ desolate rm lost-dev --discard
+removed the domain lost-dev; the root clones keep this domain's branches for as long as they are wanted.
 [exit 0]
 
 ## the domain's environment
@@ -227,7 +269,7 @@ desolate: Error: the stand-in forge refused the read key:
     at register (file://<repo>/release/host/repos.ts:102:13)
     at async clone (file://<repo>/release/host/repos.ts:219:19)
     at async main (file://<repo>/release/host/cli.ts:373:5)
-    at async file://<repo>/release/host/cli.ts:1117:24
+    at async file://<repo>/release/host/cli.ts:1124:24
 [exit 1]
 
 $ desolate repos

@@ -183,6 +183,11 @@ export const ops: Record<string, Op> = {
     const d = domains.domain(domains.slugOf(args.slug, "domain"));
     return { ...d, workspaces: domains.workspaces(d.slug) };
   },
+  // What removing a domain, or one of its repositories, would lose, as the root sees it.
+  async "domain.lost"(args) {
+    const slug = domains.slugOf(args.slug, "domain");
+    return offers.lostOf(slug, args.repo === undefined ? undefined : String(args.repo));
+  },
   async "domain.remove"(args) {
     return domains.remove(args.slug);
   },

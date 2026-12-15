@@ -83,7 +83,7 @@ Your repositories and domains:
                                                                  a secret: the value on stdin, the name in workspaces
   desolate domain <domain> secret import <.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value]
                                                                  a project's .env: its API keys become secrets, and the .env their names
-  desolate rm <domain>                                           the domain and its clones; not the root's
+  desolate rm <domain> [--discard]                               the domain and its clones, only if nothing would be lost (--discard: lose it)
 
 Programs kept running in a workspace (a dev server, a watcher, a coding agent):
   desolate agent start <domain>/<workspace> [--name <n>] [--checkout <repo>] -- <command...>
@@ -502,13 +502,20 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "stop" || verb === "start" || verb === "rm") {
     const { values, positionals } = parse(
       rest,
-      verb === "rm" ? { "if-clean": { type: "boolean" }, "if-pushed": { type: "boolean" } } : {},
+      verb === "rm"
+        ? {
+            "if-clean": { type: "boolean" },
+            "if-pushed": { type: "boolean" },
+            discard: { type: "boolean" },
+          }
+        : {},
     );
     const workspaces = await import("./workspaces.ts");
     if (verb === "rm")
       await workspaces.remove(positionals[0], out, {
         ifClean: values["if-clean"] === true,
         ifPushed: values["if-pushed"] === true,
+        discard: values.discard === true,
       });
     else await (verb === "stop" ? workspaces.stop : workspaces.start)(positionals[0], out);
     return EXIT.ok;

@@ -1321,6 +1321,7 @@ const REPLIES = {
       }),
     ),
   ),
+  "domain.lost": of(list(shape({ repo, lost: list(line(SAID.sentence)) }))),
   "domain.remove": removedDomain,
   "domain.projectSize": of(
     orNull(

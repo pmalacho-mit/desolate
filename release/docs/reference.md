@@ -193,6 +193,16 @@ button.
   and hovering it says why. It runs `desolate rm <d>/<w> --if-clean --if-pushed`, which checks
   again. A workspace stopped before this existed was not looked at as it stopped: start and
   stop it once.
+- **Removing a domain** (`desolate rm <domain>`, once its workspaces are removed) applies the
+  same check to everything the domain holds, and is refused when anything would be lost: for
+  each repository, commits on any of its branches or checkouts that the remote does not have
+  (counted in the root, after the domain's branches are brought in), offers waiting, branches
+  written out that the root has not taken, and each checkout folder's uncommitted changes,
+  untracked files or stashes as last seen. Nothing looks in a checkout once its workspace is
+  gone (git does not run on your Mac or in the root on a domain's files), so each one is
+  judged by the last look at it: as its workspace stopped, or by `--if-clean` as it was
+  removed. A checkout seen clean says nothing; one that had something, or was never looked at,
+  is named. `desolate rm <domain> --discard` removes it all the same, and loses what was named.
 - **A domain with no workspaces** offers one on its default branch, named after it (`main`;
   `main-master` when its repositories' default branches differ, which the card says).
 - **New domain** makes a domain with the repositories you tick, of those cloned: one whose

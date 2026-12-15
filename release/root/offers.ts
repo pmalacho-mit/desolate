@@ -16,9 +16,10 @@ import type { Repo } from "../shared/names.ts";
 import { domain as domainOf, domainRemote, domains, workspaces } from "./domains.ts";
 import { git, gitOk, ownedByRoot, safeIn } from "./git.ts";
 import { clonePath, domainPath, GITCONFIG, mirrorPath, ROOT } from "./layout.ts";
-import { dropLfs, refusalsOf, takeLfs } from "./outbox.ts";
+import { dropLfs, refsOf, refusalsOf, takeLfs } from "./outbox.ts";
 import { recordOf } from "./repos.ts";
 import { lookalike } from "./reviewer-git.ts";
+import { checkoutPath } from "../shared/plan.ts";
 import type { Unpushed, WorkspacePlan } from "../shared/plan.ts";
 import type { DiffPage } from "../shared/review-account.ts";
 import { readHead } from "../shared/status.ts";
@@ -41,6 +42,7 @@ import type {
 import type { repeated } from "../.harness/shared-bytes.ts";
 import type {
   aCloneOfAcmeApp,
+  offered,
   remotesOfAcmeApp,
   withdrawnAtOnce,
 } from "../.harness/root-offers.ts";
@@ -348,6 +350,126 @@ export const unpushedOf = async (
   }
   return out;
 };
+
+/** What removing a domain (or, with `only`, one of its repositories) would lose that the root
+ *  can say, per repository: the commits of each checkout's HEAD (unpushedOf) and of every
+ *  branch of the domain's the root holds that no branch of origin has, its offers waiting,
+ *  and branches its outbox names that the root has not taken. Each checkout's files are the
+ *  Mac's to say, from what was seen (host/workspaces.ts). A repository with nothing is not
+ *  named. */
+export const lostOf = async (
+  domain: string,
+  only?: string,
+): Promise<{ repo: string; lost: string[] }[]> => {
+  const d = domainOf(domain);
+  const reposDir = path.join(domainPath(d.slug), "repos");
+  const out: { repo: string; lost: string[] }[] = [];
+  for (const id of d.repos.filter((r) => only === undefined || r === only)) {
+    const repo = parseRepo(id);
+    if (!repo) continue;
+    const clone = clonePath(repo);
+    const lost = new Set<string>();
+    const worktrees = (() => {
+      try {
+        return fs
+          .readdirSync(path.join(reposDir, id, ".worktrees"), { withFileTypes: true })
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name);
+      } catch {
+        return [];
+      }
+    })();
+    const checkouts = [
+      ...(fs.existsSync(path.join(reposDir, id)) ? [{ kind: "main" as const, name: "" }] : []),
+      ...worktrees.map((name) => ({ kind: "worktree" as const, name })),
+    ].map((c) => ({
+      ...c,
+      repo: id,
+      branch: "",
+      base: "",
+      path: checkoutPath(id, c.kind, c.name),
+    }));
+    for (const c of await unpushedOf(d.slug, { checkouts } as unknown as WorkspacePlan))
+      if (c.why) lost.add(c.why);
+    // Every branch of the domain's in the root clone (its import ran just above, if any checkout).
+    if (checkouts.length === 0) await fetchDomain(d.slug, repo).catch(() => {});
+    const refs = await git(clone, [
+      "for-each-ref",
+      "--format=%(objectname) %(refname:lstrip=3)",
+      `refs/remotes/${d.slug}/`,
+    ]);
+    for (const [commit, branch] of refs.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.split(" "))) {
+      const counted = await git(clone, [
+        "rev-list",
+        "--count",
+        commit!,
+        "--not",
+        "--remotes=origin",
+      ]);
+      const count = counted.code === 0 ? Number(counted.stdout.trim()) : null;
+      if (count !== 0)
+        lost.add(
+          count === null
+            ? `the commits of ${branch} could not be counted against the remote`
+            : `${count} commit(s) on ${branch} that the remote does not have`,
+        );
+    }
+    const listed = refsOf(d.slug, id);
+    if ("refused" in listed) lost.add(`its outbox ${listed.refused}`);
+    else {
+      let untaken = 0;
+      for (const commit of Object.values(listed.refs))
+        if ((await git(clone, ["cat-file", "-e", `${commit}^{commit}`])).code !== 0) untaken++;
+      if (untaken) lost.add(`${untaken} branch(es) written out that the root has not taken yet`);
+    }
+    for (const r of refusalsOf(d.slug).filter((r) => r.repo === id))
+      lost.add(`the root refused its bundle: ${r.why}`);
+    const offered = offersOf(d.slug).filter((o) => o.repo === id);
+    if (offered.length)
+      lost.add(`${offered.length} offer(s) waiting: ${offered.map((o) => o.branch).join(", ")}`);
+    if (lost.size) out.push({ repo: id, lost: [...lost] });
+  }
+  return out;
+};
+
+declare namespace lostOf {
+  /** an offer waiting is named, by its repository and branch (no checkout, no branch of the
+   *  domain's in the root clone, nothing in the outbox: the rest says nothing) */
+  export type Offers = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof offered, [domain: "acme", offers: [["fix", "c6a024330e80"]]]>,
+    ],
+    Expect<
+      Invoke<typeof lostOf, [domain: "acme"]>,
+      "=",
+      [{ repo: "acme/app"; lost: ["1 offer(s) waiting: fix"] }]
+    >
+  >;
+  /** the control: the same with no offer names nothing; and a repository not asked about is
+   *  not looked at */
+  export type Nothing = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+    ],
+    [
+      Expect<Invoke<typeof lostOf, [domain: "acme"]>, "=", []>,
+      Given<
+        [Invoke<typeof offered, [domain: "acme", offers: [["fix", "c6a024330e80"]]]>],
+        Expect<Invoke<typeof lostOf, [domain: "acme", only: "acme/other"]>, "=", []>
+      >,
+    ]
+  >;
+}
 
 export const take = async (
   domain: string,

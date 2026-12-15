@@ -484,7 +484,8 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     const busy = stack.desolate("rm", "other");
     assert.equal(busy.code, 75);
     assert.match(busy.stderr, /fix: desolate rm other\/w1/);
-    assert.equal(stack.desolate("rm", "other/w1").code, 0);
+    // Looked at as it goes, and clean: the domain goes with no word more.
+    assert.equal(stack.desolate("rm", "other/w1", "--if-clean").code, 0);
     assert.equal(stack.desolate("rm", "other").code, 0);
     assert.equal(fs.existsSync(path.join(stack.home, "domains/other")), false);
     assert.ok(
@@ -495,6 +496,31 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
       fs.existsSync(path.join(stack.home, "mirrors/acme/widgets.git/HEAD")),
       "the mirror is untouched",
     );
+  });
+
+  it("a domain whose workspace left a commit the remote does not have is not removed, and says why; --discard removes it", () => {
+    stack.step("remove a domain that holds unpushed work");
+    assert.equal(stack.desolate("domain", "create", "lost-dev", "--title", "unpushed").code, 0);
+    assert.equal(stack.desolate("domain", "lost-dev", "add", "--repo", "acme/consumer").code, 0);
+    assert.equal(stack.desolate("up", "lost-dev").code, 0);
+    const made = inWs(
+      "lost-dev/w1",
+      "cd /workspaces/acme/consumer && echo more >> README.md && git commit --quiet -am more",
+    );
+    assert.equal(made.code, 0, made.stderr);
+    // Clean as it goes (the commit is committed): only the root's count can stop the domain.
+    assert.equal(stack.desolate("rm", "lost-dev/w1", "--if-clean").code, 0);
+    const refused = stack.desolate("rm", "lost-dev");
+    assert.equal(refused.code, 75, refused.stderr);
+    assert.match(
+      refused.stderr,
+      /acme\/consumer: 1 commit\(s\) on main that the remote does not have/,
+    );
+    assert.match(refused.stderr, /desolate rm lost-dev --discard/);
+    assert.ok(fs.existsSync(path.join(stack.home, "domains/lost-dev/repos/acme/consumer")));
+    assert.equal(stack.desolate("rm", "lost-dev", "--if-clean").code, 64);
+    assert.equal(stack.desolate("rm", "lost-dev", "--discard").code, 0);
+    assert.equal(fs.existsSync(path.join(stack.home, "domains/lost-dev")), false);
   });
 
   it("a domain with several repositories names whose devcontainer.json its workspaces run", () => {

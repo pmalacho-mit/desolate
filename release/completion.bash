@@ -77,7 +77,7 @@ _desolate() {
             branches) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains) --json"; fi ;;
             issues) words="--json" ;;
             issue) if [ "$COMP_CWORD" -eq 2 ]; then words="publish refuse"; fi ;;
-            rm) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains)"; else words="--if-clean --if-pushed"; fi ;;
+            rm) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains)"; else words="--discard --if-clean --if-pushed"; fi ;;
             exec) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--checkout --vm --"; fi ;;
             clone) if [ "$COMP_CWORD" -gt 2 ]; then words="--no-push --anonymous --domain --no-domain --keys-by-hand"; fi ;;
             fetch) words="$(_desolate_repos)" ;;
