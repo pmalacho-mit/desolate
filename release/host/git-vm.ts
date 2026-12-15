@@ -21,7 +21,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { refuse } from "../shared/exit.ts";
 import { FORGE, formatBytes, over } from "../shared/limits.ts";
-import { failure } from "../shared/text.ts";
+import { failure, printable } from "../shared/text.ts";
 import { isId, named, REQUEST_BYTES } from "../shared/git-out-box.ts";
 import {
   gitVmName,
@@ -268,6 +268,9 @@ export const ensureGitClone = async (repo: Repo) => {
     `git config remote.origin.uploadpack "git -c core.alternateRefsCommand=true upload-pack"`,
     `git config remote.root.uploadpack "git -c core.alternateRefsCommand=true upload-pack"`,
     ...perDomain,
+    // A remote desolate made for a domain that no longer has this repository (removed while
+    // this VM was stopped: forgetDomain) goes, with that domain's branches.
+    `for r in $(git remote); do if [ "$(git config --get "remote.$r.pushurl" || true)" = "desolate-out::$3@$r" ]; then case " $5 " in *" $r "*) ;; *) git remote remove "$r" ;; esac; fi; done`,
     "git lfs pull >/dev/null 2>&1 || true",
   ].join("\n");
   const made = await backend().exec(GIT_VM, [
@@ -279,6 +282,7 @@ export const ensureGitClone = async (repo: Repo) => {
     dir,
     id,
     `${guest.rootClones}/${repo.owner}/${repo.name}`,
+    domainList.join(" "),
   ]);
   if (made.code !== 0)
     refuse(
@@ -286,6 +290,27 @@ export const ensureGitClone = async (repo: Repo) => {
       `desolate clone ${id} first, if the root has not`,
     );
   return dir;
+};
+
+/** A removed domain's remote, and its branches, out of every clone here that desolate gave
+ *  one (its push address is desolate's for that domain; a remote of the person's is left), so
+ *  a domain made later with its name starts with none of them. Now if this VM is running;
+ *  otherwise ensureGitClone takes it away as the clone is next used. Returns why it could
+ *  not be done, or null. */
+export const forgetDomain = async (domain: string): Promise<string | null> => {
+  const vms = await backend().list();
+  if (!isSlug(domain) || !vms.some((vm) => vm.name === GIT_VM && vm.status === "running"))
+    return null;
+  const script = [
+    "set -u",
+    'for dir in "$1"/*/*; do',
+    '  [ -d "$dir/.git" ] || continue',
+    '  id="$(basename "$(dirname "$dir")")/$(basename "$dir")"',
+    '  if [ "$(git -C "$dir" config --get "remote.$2.pushurl" || true)" = "desolate-out::$id@$2" ]; then git -C "$dir" remote remove "$2" || exit 1; fi',
+    "done",
+  ].join("\n");
+  const done = await backend().exec(GIT_VM, ["bash", "-c", script, "_", guest.git, domain]);
+  return done.code === 0 ? null : printable(done.stderr || done.stdout, 300);
 };
 
 /** Your clone, on the branch a domain offered, as the dashboard's review of it opens the

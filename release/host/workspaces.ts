@@ -36,7 +36,7 @@ import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daem
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
-import { backend, ensureProxyUser, rootctl } from "./stack.ts";
+import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
   Caught,
@@ -1786,10 +1786,25 @@ export const remove = async (
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
-    // Its template is its own and goes with it.
+    // What else was the domain's goes with it, so a domain made later with its name starts
+    // with none of it: its secrets (root's to delete), its template, its spawn limit, its
+    // remote in the git VM's clones.
+    const secretsKept = await forgetSecrets(target);
     await (await import("./templates.ts")).removeAll(target);
+    (await import("./spawn.ts")).forgetDomain(target);
+    const remoteKept = await (await import("./git-vm.ts")).forgetDomain(target);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
-    return out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    if (secretsKept)
+      refuse(
+        `the domain ${target} was removed, but the root did not delete its secrets (${secretsKept})`,
+        "desolate doctor",
+      );
+    out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    if (remoteKept)
+      out(
+        `The git VM's clones still have the remote ${target} (${remoteKept}): in each, git remote remove ${target}`,
+      );
+    return;
   }
   const w = await find(target);
   // --if-clean (a workspace closing one it started, or the dashboard's Delete): only if
@@ -1951,6 +1966,26 @@ declare namespace remove {
       >,
       Expect<Invoke<typeof rootAsked>, "=", []>,
     ]
+  >;
+  /** its spawn limit goes with it, so a domain made later with its name has none; the
+   *  control: another domain's stays */
+  export type ItsLimit = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/spawn.json", text: '{"max":{"acme":2,"beta":1},"started":{}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect]>,
+    ],
+    Expect<
+      Invoke<typeof readState, [name: "spawn.json"]>,
+      "matches",
+      '{\n  "max": {\n    "beta": 1\n  },\n  "started": {}\n}\n'
+    >
   >;
 }
 

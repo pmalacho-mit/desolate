@@ -265,7 +265,7 @@ desolate: --domain and --no-domain say opposite things
 [exit 64]
 
 $ desolate rm other--widgets
-removed the domain other--widgets; the root clones keep this domain's branches for as long as they are wanted.
+removed the domain other--widgets; its branches went with it; the repositories' mirrors, the root's clones and their deploy keys are kept.
 [exit 0]
 
 ## keys

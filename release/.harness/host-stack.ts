@@ -100,6 +100,8 @@ export const fakeStack = {
   ROOT_VM: "dsl-main-root",
   config: () => null,
   ensureProxyUser: async () => {},
+  // Root deletes a removed domain's secrets: here, there are none to delete.
+  forgetSecrets: async () => null,
   // A change to the secrets is asked of the root as `secret.<action>`, with the domain, and
   // answered as the real one is, by secret.apply's list.
   changeSecrets: async (domain: string, action: string, args: Record<string, unknown>) =>
