@@ -176,6 +176,6 @@ is removed. Your checkouts don't: they're in `domains/<domain>/repos/`.
 | | VMs (`lima/`) | `domains/<d>/repos/` (your work) | keys and secrets | `mirrors/`, `root/` |
 |---|---|---|---|---|
 | `desolate rm <d>/<w>` | that workspace's | kept (its branch and checkout stay) | kept | kept |
-| `desolate rm <domain>` (once its workspaces are removed) | its environment's | that domain's removed | the keys are kept | kept (the root's clones keep its branches) |
+| `desolate rm <domain>` (once its workspaces are removed) | its environment's | that domain's removed, its branches with it | its secrets and network rules removed; the deploy keys are kept | kept (its branches go from the root's clones) |
 | `desolate destroy` | all | kept | kept, through `root-kept/` | kept |
 | `desolate destroy --all` | all | all removed | removed (delete the deploy keys on GitHub too) | removed |

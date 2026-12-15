@@ -75,8 +75,9 @@ workspace, the network rules, upgrading with `git pull` and `desolate bootstrap`
 - **`git push` in a workspace reports the push as refused.** That is how it tells you nothing
   went to GitHub: it offered the branch to the root instead. The message says so.
 - **macOS may ask whether `limactl` may accept incoming connections.** Click Deny.
-- **`desolate rm <domain>/<workspace>` removes the workspace and anything uncommitted in it.**
-  `desolate stop` keeps everything.
+- **`desolate rm <domain>/<workspace>` removes the workspace's VM and what was only on its
+  disk** (its containers and volumes). Its branch and worktree, uncommitted files included,
+  stay in the domain's clones until `desolate rm <domain>`. `desolate stop` keeps everything.
 - **A dev server on a port a program on your Mac already holds is not forwarded,** and its
   address on that port reaches that program instead. `desolate ports` and the dashboard say
   "not forwarded" and name the program; `desolate doctor` notes common dev ports held on the
