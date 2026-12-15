@@ -28,6 +28,8 @@ import type { collect, fakeStack, rootAnswers, rootAsked, said } from "../.harne
 import type {
   forgeAdmin,
   forgeGot,
+  ghAdded,
+  ghHoldsElsewhere,
   ghInUse,
   ghNoKeys,
   ghRefusesAdd,
@@ -74,7 +76,8 @@ const repoArg = (value: string | undefined) =>
 
 /** Register one deploy key. GitHub: the person's `gh`. Stand-in: the command in
  *  DESOLATE_FORGE_ADMIN (tests). Read keys are read-only; write keys read-write. `refused` is
- *  what to do when GitHub refuses it, for a caller whose way on is not a clone's. */
+ *  what to do when GitHub refuses it, for a caller whose way on is not a clone's. "elsewhere"
+ *  is a key GitHub holds for another repository, so not registered. */
 const register = async (repo: string, key: Key, refused?: string) => {
   const forge = config()!.forge;
   if (forge.kind === "stand-in") {
@@ -111,9 +114,12 @@ const register = async (repo: string, key: Key, refused?: string) => {
     const result = await run("gh", args);
     if (result.code === 0) return "registered";
     // GitHub says "in use" for a key on any repository: it counts only when it is on this
-    // one, and a write key only with write access (compareKeys).
+    // one, and a write key only with write access (compareKeys). A key it holds for another
+    // repository (or an account) it never takes for this one: the caller's to replace.
     if (/already in use|already exists/i.test(result.stderr)) {
-      const [checked] = compareKeys(repo, [key], await forgeKeys(repo)).lines;
+      const listed = await forgeKeys(repo);
+      if (!listed.some((there) => sameKey(there.key, key.pubkey))) return "elsewhere";
+      const [checked] = compareKeys(repo, [key], listed).lines;
       if (checked!.fix) refuse(checked!.text, checked!.fix);
       return "already registered";
     }
@@ -208,14 +214,25 @@ export const clone = async (
       out(
         `  keys: added by hand; the read key works${prepared.pushable ? " (the write key is first used by a push you approve)" : ""}`,
       );
-  } else
+  } else {
+    // A key GitHub holds for another repository can never be this one's, and GitHub does not
+    // say which repository that is: a new pair takes its place, as a renewal makes one. The
+    // roles are the ones this command was asked for.
+    const elsewhere: Role[] = [];
     for (const key of made) {
       const how = await register(repo, key);
+      if (how === "elsewhere") elsewhere.push(key.role);
       if (!json)
         out(
-          `  ${key.role} key: ${how}${key.role === "write" ? " (it asks you before every push)" : ""}`,
+          how === "elsewhere"
+            ? `  ${key.role} key: GitHub holds it for another repository or account, so ${repo} cannot take it: a new one takes its place`
+            : `  ${key.role} key: ${how}${key.role === "write" ? " (it asks you before every push)" : ""}`,
         );
     }
+    // The command that finishes a replacement that stopped is this one, with what it asked.
+    const again = `desolate clone ${repo}${options.push ? "" : " --no-push"}${options.domain === false ? " --no-domain" : typeof options.domain === "string" ? ` --domain ${options.domain}` : ""}`;
+    if (elsewhere.length > 0) await replaceKeys(repo, elsewhere, json ? () => {} : out, again);
+  }
   const fetched = await rootctl("repo.fetch", { repo });
   const placed = options.domain === false ? null : await domainFor(repo, options.domain);
   const domain = placed && "slug" in placed ? placed : null;
@@ -538,7 +555,9 @@ declare namespace clone {
       ]
     >
   >;
-  /** in use, but not on this repository: it is another repository's deploy key, so refused */
+  /** in use, but not on this repository: GitHub holds it for another one and will not take it
+   *  here, so the keyring's user makes a new read key, which is registered in its place. Only
+   *  the role asked for: this clone asked for no write key. */
   export type InUseElsewhere = Given<
     [
       Mock<"./stack.ts", typeof githubStack>,
@@ -547,7 +566,69 @@ declare namespace clone {
         [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
       >,
       Invoke<typeof keyringHolds, [files: Keyring]>,
-      Invoke<typeof ghInUse, [listed: []]>,
+      Invoke<
+        typeof keyringRenews,
+        [
+          steps: {
+            make: {
+              code: 0;
+              stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null}]';
+            };
+            switch: {
+              code: 0;
+              stdout: '[{"role":"read","next":null,"old":"ssh-ed25519 AAAAread desolate-read:acme/web"}]';
+            };
+            done: { code: 0; stdout: '[{"role":"read","next":null,"old":null}]' };
+          },
+        ]
+      >,
+      Invoke<typeof ghHoldsElsewhere, [taken: "AAAAread"]>,
+      Invoke<typeof clone, [name: "acme/web", options: ReadOnly, out: typeof collect, json: false]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof said>,
+        "=",
+        [
+          "  read key: GitHub holds it for another repository or account, so acme/web cannot take it: a new one takes its place",
+          "  new read key: registered",
+          "  the keyring holds the new keys, and no longer the old",
+          "  old read key: not on acme/web",
+          "cloned acme/web: 3 branch(es), default main, 0 LFS object(s); read-only (no write key).",
+          "next: desolate domain create <slug> --repo acme/web   (or, to a domain you have: desolate domain <slug> add --repo acme/web; or clone again with --domain <slug>)",
+        ]
+      >,
+      Expect<
+        Invoke<typeof keyringAsked>,
+        "=",
+        ["make acme/web read", "switch acme/web read", "done acme/web read"]
+      >,
+      Expect<Invoke<typeof ghAdded>, "=", ["acme/web ssh-ed25519 AAAAnewread read-only"]>,
+    ]
+  >;
+  /** a replacement that stops at the switch is finished by the same clone, with what it was
+   *  asked: not by a renewal, which replaces only keys that are on the repository */
+  export type ReplacementStopped = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<
+        typeof keyringRenews,
+        [
+          steps: {
+            make: {
+              code: 0;
+              stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null}]';
+            };
+            switch: { code: 1; stdout: ""; stderr: "keyring: its agent did not take the key" };
+          },
+        ]
+      >,
+      Invoke<typeof ghHoldsElsewhere, [taken: "AAAAread"]>,
     ],
     Expect<
       Invoke<
@@ -559,8 +640,8 @@ declare namespace clone {
       >,
       "=",
       {
-        message: "read key: not on acme/web";
-        fix: "desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)";
+        message: "the root VM's keyring did not switch to the new keys for acme/web: keyring: its agent did not take the key";
+        fix: "desolate clone acme/web --no-push --no-domain (it finishes from where it stopped); if it says the same: desolate doctor";
         code: 1;
       }
     >
@@ -822,7 +903,7 @@ export const compareKeys = (
       usable = false;
       lines.push({
         text: `${key.role} key: not on ${repo}`,
-        fix: `${again} registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)`,
+        fix: `${again} registers it again (or a new one, if GitHub holds this one for another repository)`,
       });
     } else if (key.role === "write" && there.readOnly) {
       usable = false;
@@ -897,7 +978,7 @@ declare namespace compareKeys {
           lines: [
             {
               text: "read key: not on acme/web";
-              fix: "desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)";
+              fix: "desolate clone acme/web --no-domain registers it again (or a new one, if GitHub holds this one for another repository)";
             },
             {
               text: "an old key is on acme/web, titled 'desolate read (host 0a1b2c3d, desolate)': the root does not hold it";
@@ -1115,7 +1196,7 @@ declare namespace checkKeys {
         "=",
         [
           "read key: not on acme/web",
-          "  next: desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)",
+          "  next: desolate clone acme/web --no-domain registers it again (or a new one, if GitHub holds this one for another repository)",
         ]
       >,
     ]
@@ -1125,8 +1206,14 @@ declare namespace checkKeys {
 /** One step of a renewal (root/keyring-renew.ts) for the roles named, through the host's own
  *  way in as root in the root VM, which hands it to the keyring's user; never through the
  *  root's ordinary user. The keyring's own files decide what is left. For each role, the new
- *  public half not yet switched to and the old one not yet removed from the forge. */
-const renewStep = async (repo: string, step: "make" | "switch" | "done", asked: Role[]) => {
+ *  public half not yet switched to and the old one not yet removed from the forge. `again` is
+ *  the command that finishes a step that stopped. */
+const renewStep = async (
+  repo: string,
+  step: "make" | "switch" | "done",
+  asked: Role[],
+  again: string,
+) => {
   const result = await backend().exec(
     ROOT_VM,
     [
@@ -1172,13 +1259,13 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done", asked: 
   )
     refuse(
       `the root VM's keyring did not ${step === "make" ? "make the new keys" : step === "switch" ? "switch to the new keys" : "finish the renewal"} for ${repo}: ${result.stderr.trim().split("\n").pop() ?? ""}`,
-      `desolate keys ${repo} --renew (it finishes from where it stopped); if it says the same: desolate doctor`,
+      `${again} (it finishes from where it stopped); if it says the same: desolate doctor`,
     );
   return roles as { role: Role; next: { key: string } | null; old: { key: string } | null }[];
 };
 
 /** Remove one deploy key from the repository, by the forge's id for it. */
-const unregister = async (repo: string, role: Role, id: number) => {
+const unregister = async (repo: string, role: Role, id: number, again: string) => {
   const result =
     config()!.forge.kind === "stand-in"
       ? await run(process.env.DESOLATE_FORGE_ADMIN ?? "false", ["delete-key", repo, String(id)])
@@ -1186,7 +1273,7 @@ const unregister = async (repo: string, role: Role, id: number) => {
   if (result.code !== 0)
     refuse(
       `GitHub did not remove the old ${role} key from ${repo}: ${result.stderr.trim().split("\n").pop() ?? ""}`,
-      `desolate keys ${repo} --renew (it finishes from here), or remove it on ${repo}'s Settings > Deploy keys page (https://github.com/${repo}/settings/keys)`,
+      `${again} (it finishes from here), or remove it on ${repo}'s Settings > Deploy keys page (https://github.com/${repo}/settings/keys)`,
     );
 };
 
@@ -1220,16 +1307,43 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
   for (const key of held)
     if (!roles.includes(key.role))
       out(`  ${key.role} key: not on ${repo}, so not renewed (desolate keys ${repo} --check)`);
-  for (const made of await renewStep(repo, "make", roles))
-    if (made.next)
-      out(
-        `  new ${made.role} key: ${await register(
-          repo,
-          { role: made.role, pubkey: made.next.key },
-          `renewing needs a gh login that administers ${repo} (gh auth login), then: desolate keys ${repo} --renew. Nothing was switched: the present keys still work`,
-        )}`,
-      );
-  const switched = await renewStep(repo, "switch", roles);
+  await replaceKeys(
+    repo,
+    roles,
+    out,
+    `desolate keys ${repo} --renew`,
+    `renewing needs a gh login that administers ${repo} (gh auth login), then: desolate keys ${repo} --renew. Nothing was switched: the present keys still work`,
+  );
+  const domains = (await rootctl("domain.list", {}, { quiet: true })).domains
+    .filter((domain) => domain.repos.includes(repo))
+    .map((domain) => domain.slug);
+  out(
+    `renewed the keys of ${repo}. Keys are the repository's, so every domain with it uses the new ones${domains.length > 0 ? `: ${domains.join(", ")}` : ""}.`,
+  );
+};
+
+/** A new key pair in place of the one the root holds, for each role named: the new public
+ *  half registered on the forge, the keyring switched to the new keys, then the old ones
+ *  removed from the forge where they are on it. `again` is the command that finishes a run
+ *  that stopped; `refused` is register's. */
+const replaceKeys = async (
+  repo: string,
+  roles: Role[],
+  out: Out,
+  again: string,
+  refused?: string,
+) => {
+  for (const made of await renewStep(repo, "make", roles, again))
+    if (made.next) {
+      const how = await register(repo, { role: made.role, pubkey: made.next.key }, refused);
+      if (how === "elsewhere")
+        refuse(
+          `GitHub holds the new ${made.role} key for another repository or account, so ${repo} cannot take it`,
+          `remove it where it is (GitHub does not say where), then: ${again}`,
+        );
+      out(`  new ${made.role} key: ${how}`);
+    }
+  const switched = await renewStep(repo, "switch", roles, again);
   out("  the keyring holds the new keys, and no longer the old");
   const old = switched.filter((entry) => entry.old);
   const now = old.length > 0 ? await forgeKeys(repo) : [];
@@ -1241,17 +1355,11 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
           `GitHub's list of ${repo}'s deploy keys gave no id for the old ${entry.role} key`,
           "desolate doctor",
         );
-      await unregister(repo, entry.role, key.id!);
+      await unregister(repo, entry.role, key.id!, again);
     }
     out(`  old ${entry.role} key: ${there.length > 0 ? `removed from ${repo}` : `not on ${repo}`}`);
   }
-  await renewStep(repo, "done", roles);
-  const domains = (await rootctl("domain.list", {}, { quiet: true })).domains
-    .filter((domain) => domain.repos.includes(repo))
-    .map((domain) => domain.slug);
-  out(
-    `renewed the keys of ${repo}. Keys are the repository's, so every domain with it uses the new ones${domains.length > 0 ? `: ${domains.join(", ")}` : ""}.`,
-  );
+  await renewStep(repo, "done", roles, again);
 };
 
 declare namespace renewKeys {

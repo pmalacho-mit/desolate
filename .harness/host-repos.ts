@@ -157,13 +157,31 @@ export const ghRefusesAdd = (listed: unknown[]) =>
  *  @realIn by hand against github.com (gh 2.93.0, a repository whose deploy keys were removed) */
 export const ghNoKeys = () => gh(null, "HTTP 422: key is already in use");
 
-const gh = (listed: unknown[] | null, added: string) => {
+/** The person's gh, for this test, first on PATH: `repo deploy-key add` answers as GitHub does
+ *  for a key it holds for another repository when the key is `taken`, and takes any other
+ *  (`ghAdded` says which); `repo deploy-key list` answers as for a repository with none.
+ *  @standsIn gh (the Mac user's GitHub CLI)
+ *  @realIn by hand against github.com (gh 2.93.0, a repository's keys moved to another one) */
+export const ghHoldsElsewhere = (taken: string) => {
+  fs.writeFileSync(file("gh-added"), "");
+  gh(
+    null,
+    "HTTP 422: key is already in use",
+    `grep -qF '${taken}' "$4" || { printf '%s %s %s\\n' "$6" "$(cat "$4")" "\${9:-read-only}" >>'${file("gh-added")}'; exit 0; }; `,
+  );
+};
+
+/** Each key gh was given and took: `<owner/repo> <key> <--allow-write or read-only>`. */
+export const ghAdded = (): string[] =>
+  fs.readFileSync(file("gh-added"), "utf8").split("\n").filter(Boolean);
+
+const gh = (listed: unknown[] | null, added: string, taken = "") => {
   const bin = file("bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(file("gh-listed"), listed === null ? "" : JSON.stringify(listed));
   fs.writeFileSync(
     path.join(bin, "gh"),
-    `#!/bin/sh\ncase "$3" in\n  add) echo "${added}" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
+    `#!/bin/sh\ncase "$3" in\n  add) ${taken}echo "${added}" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
     { mode: 0o755 },
   );
   const before = process.env.PATH;
