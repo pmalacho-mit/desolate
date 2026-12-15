@@ -1730,9 +1730,15 @@ export const keepLooks = (
   domain: string,
   checkouts: readonly string[],
   look: { at: string; lost: readonly string[] } | null,
+  until: string = new Date().toISOString(),
 ) => {
+  // Every workspace of a domain can write in every checkout of it: a look at another checkout
+  // taken before this workspace last ran (`until`) no longer says what is there.
+  const kept = looksOf(domain);
+  for (const [p, other] of Object.entries(kept))
+    if (!checkouts.includes(p) && !(other && other.at >= until)) delete kept[p];
   const looks: Record<string, CheckoutLook | undefined> = {
-    ...looksOf(domain),
+    ...kept,
     ...byCheckout(checkouts, look),
   };
   fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
@@ -1784,7 +1790,15 @@ declare namespace keepLooks {
           look: { at: "2026-12-14T10:00:00Z"; lost: [] },
         ]
       >,
-      Invoke<typeof keepLooks, [domain: "acme", checkouts: ["/workspaces/acme/api"], look: null]>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/api"],
+          look: null,
+          until: "2026-12-14T09:00:00Z",
+        ]
+      >,
     ],
     Expect<
       Invoke<
@@ -1793,6 +1807,40 @@ declare namespace keepLooks {
       >,
       "=",
       ["/workspaces/acme/api was not looked at as its workspace stopped or was removed"]
+    >
+  >;
+  /** a look kept of another checkout is worth nothing once a workspace of the domain ran after
+   *  it (each can write in every checkout): it goes; the control: NoLookForgets, where that
+   *  workspace last ran before the look */
+  export type LaterRunForgets = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+          until: "2026-12-14T10:00:00Z",
+        ]
+      >,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/api"],
+          look: { at: "2026-12-14T11:00:00Z"; lost: [] },
+          until: "2026-12-14T11:00:00Z",
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      ["/workspaces/acme/web was not looked at as its workspace stopped or was removed"]
     >
   >;
 }
@@ -1983,9 +2031,10 @@ export const remove = async (
     // Nothing would be lost, unless the person says to discard it: what the root holds of the
     // domain's, and each checkout as last seen. Asked before anything of the domain's is taken
     // away. While a workspace remains, the root refuses (domain.remove, below).
-    const empty =
-      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0;
-    if (empty && !options.discard) {
+    if (
+      !options.discard &&
+      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0
+    ) {
       const lost = await lostInDomain(target);
       if (lost.length > 0)
         refuse(
@@ -2010,24 +2059,24 @@ export const remove = async (
             `look at ${RULES}, or move it away (every domain's services on the Mac go with it), then: desolate rm ${target}`,
           ),
         );
-    // Its secrets too (root's to delete), once no workspace remains to use them: if they
-    // cannot be deleted the domain stays, so its name is never free with them still there.
-    const secretsKept = empty ? await forgetSecrets(target) : null;
-    if (secretsKept)
-      refuse(
-        `the domain ${target} was not removed: the root did not delete its secrets (${secretsKept})`,
-        `desolate doctor, then: desolate rm ${target}`,
-      );
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
     fs.rmSync(looksFile(target), { force: true });
     // What else was the domain's goes with it, so a domain made later with its name starts
-    // with none of it: its template, its spawn limit, its remote in the git VM's clones.
+    // with none of it: its secrets (root's to delete, once the root's user has stopped its
+    // secrets proxy: domain.remove, just above), its template, its spawn limit, its remote in
+    // the git VM's clones.
+    const secretsKept = await forgetSecrets(target);
     await (await import("./templates.ts")).removeAll(target);
     (await import("./spawn.ts")).forgetDomain(target);
     const remoteKept = await (await import("./git-vm.ts")).forgetDomain(target);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
+    if (secretsKept)
+      refuse(
+        `the domain ${target} was removed, but the root did not delete its secrets (${secretsKept})`,
+        "desolate doctor",
+      );
     out(`removed the domain ${target}; ${printable(result.kept)}.`);
     if (remoteKept)
       out(
@@ -2081,7 +2130,7 @@ export const remove = async (
   fs.rmSync(paths.link(w.vm), { recursive: true, force: true });
   await rootctl("workspace.remove", { domain: w.domain, name: w.workspace }, { quiet: true });
   (await import("./spawn.ts")).forget(w.domain, w.workspace);
-  keepLooks(w.domain, checkouts, seen);
+  keepLooks(w.domain, checkouts, seen, !running && stopLook?.atStop ? stopLook.at : undefined);
   forget(w.vm);
   fs.rmSync(checkoutsFile(w.vm), { force: true });
   out(
