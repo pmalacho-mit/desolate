@@ -534,23 +534,25 @@ declare namespace indexOf {
 }
 
 /** Write a root-owned file atomically, with this group and mode. */
-/** A removed domain's values, its index and its proxies' two directories, all root's: deleted
- *  once the root's user has stopped its secrets proxy and deleted what it wrote (secrets.ts
- *  retire, from domains.ts remove), so a domain made later with its name starts with none of
- *  them. Its proxies' user stays, and owns nothing. */
+/** A removed domain's values and their index, root's own files: deleted once the root's user
+ *  has stopped its secrets proxy and deleted what it wrote (secrets.ts retire, from
+ *  domains.ts remove), so a domain made later with its name starts with none of them. Its
+ *  proxies' two directories belong to less trusted users, so root removes each only when it is
+ *  empty and never looks inside: what is left in one (the proxy's own log) stays with its
+ *  owner. Its proxies' user stays. */
 export const forget = (domain: string) => {
-  for (const name of [
-    storeFile(domain),
-    indexFile(domain),
-    proxyDomainDir(domain),
-    proxyOutDir(domain),
-  ])
-    fs.rmSync(name, { recursive: true, force: true });
+  for (const name of [storeFile(domain), indexFile(domain)]) fs.rmSync(name, { force: true });
+  for (const dir of [proxyDomainDir(domain), proxyOutDir(domain)])
+    try {
+      fs.rmdirSync(dir);
+    } catch {
+      /* not there, or not empty: its owner's */
+    }
 };
 
 declare namespace forget {
-  /** the domain's values, index, policy directory and output go; the control: another
-   *  domain's stay */
+  /** the domain's values and index go, and its policy directory once its owner emptied it; its
+   *  output, not empty, is left to its owner; the control: another domain's stay */
   export type Forgets = Given<
     [
       Invoke<typeof emptyRoot>,
@@ -558,14 +560,15 @@ declare namespace forget {
       Invoke<typeof writeIn, [where: "proxies", name: "secrets/acme.index.json", text: "[]"]>,
       Invoke<typeof writeIn, [where: "proxies", name: "secrets/beta.json", text: "{}"]>,
       Invoke<typeof writeIn, [where: "proxies", name: "domains/acme/policy.json", text: "{}"]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "domains/gone/x", text: ""]>,
       Invoke<typeof writeIn, [where: "proxies", name: "out/acme/audit.log", text: ""]>,
       Invoke<typeof writeIn, [where: "proxies", name: "out/beta/audit.log", text: ""]>,
       Invoke<typeof forget, [domain: "acme"]>,
     ],
     [
       Expect<Invoke<typeof namesIn, [where: "proxies", dir: "secrets"]>, "=", ["beta.json"]>,
-      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains"]>, "=", []>,
-      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "out"]>, "=", ["beta"]>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains"]>, "=", ["acme", "gone"]>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "out"]>, "=", ["acme", "beta"]>,
     ]
   >;
 }
