@@ -16,6 +16,8 @@ import type { Checkout, WorkspacePlan } from "../shared/plan.ts";
 import { git, gitOk } from "./git.ts";
 import { clonePath, domainPath, mirrorPath, ROOT } from "./layout.ts";
 import { clonedOf, registry } from "./repos.ts";
+import { forgetWaiting } from "./issues.ts";
+import { forgetRefusals } from "./outbox.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type {
   Caught,
@@ -1641,6 +1643,11 @@ export const removeWorkspace = (slug: string, name: string) => {
   return w;
 };
 
+/** What a removed domain leaves, as the Mac says it (host/workspaces.ts remove): `git remote
+ *  remove` in each root clone deletes the domain's branches there too. */
+const KEPT =
+  "its branches went with it; the repositories' mirrors, the root's clones and their deploy keys are kept";
+
 /** Remove a domain: its clones and caches, never the root's (section 8). */
 export const remove = async (slugArg: unknown) => {
   const d = domain(slugOf(slugArg, "domain"));
@@ -1651,6 +1658,18 @@ export const remove = async (slugArg: unknown) => {
       left.map((w) => `desolate rm ${d.slug}/${w.workspace}`).join(" && "),
       EXIT.busy,
     );
+  // What gives reach goes first (its secrets proxy, its network policy), so that a removal
+  // that fails leaves less, never more. If it cannot be taken away, nothing is removed.
+  // (Imported here: the proxies' code is rootd's, not every process's that reads domains.)
+  const { retire } = await import("./proxy/secrets.ts");
+  try {
+    retire(d.slug);
+  } catch (error) {
+    refuse(
+      `the domain '${d.slug}' was not removed: its secrets proxy and network policy could not be taken away first (${(error as Error).message})`,
+      `desolate doctor, then: desolate rm ${d.slug}`,
+    );
+  }
   // It lists nothing before its remotes go: a fetch meanwhile (rootd's import, a review) made
   // them again from its list (domainRemote). Every root clone is looked at, so a remove that
   // stopped halfway is finished by the next.
@@ -1661,10 +1680,9 @@ export const remove = async (slugArg: unknown) => {
       await git(clonePath(repo), ["remote", "remove", d.slug]);
   }
   fs.rmSync(domainPath(d.slug), { recursive: true, force: true });
-  return {
-    domain: d.slug,
-    kept: "the root clones keep this domain's branches for as long as they are wanted",
-  };
+  forgetRefusals(d.slug);
+  forgetWaiting(d.slug);
+  return { domain: d.slug, kept: KEPT };
 };
 
 declare namespace remove {
@@ -1685,6 +1703,31 @@ declare namespace remove {
     [
       Expect<Invoke<typeof remotesOfAcmeApp>, "=", []>,
       Expect<Invoke<typeof namesIn, [where: "domains", dir: "."]>, "=", []>,
+    ]
+  >;
+  /** what the domain had in the root goes with it, so a domain made later with its name
+   *  starts with none of it: its network policy, its refusals; the control: another
+   *  domain's policy stays */
+  export type ForgetsItsOwn = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aRegistry, [repos: {}]>,
+      Invoke<typeof aDomain, [slug: "acme", repos: []]>,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "proxies", name: "domains/acme/policy.json", value: { mode: "enforce" }]
+      >,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "proxies", name: "domains/beta/policy.json", value: { mode: "enforce" }]
+      >,
+      Invoke<typeof writeJsonIn, [where: "state", name: "refused/acme.json", value: []]>,
+      Invoke<typeof remove, [slugArg: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains/acme"]>, "=", []>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains/beta"]>, "=", ["policy.json"]>,
+      Expect<Invoke<typeof namesIn, [where: "state", dir: "refused"]>, "=", []>,
     ]
   >;
 }

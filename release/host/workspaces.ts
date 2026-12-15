@@ -36,7 +36,7 @@ import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daem
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
-import { backend, ensureProxyUser, rootctl } from "./stack.ts";
+import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
   Caught,
@@ -1942,6 +1942,20 @@ export const remove = async (
         "a domain name is a slug: lowercase letters, digits and single dashes, at most 40",
         EXIT.usage,
       );
+    // Nothing would be lost, unless the person says to discard it: what the root holds of the
+    // domain's, and each checkout as last seen. Asked before anything of the domain's is taken
+    // away. While a workspace remains, the root refuses (domain.remove, below).
+    const empty =
+      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0;
+    if (empty && !options.discard) {
+      const lost = await lostInDomain(target);
+      if (lost.length > 0)
+        refuse(
+          `the domain ${target} was not removed: it holds what would be lost: ${lost.join("; ")}`,
+          `push it or discard it first (desolate up ${target}/<name> to work on it), or remove it and lose it: desolate rm ${target} --discard`,
+          EXIT.busy,
+        );
+    }
     // Its services on the Mac go first, so that a removal that fails leaves less reach, never
     // more, and a domain made later with its name starts with none. Rules that cannot be read
     // cannot be taken away: refused, and nothing is removed.
@@ -1958,28 +1972,30 @@ export const remove = async (
             `look at ${RULES}, or move it away (every domain's services on the Mac go with it), then: desolate rm ${target}`,
           ),
         );
-    // Nothing would be lost, unless the person says to discard it: what the root holds of the
-    // domain's, and each checkout as last seen. While a workspace remains, the root refuses.
-    if (
-      !options.discard &&
-      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0
-    ) {
-      const lost = await lostInDomain(target);
-      if (lost.length > 0)
-        refuse(
-          `the domain ${target} was not removed: it holds what would be lost: ${lost.join("; ")}`,
-          `push it or discard it first (desolate up ${target}/<name> to work on it), or remove it and lose it: desolate rm ${target} --discard`,
-          EXIT.busy,
-        );
-    }
+    // Its secrets too (root's to delete), once no workspace remains to use them: if they
+    // cannot be deleted the domain stays, so its name is never free with them still there.
+    const secretsKept = empty ? await forgetSecrets(target) : null;
+    if (secretsKept)
+      refuse(
+        `the domain ${target} was not removed: the root did not delete its secrets (${secretsKept})`,
+        `desolate doctor, then: desolate rm ${target}`,
+      );
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
     fs.rmSync(looksFile(target), { force: true });
-    // Its template is its own and goes with it.
+    // What else was the domain's goes with it, so a domain made later with its name starts
+    // with none of it: its template, its spawn limit, its remote in the git VM's clones.
     await (await import("./templates.ts")).removeAll(target);
+    (await import("./spawn.ts")).forgetDomain(target);
+    const remoteKept = await (await import("./git-vm.ts")).forgetDomain(target);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
-    return out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    if (remoteKept)
+      out(
+        `The git VM's clones still have the remote ${target} (${remoteKept}): in each, git remote remove ${target}`,
+      );
+    return;
   }
   if (options.discard)
     refuse(
@@ -2136,8 +2152,8 @@ declare namespace remove {
     Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", '{"beta":{"llm":11434}}\n'>
   >;
   /** its services on the Mac that cannot be taken away (the daemon refuses: the rules cannot be
-   *  read) stop the removal before the root is asked, and the domain stays; the control:
-   *  ItsServices, where they can be */
+   *  read) stop the removal before the root is asked to remove anything (it was only asked what
+   *  the domain holds), and the domain stays; the control: ItsServices, where they can be */
   export type ServicesFirst = Given<
     [
       Invoke<typeof emptyHome>,
@@ -2156,7 +2172,7 @@ declare namespace remove {
           message: "the domain acme was not removed: its services on the Mac could not be taken away first (state/local-services.json is not JSON, so no rule is changed)";
         }
       >,
-      Expect<Invoke<typeof rootAsked>, "=", []>,
+      Expect<Invoke<typeof rootAsked>, "matches", [{ op: "domain.show" }, { op: "domain.lost" }]>,
       Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", true>,
     ]
   >;
@@ -2233,6 +2249,26 @@ declare namespace remove {
       >,
       Expect<Invoke<typeof rootAsked>, "=", []>,
     ]
+  >;
+  /** its spawn limit goes with it, so a domain made later with its name has none; the
+   *  control: another domain's stays */
+  export type ItsLimit = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/spawn.json", text: '{"max":{"acme":2,"beta":1},"started":{}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect]>,
+    ],
+    Expect<
+      Invoke<typeof readState, [name: "spawn.json"]>,
+      "matches",
+      '{\n  "max": {\n    "beta": 1\n  },\n  "started": {}\n}\n'
+    >
   >;
 }
 

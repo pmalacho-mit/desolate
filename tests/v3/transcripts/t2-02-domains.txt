@@ -197,7 +197,7 @@ removed other/w1. Its branches and worktrees stay in the domain's clones.
 [exit 0]
 
 $ desolate rm other
-removed the domain other; the root clones keep this domain's branches for as long as they are wanted.
+removed the domain other; its branches went with it; the repositories' mirrors, the root's clones and their deploy keys are kept.
 [exit 0]
 
 ## remove a domain that holds unpushed work
