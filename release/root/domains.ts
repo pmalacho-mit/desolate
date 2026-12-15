@@ -39,6 +39,7 @@ import type {
   mirrorsAndClonesHere,
   namesIn,
   readJsonIn,
+  writeJsonIn,
   writeVmIn,
 } from "../.harness/root-state.ts";
 
@@ -451,15 +452,20 @@ export const addRepo = async (slugArg: unknown, repoArg: unknown) => {
     writeJson(file(d.slug), d);
   }
   await domainRemote(d.slug, repo);
-  const running = workspaces(d.slug).length;
+  // Each gets its checkout at its next start (align); named, ten at most.
+  const made = workspaces(d.slug).map((w) => `${d.slug}/${w.workspace}`);
+  const named =
+    made.slice(0, 10).join(", ") + (made.length > 10 ? ` and ${made.length - 10} more` : "");
   return {
     domain: d.slug,
     repo: id,
     added,
     note:
-      added && running > 0
-        ? `${running} existing workspace(s) of ${d.slug} were made before this and do not see it: \`desolate rm\` and \`desolate up\` them to pick it up`
-        : "",
+      !added || made.length === 0
+        ? ""
+        : made.length === 1
+          ? `${named} was made before this and gets its checkout at its next start: desolate stop ${named} && desolate start ${named}`
+          : `${named} were made before this and each gets its checkout at its next start: desolate stop ${d.slug}/<workspace> && desolate start ${d.slug}/<workspace>`,
   };
 };
 
@@ -489,6 +495,25 @@ declare namespace addRepo {
       >,
       Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.acme.url desolate::acme"]>,
     ]
+  >;
+  /** a workspace made before gets its checkout at its next start: the note names it, and
+   *  says how */
+  export type Before = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Fresh,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aRegistry, [repos: { "acme/app": {} }]>,
+      Acme,
+      Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: []]>,
+    ],
+    Expect<
+      Invoke<typeof addRepo, [slugArg: "acme", repoArg: "acme/app"]>,
+      "matches",
+      {
+        note: "acme/w1 was made before this and gets its checkout at its next start: desolate stop acme/w1 && desolate start acme/w1";
+      }
+    >
   >;
   /** one whose clone has not finished (no mirror, no root clone) is refused before
    *  the domain's list is written: the fix finishes the clone */
@@ -633,6 +658,92 @@ declare namespace authorOf {
   >;
 }
 
+/** The checkouts a workspace of `d` named `workspaceName` is given of `repos`, beside the
+ *  domain's `others`: what the person named (`wanted`), else the main checkout if no other
+ *  workspace holds it, else, when nothing was named, a worktree named for the workspace. The
+ *  one rule for a workspace that is made (plan) and one brought in line with its domain
+ *  (align). */
+const checkoutsOf = (
+  d: Domain,
+  repos: string[],
+  others: Workspace[],
+  wanted: Map<string, Wanted>,
+  baseArg: string | null,
+  workspaceName: string,
+): Checkout[] => {
+  const held = (repo: string, kind: "main" | "worktree", worktree: string) =>
+    others.find((w) =>
+      w.checkouts.some(
+        (c) => c.repo === repo && c.kind === kind && (kind === "main" || c.name === worktree),
+      ),
+    );
+  const checkouts = repos.flatMap((repo): Checkout[] => {
+    const want = wanted.get(repo);
+    const defaultBranch = registry().repos[repo]?.defaultBranch ?? "main";
+    // The domain clone's own branch: what its main checkout holds, unpushed work included.
+    // (When that is only behind the remote's, the worktree starts from the remote's: init.ts.)
+    const base = baseArg ?? defaultBranch;
+    const worktree = (branch: string): Checkout => {
+      const dir = branch.replace(/\//g, "-");
+      const holder = held(repo, "worktree", dir);
+      if (holder)
+        refuse(
+          `the worktree '${dir}' of ${repo} is held by the workspace '${d.slug}/${holder.workspace}'`,
+          `use another branch, or desolate rm ${d.slug}/${holder.workspace}`,
+          EXIT.busy,
+        );
+      return {
+        repo,
+        kind: "worktree",
+        name: dir,
+        branch,
+        base,
+        path: checkoutPath(repo, "worktree", dir),
+      };
+    };
+    if (want?.kind === "worktree") return [worktree(want.branch!)];
+    const holder = held(repo, "main", "");
+    if (want?.kind === "main") {
+      if (holder)
+        refuse(
+          `the main checkout of ${repo} is held by the workspace '${d.slug}/${holder.workspace}'. Two editors and two agents in one working tree is a corruption, not a feature`,
+          `take a worktree instead: --checkout ${repo}=worktree:<branch>`,
+          EXIT.busy,
+        );
+      return [
+        {
+          repo,
+          kind: "main",
+          name: "",
+          branch: defaultBranch,
+          base: defaultBranch,
+          path: checkoutPath(repo, "main", ""),
+        },
+      ];
+    }
+    // Not named: the main checkout if it is free. Else, when nothing was named, a fresh worktree
+    // named for the workspace; when the person named others, none: a worktree there made an
+    // empty branch in every repository the work was not about (dogfooding: spawn and the
+    // issues recipe left one in each).
+    if (!holder)
+      return [
+        {
+          repo,
+          kind: "main",
+          name: "",
+          branch: defaultBranch,
+          base: defaultBranch,
+          path: checkoutPath(repo, "main", ""),
+        },
+      ];
+    return wanted.size > 0 ? [] : [worktree(workspaceName)];
+  });
+  // What it checks out is cloned: the workspace clones each from its mirror, and failed on
+  // one never fetched ("repository '/desolate/mirrors/...' does not exist").
+  for (const c of checkouts) clonedOf(parseRepo(c.repo)!);
+  return checkouts;
+};
+
 export const plan = (args: {
   instance: string;
   domain: unknown;
@@ -703,76 +814,7 @@ export const plan = (args: {
       EXIT.usage,
     );
 
-  const held = (repo: string, kind: "main" | "worktree", worktree: string) =>
-    existing.find((w) =>
-      w.checkouts.some(
-        (c) => c.repo === repo && c.kind === kind && (kind === "main" || c.name === worktree),
-      ),
-    );
-  const checkouts: Checkout[] = d.repos.flatMap((repo): Checkout[] => {
-    const want = wanted.get(repo);
-    const defaultBranch = registry().repos[repo]?.defaultBranch ?? "main";
-    // The domain clone's own branch: what its main checkout holds, unpushed work included.
-    // (When that is only behind the remote's, the worktree starts from the remote's: init.ts.)
-    const base = baseArg ?? defaultBranch;
-    const worktree = (branch: string): Checkout => {
-      const dir = branch.replace(/\//g, "-");
-      const holder = held(repo, "worktree", dir);
-      if (holder)
-        refuse(
-          `the worktree '${dir}' of ${repo} is held by the workspace '${d.slug}/${holder.workspace}'`,
-          `use another branch, or desolate rm ${d.slug}/${holder.workspace}`,
-          EXIT.busy,
-        );
-      return {
-        repo,
-        kind: "worktree",
-        name: dir,
-        branch,
-        base,
-        path: checkoutPath(repo, "worktree", dir),
-      };
-    };
-    if (want?.kind === "worktree") return [worktree(want.branch!)];
-    const holder = held(repo, "main", "");
-    if (want?.kind === "main") {
-      if (holder)
-        refuse(
-          `the main checkout of ${repo} is held by the workspace '${d.slug}/${holder.workspace}'. Two editors and two agents in one working tree is a corruption, not a feature`,
-          `take a worktree instead: --checkout ${repo}=worktree:<branch>`,
-          EXIT.busy,
-        );
-      return [
-        {
-          repo,
-          kind: "main",
-          name: "",
-          branch: defaultBranch,
-          base: defaultBranch,
-          path: checkoutPath(repo, "main", ""),
-        },
-      ];
-    }
-    // Not named: the main checkout if it is free. Else, when nothing was named, a fresh worktree
-    // named for the workspace; when the person named others, none: a worktree there made an
-    // empty branch in every repository the work was not about (dogfooding: spawn and the
-    // issues recipe left one in each).
-    if (!holder)
-      return [
-        {
-          repo,
-          kind: "main",
-          name: "",
-          branch: defaultBranch,
-          base: defaultBranch,
-          path: checkoutPath(repo, "main", ""),
-        },
-      ];
-    return wanted.size > 0 ? [] : [worktree(workspaceName)];
-  });
-  // What it checks out is cloned: the workspace clones each from its mirror, and failed on
-  // one never fetched ("repository '/desolate/mirrors/...' does not exist").
-  for (const c of checkouts) clonedOf(parseRepo(c.repo)!);
+  const checkouts = checkoutsOf(d, d.repos, existing, wanted, baseArg, workspaceName);
 
   // The size the host worked out (flags, this domain's, the stack's defaults), checked here too.
   const size = args.size as Size | undefined;
@@ -1393,6 +1435,172 @@ declare namespace plan {
 /** A workspace's size, changed (`desolate resize`, once the host has resized its stopped VM):
  *  in its record, so a VM made again for it (`start` after its VM is gone) is made this size,
  *  and in the copy its VM reads. */
+/** A stopped workspace's plan, brought in line with its domain's repositories (`desolate
+ *  start`, before its VM starts): what plan would make for the domain's present repositories,
+ *  keeping every checkout it has of one still listed. A repository the domain gained gets its
+ *  checkout by plan's own rule; one it no longer lists is dropped. Both copies are written. */
+export const align = (slug: string, name: string): Workspace => {
+  const d = domain(slug);
+  const w = workspace(slug, name);
+  const had = w.repos ?? [];
+  const kept = w.checkouts.filter((c) => d.repos.includes(c.repo));
+  const gained = d.repos.filter((r) => !had.includes(r) && !kept.some((c) => c.repo === r));
+  const others = workspaces(slug).filter((o) => o.workspace !== name);
+  const checkouts = [...kept, ...checkoutsOf(d, gained, others, new Map(), null, name)];
+  if (
+    checkouts.length === w.checkouts.length &&
+    had.length === d.repos.length &&
+    had.every((r) => d.repos.includes(r))
+  )
+    return w;
+  const value: Workspace = { ...w, repos: [...d.repos], checkouts };
+  writeJson(workspaceFile(slug, name), value);
+  writeJson(path.join(domainPath(slug), "inbox", "workspaces", `${name}.json`), value);
+  return value;
+};
+
+declare namespace align {
+  type Fresh = Invoke<typeof emptyRoot>;
+  type Cloned = Invoke<
+    typeof aRegistry,
+    [repos: { "acme/app": {}; "acme/api": {}; "acme/web": {} }]
+  >;
+  type W1 = Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: ["acme/app=main"]]>;
+  type W2 = Invoke<
+    typeof aWorkspace,
+    [domain: "acme", name: "w2", checkouts: ["acme/app=worktree:w2"]]
+  >;
+  /** a repository the domain gained: the main checkout of it, which nobody holds, beside the
+   *  one it had; both copies of the plan say so */
+  export type Gains = Given<
+    [Fresh, Cloned, Invoke<typeof aDomain, [slug: "acme", repos: ["acme/api", "acme/app"]]>, W1],
+    [
+      Expect<
+        Invoke<typeof align, [slug: "acme", name: "w1"]>,
+        "matches",
+        {
+          repos: ["acme/api", "acme/app"];
+          checkouts: [
+            { repo: "acme/app"; kind: "main" },
+            { repo: "acme/api"; kind: "main"; branch: "main"; path: "/workspaces/acme/api" },
+          ];
+        }
+      >,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "acme/inbox/workspaces/w1.json"]>,
+        "matches",
+        { repos: ["acme/api", "acme/app"]; checkouts: [{ repo: "acme/app" }, { repo: "acme/api" }] }
+      >,
+    ]
+  >;
+  /** the main checkout of the gained repository is held by another workspace: a worktree of
+   *  its own, named for it, as plan gives a second workspace */
+  export type MainHeld = Given<
+    [
+      Fresh,
+      Cloned,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/api", "acme/app"]]>,
+      Invoke<typeof aWorkspace, [domain: "acme", name: "w1", checkouts: ["acme/api=main"]]>,
+      W2,
+    ],
+    Expect<
+      Invoke<typeof align, [slug: "acme", name: "w2"]>,
+      "matches",
+      {
+        checkouts: [
+          { repo: "acme/app"; kind: "worktree"; name: "w2" },
+          {
+            repo: "acme/api";
+            kind: "worktree";
+            name: "w2";
+            branch: "w2";
+            base: "main";
+            path: "/workspaces/acme/api/.worktrees/w2";
+          },
+        ];
+      }
+    >
+  >;
+  /** a repository the domain no longer lists is dropped, its checkout with it */
+  export type Loses = Given<
+    [
+      Fresh,
+      Cloned,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<
+        typeof aWorkspace,
+        [domain: "acme", name: "w1", checkouts: ["acme/app=main", "acme/web=main"]]
+      >,
+    ],
+    Expect<
+      Invoke<typeof align, [slug: "acme", name: "w1"]>,
+      "matches",
+      { repos: ["acme/app"]; checkouts: [{ repo: "acme/app"; kind: "main" }] }
+    >
+  >;
+  /** one gained and one lost at once; the checkout of the one still listed is kept as it was */
+  export type Both = Given<
+    [
+      Fresh,
+      Cloned,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/api", "acme/app"]]>,
+      Invoke<
+        typeof aWorkspace,
+        [domain: "acme", name: "w1", checkouts: ["acme/app=worktree:w1", "acme/web=main"]]
+      >,
+    ],
+    Expect<
+      Invoke<typeof align, [slug: "acme", name: "w1"]>,
+      "matches",
+      {
+        repos: ["acme/api", "acme/app"];
+        checkouts: [
+          { repo: "acme/app"; kind: "worktree"; name: "w1" },
+          { repo: "acme/api"; kind: "main" },
+        ];
+      }
+    >
+  >;
+  /** nothing changed: the plan as it was, and nothing written */
+  export type Same = Given<
+    [
+      Fresh,
+      Cloned,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<
+        typeof writeJsonIn,
+        [
+          where: "domains",
+          name: "acme/workspaces/w1.json",
+          value: {
+            domain: "acme";
+            workspace: "w1";
+            vm: "dsl-test-acme-w1";
+            title: "acme";
+            repos: ["acme/app"];
+            fetch: false;
+            createdAt: "2026-11-16T12:00:00.000Z";
+            state: "stopped";
+            checkouts: [];
+          },
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof align, [slug: "acme", name: "w1"]>,
+        "matches",
+        { repos: ["acme/app"]; checkouts: [] }
+      >,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "acme/inbox/workspaces/w1.json"]>,
+        "=",
+        null
+      >,
+    ]
+  >;
+}
+
 export const setWorkspaceSize = (slug: string, name: string, sizeArg: unknown) => {
   const w = workspace(slug, name);
   const given = (typeof sizeArg === "object" && sizeArg !== null ? sizeArg : {}) as Record<

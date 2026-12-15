@@ -646,6 +646,45 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
       assert.equal(stack.quiet("rm", `${domain}/w1`).code, 0);
   });
 
+  it("a repository added to a domain reaches a workspace made before at its next start", () => {
+    stack.step("a domain gains a repository after its workspace was made");
+    assert.equal(stack.desolate("domain", "create", "grows", "--title", "grows").code, 0);
+    assert.equal(stack.desolate("domain", "grows", "add", "--repo", "acme/widgets").code, 0);
+    assert.equal(stack.desolate("up", "grows").code, 0);
+    const added = stack.desolate("domain", "grows", "add", "--repo", "acme/consumer");
+    assert.match(
+      added.stdout,
+      /grows\/w1 was made before this and gets its checkout at its next start: desolate stop grows\/w1 && desolate start grows\/w1/,
+    );
+    // A workspace made now takes the new repository's main checkout, so its domain clone is
+    // in the share w1 sees, whose mirror w1 does not have yet: w1's sync passes it by.
+    assert.equal(stack.desolate("up", "grows", "--name", "w2").code, 0);
+    const sync = inWs("grows/w1", "cd /workspaces/acme/widgets && desolate sync");
+    assert.equal(sync.code, 0, sync.stderr);
+    assert.doesNotMatch(sync.stdout, /consumer/);
+    assert.notEqual(inWs("grows/w1", "ls /desolate/mirrors/acme/consumer.git").code, 0);
+
+    assert.equal(stack.desolate("stop", "grows/w1").code, 0);
+    const started = stack.desolate("start", "grows/w1");
+    assert.equal(started.code, 0, started.stderr);
+    assert.match(
+      started.stdout,
+      /the repositories of grows changed since grows\/w1 was made: added acme\/consumer \(\/workspaces\/acme\/consumer\/\.worktrees\/w1\)/,
+    );
+    const work = inWs(
+      "grows/w1",
+      "cd /workspaces/acme/consumer/.worktrees/w1 && git status --short && git fetch -q origin && git log -1 --format=%s origin/main && git -C /workspaces/acme/widgets status --short && git -C /workspaces/acme/widgets branch --show-current",
+    );
+    assert.equal(work.code, 0, work.stderr);
+    assert.deepEqual(work.stdout.trim().split("\n"), ["seed", "main"], "both checkouts, clean");
+    // An ordinary start after that changes nothing, and says nothing of it.
+    assert.equal(stack.desolate("stop", "grows/w1").code, 0);
+    const again = stack.desolate("start", "grows/w1");
+    assert.equal(again.code, 0, again.stderr);
+    assert.doesNotMatch(again.stdout, /repositories of grows changed/);
+    for (const w of ["w1", "w2"]) assert.equal(stack.quiet("rm", `grows/${w}`).code, 0);
+  });
+
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-02-domains");
   });

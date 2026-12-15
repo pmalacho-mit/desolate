@@ -1336,6 +1336,8 @@ const REPLIES = {
     vouched(workspaceRecord(value, ""), asked.domain, asked.name),
   "workspace.get": (value: unknown, asked: Asked) =>
     vouched(workspaceRecord(value, ""), asked.domain, asked.name),
+  "workspace.align": (value: unknown, asked: Asked) =>
+    vouched(workspaceRecord(value, ""), asked.domain, asked.name),
   "workspace.state": ignored,
   "workspace.resize": ignored,
   "workspace.remove": ignored,
