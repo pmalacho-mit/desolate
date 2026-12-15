@@ -306,3 +306,67 @@ To desolate-offer::acme/refused
  ! [remote rejected] from-ws -> from-ws (offered for review, not pushed: this is the expected result, the person reviews and pushes it)
 error: failed to push some refs to 'desolate-offer::acme/refused'
 [exit 1]
+
+## a domain gains a repository after its workspace was made
+
+$ desolate domain create grows --title grows
+created the domain grows ("grows").
+next: desolate domain grows add --repo <owner>/<repo>
+[exit 0]
+
+$ desolate domain grows add --repo acme/widgets
+acme/widgets is now in the domain grows: every workspace in it gets a checkout, borrowing the mirror's objects.
+next: desolate up grows
+[exit 0]
+
+$ desolate up grows
+workspace grows/w1 is up  [NOT ISOLATED: fake backend]
+  acme/widgets  main checkout (main)  /workspaces/acme/widgets
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+  editor       http://grows-w1-editor-<hex>.localhost:31591/?tkn=<token>&folder=%2Fworkspaces%2Facme%2Fwidgets
+  dev servers  http://grows-w1-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
+the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
+next: desolate editor grows/w1 --open      its editor, in your browser
+      desolate exec grows/w1 -- <command>     a command in its devcontainer (bash, for a shell)
+[exit 0]
+
+$ desolate domain grows add --repo acme/consumer
+acme/consumer is now in the domain grows: every workspace in it gets a checkout, borrowing the mirror's objects.
+note: grows/w1 was made before this and gets its checkout at its next start: desolate stop grows/w1 && desolate start grows/w1
+next: desolate up grows
+[exit 0]
+
+$ desolate up grows --name w2
+workspace grows/w2 is up  [NOT ISOLATED: fake backend]
+  acme/consumer  main checkout (main)  /workspaces/acme/consumer
+  acme/widgets  worktree w2 from main  /workspaces/acme/widgets/.worktrees/w2
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+  editor       http://grows-w2-editor-<hex>.localhost:31591/?tkn=<token>&workspace=%2Fworkspaces%2F.desolate%2Fw2.code-workspace
+  dev servers  http://grows-w2-<hex>.localhost:<port>   (the port it listens on inside, nothing to declare)
+the start took <duration>: asked the root <duration>, VM booted <duration>, services, checkouts, devcontainer and editor <duration>
+next: desolate editor grows/w2 --open      its editor, in your browser
+      desolate exec grows/w2 -- <command>     a command in its devcontainer (bash, for a shell)
+[exit 0]
+
+$ desolate stop grows/w1
+stopped grows/w1. Its checkouts stay held; start it again with: desolate start grows/w1
+[exit 0]
+
+$ desolate start grows/w1
+the repositories of grows changed since grows/w1 was made: added acme/consumer (/workspaces/acme/consumer/.worktrees/w1)
+workspace grows/w1 is up (<duration>)
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+[exit 0]
+
+$ desolate stop grows/w1
+stopped grows/w1. Its checkouts stay held; start it again with: desolate start grows/w1
+[exit 0]
+
+$ desolate start grows/w1
+workspace grows/w1 is up (<duration>)
+  size         <size>
+  devcontainer none: no checkout has a devcontainer.json; this workspace is the VM itself
+[exit 0]

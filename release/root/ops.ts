@@ -204,6 +204,12 @@ export const ops: Record<string, Op> = {
       args.size,
     );
   },
+  async "workspace.align"(args) {
+    return domains.align(
+      domains.slugOf(args.domain, "domain"),
+      domains.slugOf(args.name, "workspace"),
+    );
+  },
   async "domain.projectSize"(args) {
     return domains.projectSizeOf(args.slug, args.preferred);
   },

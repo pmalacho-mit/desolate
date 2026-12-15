@@ -142,6 +142,9 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   `owner--repo` (`you--app`): the repository's **home domain**, for it alone (the dashboard marks it). Repositories that work
   together go in a domain of their own: **New domain** on the dashboard, ticking them, or
   `desolate domain create you--work --repo you/app --repo you/lib`. `--no-domain` makes none.
+  `desolate domain you--work add --repo you/api` adds one later: a workspace made before gets
+  its checkout of it at its next start (`desolate stop you--work/w1 && desolate start
+  you--work/w1`), and `start` says what it added.
 
 ## 4. Start a workspace
 

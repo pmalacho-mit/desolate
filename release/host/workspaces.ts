@@ -1541,6 +1541,55 @@ export const stop = async (target: string | undefined, out: Out) => {
   );
 };
 
+/** A stopped workspace, brought in line with its domain's repositories before its VM starts:
+ *  a repository the domain gained gets its checkout, one it no longer lists is dropped (the
+ *  root's `workspace.align`), and the VM's mirrors follow. When the domain's list is the
+ *  plan's, this is one read of a small file and nothing more. A running one is not changed. */
+const alignToDomain = async (w: Workspace, out: Out): Promise<Workspace> => {
+  let listed: string[];
+  try {
+    const repos = (
+      JSON.parse(fs.readFileSync(path.join(paths.domain(w.domain), "domain.json"), "utf8")) as {
+        repos?: unknown;
+      }
+    ).repos;
+    listed = Array.isArray(repos) ? repos.filter((r) => parseRepo(r) !== null) : [];
+  } catch {
+    return w;
+  }
+  const was = w.repos ?? [];
+  if (listed.length === was.length && listed.every((r) => was.includes(r))) return w;
+  // The VM's mirrors first, then the plan: a start cut short between them does both again.
+  await backend().reshare(specOf(w, listed));
+  const now = (await rootctl(
+    "workspace.align",
+    { domain: w.domain, name: w.workspace },
+    { quiet: true },
+  )) as Workspace;
+  if (now.repos?.length !== listed.length || !listed.every((r) => now.repos!.includes(r)))
+    await backend().reshare(specOf(now, now.repos ?? []));
+  // What a look covers follows the plan, and keeps any checkout of this one still on the Mac.
+  const onMac = new Set(checkoutsOnMac(w.domain));
+  recordCheckouts(
+    w.vm,
+    [
+      ...new Set([
+        ...now.checkouts.map((c) => c.path),
+        ...(recordedCheckouts(w.vm) ?? []).filter((p) => onMac.has(p)),
+      ]),
+    ].map((p) => ({ path: p })),
+  );
+  const added = now.checkouts.filter((c) => !was.includes(c.repo));
+  const dropped = was.filter((r) => !(now.repos ?? []).includes(r));
+  out(
+    `the repositories of ${w.domain} changed since ${w.domain}/${w.workspace} was made: ${[
+      ...added.map((c) => `added ${c.repo} (${c.path})`),
+      ...dropped.map((r) => `dropped ${r}`),
+    ].join("; ")}`,
+  );
+  return now;
+};
+
 export const start = async (target: string | undefined, out: Out) => {
   const shared = sharedFolderRefusal();
   if (shared) refuse(shared.why, shared.fix);
@@ -1573,6 +1622,7 @@ export const start = async (target: string | undefined, out: Out) => {
       false,
     );
   }
+  const plan = info.status === "running" ? w : await alignToDomain(w, out);
   if (info.status !== "running") {
     // Its link's connections from its last run end before the start makes its link token
     // new (lima.ts): one proved with the old token carries nothing past it.
@@ -1580,7 +1630,7 @@ export const start = async (target: string | undefined, out: Out) => {
     await b.start(w.vm);
   }
   const { devcontainer, editorDown, editorStarting } = await startServices(
-    w,
+    plan,
     info.status !== "running",
   );
   await rootctl(

@@ -214,6 +214,15 @@ export const fakeBackend = (): Backend => {
         name,
       ]);
     },
+    async reshare(spec) {
+      // A container's mounts cannot change: it is made again from its own disk (the image
+      // destroy removes), with the new ones, keeping its docker volume.
+      const image = `desolate/clone-${spec.name}:latest`;
+      await must("docker", ["commit", spec.name, image]);
+      await must("docker", ["rm", spec.name]);
+      for (const share of spec.shares) fs.mkdirSync(share.host, { recursive: true });
+      await must("docker", containerArgs(spec, image));
+    },
     async destroy(name) {
       await docker(["rm", "-f", "-v", name]);
       await docker(["volume", "rm", "-f", `${name}-docker`]);
