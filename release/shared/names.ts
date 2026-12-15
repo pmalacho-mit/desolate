@@ -527,6 +527,48 @@ declare namespace lfsPointer {
   >;
 }
 
+/** An ed25519 public key as ssh-keygen writes one: one line, its type, its base64, and at most
+ *  a comment of visible characters. */
+const PUBKEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [\x21-\x7e]{1,200})?$/;
+
+/** A key file's text, if it is one public key (one line, its newline optional): the whole
+ *  line, and the key alone (its type and base64, what a forge is given), else null. */
+export const publicKey = (text: string): { line: string; key: string } | null => {
+  const line = text.endsWith("\n") ? text.slice(0, -1) : text;
+  if (!PUBKEY.test(line)) return null;
+  return { line, key: line.split(" ").slice(0, 2).join(" ") };
+};
+
+declare namespace publicKey {
+  /** one key, with or without its comment, is taken; anything else in the file is refused */
+  export type Lines = Table<
+    typeof publicKey,
+    [
+      [
+        args: [text: "ssh-ed25519 AAAAC3Nz+/9= desolate-read:acme/web\n"],
+        expected: {
+          line: "ssh-ed25519 AAAAC3Nz+/9= desolate-read:acme/web";
+          key: "ssh-ed25519 AAAAC3Nz+/9=";
+        },
+      ],
+      [
+        args: [text: "ssh-ed25519 AAAAC3Nz"],
+        expected: { line: "ssh-ed25519 AAAAC3Nz"; key: "ssh-ed25519 AAAAC3Nz" },
+      ],
+      [args: [text: "ssh-ed25519 AAAAone a\nssh-ed25519 AAAAtwo b\n"], expected: null],
+      [args: [text: "ssh-ed25519 AAAAone a\n\n"], expected: null],
+      [args: [text: "ssh-ed25519 AAAAone a b"], expected: null],
+      [args: [text: "ssh-ed25519 AAAAone \u001b[2Jcleared"], expected: null],
+      [args: [text: "ssh-rsa AAAAone"], expected: null],
+      [args: [text: ""], expected: null],
+    ]
+  >;
+}
+
+/** The root VM's user that holds the private deploy keys (root/keyring.ts; root/start.sh makes
+ *  it). The host names it too: a renewal runs as it (host/repos.ts). */
+export const KEYRING_USER = "desolate-keyring";
+
 const hex = (text: string, length: number) =>
   createHash("sha256").update(text).digest("hex").slice(0, length);
 

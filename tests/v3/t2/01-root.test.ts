@@ -579,7 +579,7 @@ describe("T2 phase 1: the root VM", () => {
     );
   });
 
-  it("keys --renew: a new pair in place of the old, on the forge too; the root's own user cannot do it", () => {
+  it("keys --renew: a new pair in place of the old, on the forge too; the root's own user cannot do it", async () => {
     stack.step("keys --renew");
     const dir = "/var/lib/desolate-root/keyring/acme/widgets";
     const pub = (role: string) =>
@@ -593,8 +593,10 @@ describe("T2 phase 1: the root VM", () => {
       step,
       "acme/widgets",
     ];
-    // As the root's ordinary user, every way to replace or remove a key is refused.
-    const tries: [string, string[]][] = [
+    // As the root's ordinary user, every way to replace or remove a key is refused; and the
+    // renewal itself, run by root without handing it to the keyring's user.
+    const tries: [string, string[], { root?: boolean }?][] = [
+      ["the renewal's make, as root itself", renew("make"), { root: true }],
       ["the renewal's make", renew("make")],
       ["the renewal's switch", renew("switch")],
       [
@@ -626,8 +628,8 @@ describe("T2 phase 1: the root VM", () => {
         ],
       ],
     ];
-    for (const [what, argv] of tries)
-      assert.notEqual(stack.inRoot(argv).code, 0, `${what} must be refused`);
+    for (const [what, argv, options] of tries)
+      assert.notEqual(stack.inRoot(argv, options).code, 0, `${what} must be refused`);
     assert.deepEqual(
       { read: pub("read"), write: pub("write") },
       before,
@@ -645,7 +647,8 @@ describe("T2 phase 1: the root VM", () => {
       listed.stdout.includes(before.read.split(" ")[1]!),
       "control: the relay lists the read key",
     );
-    // Control: the same renewal, by the person on the Mac (as root in the root VM), replaces both.
+    // Control: the same renewal, by the person on the Mac (root in the root VM hands it to the
+    // keyring's user), replaces both.
     const renewed = stack.desolate("keys", "acme/widgets", "--renew");
     assert.equal(renewed.code, 0, renewed.stderr);
     const after = { read: pub("read"), write: pub("write") };
@@ -675,6 +678,34 @@ describe("T2 phase 1: the root VM", () => {
     assert.equal(checked.code, 0, checked.stdout);
     assert.doesNotMatch(checked.stdout, /old key/);
     assert.equal(stack.desolate("fetch", "acme/widgets").code, 0);
+    // The new write key signs: a raw push from the root clone, approved, reaches the forge.
+    const inClone = (script: string) =>
+      stack.inRoot([
+        "bash",
+        "-c",
+        `export GIT_CONFIG_GLOBAL=/var/lib/desolate-root/gitconfig; cd /desolate/root/acme/widgets && ${script}`,
+      ]);
+    const commit = inClone("git rev-parse main").stdout.trim();
+    inClone(
+      `setsid nohup git push origin ${commit}:refs/heads/renewed >/tmp/renewed-push.log 2>&1 </dev/null & sleep 0.2`,
+    );
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let waiting = false;
+    for (let i = 0; i < 40 && !waiting; i++) {
+      waiting = /waiting for it for as long as this push waits/.test(
+        inClone("cat /tmp/renewed-push.log").stdout,
+      );
+      if (!waiting) await sleep(250);
+    }
+    assert.ok(waiting, "the push is waiting for the host");
+    const approved = stack.person("Type the branch name", "renewed", "approve");
+    assert.equal(approved.code, 0, approved.stdout);
+    let landed = false;
+    for (let i = 0; i < 80 && !landed; i++) {
+      landed = new RegExp(`^renewed ${commit}$`, "m").test(stack.forge("refs", "acme/widgets"));
+      if (!landed) await sleep(250);
+    }
+    assert.ok(landed, inClone("cat /tmp/renewed-push.log").stdout);
   });
 
   it("a refusal names what to do", () => {

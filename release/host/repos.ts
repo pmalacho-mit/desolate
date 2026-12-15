@@ -5,7 +5,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EXIT, refuse } from "../shared/exit.ts";
-import { cloneCommand, domainNameFor, isSlug, parseRepo, repoId } from "../shared/names.ts";
+import {
+  cloneCommand,
+  domainNameFor,
+  isSlug,
+  KEYRING_USER,
+  parseRepo,
+  publicKey,
+  repoId,
+} from "../shared/names.ts";
 import { run } from "../shared/run.ts";
 import { guest, INSTANCE } from "./paths.ts";
 import { backend, config, ensureProxyUser, ROOT_VM, rootctl } from "./stack.ts";
@@ -31,44 +39,6 @@ import type { refusalOf } from "../.harness/refusal.ts";
 type Out = (line: string) => void;
 type Role = "read" | "write";
 type Key = { role: Role; pubkey: string };
-
-/** An ed25519 public key as ssh-keygen writes one: one line, its type, its base64, and at most
- *  a comment of visible characters. */
-const PUBKEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [\x21-\x7e]{1,200})?$/;
-
-/** A key file's text, if it is one public key (one line, its newline optional): the whole
- *  line, and the key alone (its type and base64, what a forge is given), else null. */
-export const publicKey = (text: string): { line: string; key: string } | null => {
-  const line = text.endsWith("\n") ? text.slice(0, -1) : text;
-  if (!PUBKEY.test(line)) return null;
-  return { line, key: line.split(" ").slice(0, 2).join(" ") };
-};
-
-declare namespace publicKey {
-  /** one key, with or without its comment, is taken; anything else in the file is refused */
-  export type Lines = Table<
-    typeof publicKey,
-    [
-      [
-        args: [text: "ssh-ed25519 AAAAC3Nz+/9= desolate-read:acme/web\n"],
-        expected: {
-          line: "ssh-ed25519 AAAAC3Nz+/9= desolate-read:acme/web";
-          key: "ssh-ed25519 AAAAC3Nz+/9=";
-        },
-      ],
-      [
-        args: [text: "ssh-ed25519 AAAAC3Nz"],
-        expected: { line: "ssh-ed25519 AAAAC3Nz"; key: "ssh-ed25519 AAAAC3Nz" },
-      ],
-      [args: [text: "ssh-ed25519 AAAAone a\nssh-ed25519 AAAAtwo b\n"], expected: null],
-      [args: [text: "ssh-ed25519 AAAAone a\n\n"], expected: null],
-      [args: [text: "ssh-ed25519 AAAAone a b"], expected: null],
-      [args: [text: "ssh-ed25519 AAAAone \u001b[2Jcleared"], expected: null],
-      [args: [text: "ssh-rsa AAAAone"], expected: null],
-      [args: [text: ""], expected: null],
-    ]
-  >;
-}
 
 /** A key's public half, read by the Mac itself, as root in the root VM, from the keyring's own
  *  file (root/keyring.ts's keyFile, under root/layout.ts's KEYRING.keys). The root's ordinary
@@ -1109,14 +1079,24 @@ declare namespace checkKeys {
   >;
 }
 
-/** One step of a renewal (root/keyring.ts renew), as root in the root VM, never through the
- *  root's ordinary user: the keyring's own files decide what is left, and what it prints of
- *  them is root's. For each role, the new public half not yet switched to and the old one not
- *  yet removed from the forge. */
+/** One step of a renewal (root/keyring.ts renew), through the host's own way in as root in the
+ *  root VM, which hands it to the keyring's user; never through the root's ordinary user. The
+ *  keyring's own files decide what is left. For each role, the new public half not yet
+ *  switched to and the old one not yet removed from the forge. */
 const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
   const result = await backend().exec(
     ROOT_VM,
     [
+      // As root hands work to the pusher and the reviewer (root/start.sh, root/review-ask.ts):
+      // nothing of root's environment goes.
+      "runuser",
+      "-u",
+      KEYRING_USER,
+      "--",
+      "env",
+      "-i",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "LANG=C.UTF-8",
       "node",
       "--disable-warning=ExperimentalWarning",
       `${guest.release}/root/keyring.ts`,
@@ -1126,11 +1106,6 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
     ],
     { root: true, maxBytes: 16_384, timeoutMs: 60_000 },
   );
-  if (result.code === 3)
-    refuse(
-      `a push of ${repo} is in flight with its old write key, so the keyring keeps that key until the push ends. The new keys are registered and in use`,
-      `once the push has ended: desolate keys ${repo} --renew (it finishes from here)`,
-    );
   let said: unknown;
   try {
     said = JSON.parse(result.stdout);
@@ -1210,7 +1185,7 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
     .filter((domain) => domain.repos.includes(repo))
     .map((domain) => domain.slug);
   out(
-    `renewed ${repo}'s keys. Keys are the repository's, so every domain with it uses the new ones${domains.length > 0 ? `: ${domains.join(", ")}` : ""}.`,
+    `renewed the keys of ${repo}. Keys are the repository's, so every domain with it uses the new ones${domains.length > 0 ? `: ${domains.join(", ")}` : ""}.`,
   );
 };
 
@@ -1300,42 +1275,7 @@ declare namespace renewKeys {
           "  the keyring holds the new keys, and no longer the old",
           "  old read key: removed from acme/web",
           "  old write key: removed from acme/web",
-          "renewed acme/web's keys. Keys are the repository's, so every domain with it uses the new ones: acme--web, work.",
-        ]
-      >,
-    ]
-  >;
-  /** a push in flight with the old write key: the new keys stay registered, and nothing is
-   *  removed from the forge */
-  export type PushInFlight = Given<
-    [
-      Mock<"./stack.ts", typeof standInStack>,
-      Invoke<typeof rootAnswers, [answers: Held]>,
-      Invoke<
-        typeof keyringRenews,
-        [steps: { make: Made; switch: { code: 3; stdout: ""; stderr: "a push" }; done: Done }]
-      >,
-      Invoke<typeof forgeAdmin, [listed: OnForge]>,
-    ],
-    [
-      Expect<
-        Invoke<
-          typeof refusalOf,
-          [run: typeof renewKeys, args: [name: "acme/web", out: typeof collect]]
-        >,
-        "=",
-        {
-          message: "a push of acme/web is in flight with its old write key, so the keyring keeps that key until the push ends. The new keys are registered and in use";
-          fix: "once the push has ended: desolate keys acme/web --renew (it finishes from here)";
-          code: 1;
-        }
-      >,
-      Expect<
-        Invoke<typeof forgeGot>,
-        "=",
-        [
-          "add-key acme/web read ssh-ed25519 AAAAnewread",
-          "add-key acme/web write ssh-ed25519 AAAAnewwrite",
+          "renewed the keys of acme/web. Keys are the repository's, so every domain with it uses the new ones: acme--web, work.",
         ]
       >,
     ]

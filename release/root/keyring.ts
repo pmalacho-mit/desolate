@@ -34,9 +34,9 @@ import {
   parseSigned,
   signedFor,
 } from "../shared/approval.ts";
-import { parseRepo, repoId, isBranch, isCommit } from "../shared/names.ts";
+import { parseRepo, publicKey, repoId, isBranch, isCommit } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
-import { KEYRING, PUSHER } from "./layout.ts";
+import { KEYRING } from "./layout.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type {
@@ -1349,12 +1349,12 @@ const main = async () => {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => process.exit(0));
 };
 
-// ---------------------------------------------------------------- renewal (root's)
-// A repository's keys are replaced by root, run by the host (host/repos.ts renewKeys:
-// `node keyring.ts renew <make|switch|done> <owner/repo>` as root in this VM), never through
-// the control socket: nothing the root's ordinary user can reach removes or replaces a key.
-// The keys directory and the agents' own sockets are the keyring user's alone (0700), and the
-// agents' relays pass only listing and signing.
+// ---------------------------------------------------------------- renewal (the host's)
+// A repository's keys are replaced by `node keyring.ts renew <make|switch|done> <owner/repo>`,
+// run by the host (host/repos.ts renewKeys) as root in this VM, which hands it to the
+// keyring's user: never through the control socket, and never by the root's ordinary user,
+// which cannot become the keyring's user. The keys directory and the agents' own sockets are
+// the keyring user's alone (0700), and the agents' relays pass only listing and signing.
 //
 // Each role's files say where its renewal is, so a run that stopped anywhere is finished by
 // the next one (the host runs every step each time; a step with nothing to do does nothing):
@@ -1365,13 +1365,14 @@ const main = async () => {
 //   load      the new key is added to its agent: from here both sign, and both are on the forge
 //   keep-old  <role>.pub is linked as <role>.old.pub
 //   private   <role>.next becomes <role>: the old private half is gone from disk
-//   public    <role>.next.pub becomes <role>.pub, published as create publishes it
-//   unload    the old key leaves its agent, unless a push holds it (pushHolding): then switch
-//             stops there, and a rerun after the push does this step alone
+//   public    <role>.next.pub becomes <role>.pub
+//   unload    the old key leaves its agent. A push or fetch that has not yet signed with the
+//             old key when it is unloaded fails and sends nothing; it is done again.
+// Then each role's public half is published as create publishes it, on every run.
 // held() and a keyring restart find <role>.pub at every point. Between `private` and `public`
 // the private half is the new one and the public half the old: a keyring restarted exactly
-// there holds the new key only, and a push the pusher starts then, named by the old public
-// half, gets no signature (nothing is pushed) until a rerun does `public`.
+// there holds the new key only, and fetches and pushes of that role, named by the old public
+// half, get no signature until a rerun.
 
 /** What is on disk of one role's renewal. */
 export type Renewal = { next: boolean; nextPub: boolean; oldPub: boolean };
@@ -1412,83 +1413,24 @@ declare namespace switchSteps {
   >;
 }
 
-/** The pusher's pushes now in flight name their write key by its public half, in a file of
- *  their own under the pusher's home (pusher.ts: `push-*`/write.pub, there from just after the
- *  claim until the push ends; a pusher that starts again removes what an earlier one left).
- *  Whether one of them is this key. */
-export const pushHolding = (pub: string): boolean => {
-  const body = pub.trim().split(" ")[1];
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(PUSHER.home);
-  } catch {
-    return false;
-  }
-  return names.some((name) => {
-    try {
-      return (
-        fs
-          .readFileSync(path.join(PUSHER.home, name, "write.pub"), "utf8")
-          .trim()
-          .split(" ")[1] === body
-      );
-    } catch {
-      return false;
-    }
-  });
-};
-
-declare namespace pushHolding {
-  /** a push whose identity is this key holds it; another key's push, or none, does not */
-  export type Holds = Given<
-    [
-      Invoke<typeof emptyRoot>,
-      Invoke<
-        typeof writeIn,
-        [
-          where: "pusher",
-          name: "push-a1/write.pub",
-          text: "ssh-ed25519 AAAAold desolate-write:acme/web\n",
-        ]
-      >,
-    ],
-    [
-      Expect<
-        Invoke<typeof pushHolding, [pub: "ssh-ed25519 AAAAold desolate-write:acme/web"]>,
-        "=",
-        true
-      >,
-      Expect<
-        Invoke<typeof pushHolding, [pub: "ssh-ed25519 AAAAnew desolate-write:acme/web"]>,
-        "=",
-        false
-      >,
-    ]
-  >;
-}
-
 const renewFiles = (repo: Repo, role: Role) => {
   const key = keyFile(repo, role);
   return { key, pub: `${key}.pub`, next: `${key}.next`, old: `${key}.old.pub` };
 };
 const has = (file: string) => fs.existsSync(file);
-/** What root makes here is the keyring's, as what the keyring makes itself is. */
-const keyrings = (file: string) => {
-  const owner = fs.statSync(KEYRING.keys);
-  fs.chownSync(file, owner.uid, owner.gid);
-};
-const auditAsRoot = (entry: Record<string, unknown>) => {
-  audit(entry);
-  keyrings(KEYRING.audit);
-};
+/** The key of a public key file: its type and base64, without the comment. */
+const keyIn = (text: string) => text.trim().split(" ").slice(0, 2).join(" ");
 
-/** One renewal step for each role the repository has, as root. Prints, for each role, the new
- *  public half not yet switched to and the old one not yet removed: what the host registers
- *  and removes on the forge. Exit 3: a push holds the old write key. */
+/** One renewal step for each role the repository has, as the keyring's user. Prints, for each
+ *  role, the new public half not yet switched to and the old one not yet removed: what the
+ *  host registers and removes on the forge. */
 export const renew = (
   step: string,
   repo: Repo,
 ): { role: Role; next: string | null; old: string | null }[] => {
+  // Everything it makes is then the keyring's, as what the keyring makes itself is.
+  if (fs.lstatSync(KEYRING.keys).uid !== process.getuid!())
+    throw new Error("the renewal runs as the keyring's user");
   const roles = (["read", "write"] as const).filter(
     (role) => has(renewFiles(repo, role).pub) || has(`${renewFiles(repo, role).next}.pub`),
   );
@@ -1496,18 +1438,31 @@ export const renew = (
   for (const role of roles) {
     const f = renewFiles(repo, role);
     const state = { next: has(f.next), nextPub: has(`${f.next}.pub`), oldPub: has(f.old) };
-    if (step === "make" && !state.nextPub && !state.oldPub) {
-      // A pair whose public half was never written is not one: made again.
-      fs.rmSync(f.next, { force: true });
-      execFileSync(
-        "ssh-keygen",
-        ["-q", "-t", "ed25519", "-f", f.next, "-N", "", "-C", commentOf(repo, role)],
-        { stdio: ["ignore", "ignore", "pipe"] },
-      );
-      fs.chmodSync(f.next, 0o600);
-      keyrings(f.next);
-      keyrings(`${f.next}.pub`);
-      auditAsRoot({ event: "renewal made", repo: repoId(repo), role });
+    if (step === "make" && !state.oldPub) {
+      // A pending pair is kept only if its private half gives its public half: a pair whose
+      // halves were not both written, or do not match, is made again.
+      const whole = (() => {
+        try {
+          const derived = execFileSync("ssh-keygen", ["-y", "-f", f.next], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          return keyIn(derived) === keyIn(fs.readFileSync(`${f.next}.pub`, "utf8"));
+        } catch {
+          return false;
+        }
+      })();
+      if (!whole) {
+        fs.rmSync(f.next, { force: true });
+        fs.rmSync(`${f.next}.pub`, { force: true });
+        execFileSync(
+          "ssh-keygen",
+          ["-q", "-t", "ed25519", "-f", f.next, "-N", "", "-C", commentOf(repo, role)],
+          { stdio: ["ignore", "ignore", "pipe"] },
+        );
+        fs.chmodSync(f.next, 0o600);
+        audit({ event: "renewal made", repo: repoId(repo), role });
+      }
     }
     if (step === "switch") {
       const steps = switchSteps(state);
@@ -1521,19 +1476,10 @@ export const renew = (
         if (at === "private") fs.renameSync(f.next, f.key);
         if (at === "public") {
           fs.renameSync(`${f.next}.pub`, f.pub);
-          publish(repo, role);
-          keyrings(pubFile(repo, role));
-          auditAsRoot({ event: "renewed", repo: repoId(repo), role });
+          audit({ event: "renewed", repo: repoId(repo), role });
         }
         if (at === "unload") {
           const old = fs.readFileSync(f.old, "utf8");
-          if (role === "write" && pushHolding(old)) {
-            console.error(
-              `a push of ${repoId(repo)} is in flight with the old write key, which stays loaded until it ends`,
-            );
-            process.exitCode = 3;
-            continue;
-          }
           const env = { ...process.env, SSH_AUTH_SOCK: agentOf(role) };
           // Not loaded (a keyring restarted since) is as good as removed: what it holds is checked.
           try {
@@ -1550,12 +1496,18 @@ export const renew = (
             throw new Error(`the old ${role} key of ${repoId(repo)} is still in its agent`);
         }
       }
+      publish(repo, role);
     }
     if (step === "done" && has(f.old) && !state.nextPub) fs.rmSync(f.old);
   }
   return roles.map((role) => {
     const f = renewFiles(repo, role);
-    const read = (file: string) => (has(file) ? fs.readFileSync(file, "utf8").trim() : null);
+    const read = (file: string) => {
+      if (!has(file)) return null;
+      const key = publicKey(fs.readFileSync(file, "utf8"));
+      if (!key) throw new Error(`${file} is not a public key`);
+      return key.line;
+    };
     return { role, next: read(`${f.next}.pub`), old: read(f.old) };
   });
 };
@@ -1589,6 +1541,96 @@ declare namespace renew {
         "ssh-ed25519 AAAAold desolate-read:acme/web\n"
       >,
     ]
+  >;
+  /** make: a pending pair is kept only if its private half gives its public half; one with
+   *  no private half, or another's, is made again */
+  export type Remakes = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/read", text: "private"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.pub",
+          text: "ssh-ed25519 AAAAold desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.next.pub",
+          text: "ssh-ed25519 AAAAstale desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/write", text: "private"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/write.pub",
+          text: "ssh-ed25519 AAAAold desolate-write:acme/web\n",
+        ]
+      >,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/write.next", text: "other"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/write.next.pub",
+          text: "ssh-ed25519 AAAAstale desolate-write:acme/web\n",
+        ]
+      >,
+      Invoke<typeof renew, [step: "make", repo: Web]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof namesIn, [where: "sys", dir: "keyring/acme/web"]>,
+        "=",
+        [
+          "read",
+          "read.next",
+          "read.next.pub",
+          "read.pub",
+          "write",
+          "write.next",
+          "write.next.pub",
+          "write.pub",
+        ]
+      >,
+      Expect<
+        Invoke<typeof readIn, [where: "sys", name: "keyring/acme/web/read.next.pub"]>,
+        "!=",
+        "ssh-ed25519 AAAAstale desolate-read:acme/web\n"
+      >,
+      Expect<
+        Invoke<typeof readIn, [where: "sys", name: "keyring/acme/web/write.next.pub"]>,
+        "!=",
+        "ssh-ed25519 AAAAstale desolate-write:acme/web\n"
+      >,
+    ]
+  >;
+  /** what it prints is a public key or nothing: a file that is not one is named */
+  export type NotAKey = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/read", text: "private"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.pub",
+          text: "ssh-ed25519 AAAAnew desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/read.old.pub", text: ""]>,
+    ],
+    Expect<
+      Invoke<typeof renew, [step: "make", repo: Web]>,
+      "throws",
+      "keyring/acme/web/read.old.pub is not a public key"
+    >
   >;
   /** done: once the switch is over, the old public half goes and the keys stay */
   export type Done = Given<
@@ -1634,6 +1676,9 @@ const renewMain = (args: string[]) => {
     process.exit(64);
   }
   try {
+    // Where the keys are is held to what the keyring holds it to when it starts.
+    const unsafe = keysDirRefusal(KEYRING.keys, fs.lstatSync(KEYRING.keys).uid);
+    if (unsafe) throw new Error(unsafe);
     console.log(JSON.stringify(renew(step!, repo)));
   } catch (error) {
     console.error(`keyring: ${(error as Error).message}`);
