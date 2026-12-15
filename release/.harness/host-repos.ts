@@ -151,10 +151,16 @@ export const ghInUse = (listed: unknown[]) => gh(listed, "HTTP 422: key is alrea
 export const ghRefusesAdd = (listed: unknown[]) =>
   gh(listed, "HTTP 403: Resource not accessible by integration");
 
-const gh = (listed: unknown[], added: string) => {
+/** The person's gh, for this test, first on PATH: `repo deploy-key list` answers as gh does
+ *  for a repository with no deploy keys, which is nothing on its output and exit 0.
+ *  @standsIn gh (the Mac user's GitHub CLI)
+ *  @realIn by hand against github.com (gh 2.93.0, a repository whose deploy keys were removed) */
+export const ghNoKeys = () => gh(null, "HTTP 422: key is already in use");
+
+const gh = (listed: unknown[] | null, added: string) => {
   const bin = file("bin");
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(file("gh-listed"), JSON.stringify(listed));
+  fs.writeFileSync(file("gh-listed"), listed === null ? "" : JSON.stringify(listed));
   fs.writeFileSync(
     path.join(bin, "gh"),
     `#!/bin/sh\ncase "$3" in\n  add) echo "${added}" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
