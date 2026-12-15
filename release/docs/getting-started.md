@@ -510,7 +510,7 @@ next `up`.
 
 ```bash
 desolate rm you--app/greet            # a workspace's VM (its branches stay); or Delete on the dashboard
-desolate rm you--app                   # a domain and its clones
+desolate rm you--app                   # a domain and its clones, if nothing in them would be lost (--discard: lose it)
 desolate destroy                  # every VM; your clones, keys and secrets stay (the next bootstrap puts them back)
 desolate destroy --all            # and ~/.desolate: mirrors, clones, the root's keys
 ```

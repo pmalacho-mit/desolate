@@ -1647,6 +1647,125 @@ const lookAtStop = async (w: Workspace) => {
 };
 const forget = (vm: string) => fs.rmSync(lookedFile(vm), { force: true });
 
+/** The last look at each checkout of a domain, kept past its workspace: as a workspace is
+ *  removed, what was seen of each of its checkouts (as it stopped, or by `--if-clean` just
+ *  before), or, with no look, nothing (a later workspace may have changed what an earlier one
+ *  saw). While no workspace of the domain exists, only a person on the Mac changes those
+ *  files, so the domain's removal is judged by it (lostOnMac). */
+type CheckoutLook = { at: string; lost: string[] };
+const looksFile = (domain: string) => path.join(paths.state, "looked", `${domain}.json`);
+const looksOf = (domain: string): Record<string, CheckoutLook> => {
+  try {
+    const value = JSON.parse(fs.readFileSync(looksFile(domain), "utf8")) as unknown;
+    return value && typeof value === "object" ? (value as Record<string, CheckoutLook>) : {};
+  } catch {
+    return {};
+  }
+};
+export const keepLooks = (
+  domain: string,
+  checkouts: readonly string[],
+  look: { at: string; lost: readonly string[] } | null,
+) => {
+  const looks = looksOf(domain);
+  for (const p of checkouts) {
+    // A reason names its checkout at its end; one that names none is every checkout's.
+    const named = (l: string) => checkouts.find((c) => l.endsWith(` ${c}`));
+    if (look) looks[p] = { at: look.at, lost: look.lost.filter((l) => (named(l) ?? p) === p) };
+    else delete looks[p];
+  }
+  fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
+};
+
+declare namespace keepLooks {
+  /** each checkout keeps what was seen in it, and a reason that names no checkout is each one's */
+  export type ByCheckout = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"],
+          look: {
+            at: "2026-12-14T10:00:00Z";
+            lost: [
+              "uncommitted changes or untracked files in /workspaces/acme/web",
+              "1 line of its answer could not be read",
+            ];
+          },
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      [
+        "uncommitted changes or untracked files in /workspaces/acme/web, 1 line of its answer could not be read (when last seen, 2026-12-14T10:00:00Z)",
+        "1 line of its answer could not be read (when last seen, 2026-12-14T10:00:00Z)",
+      ]
+    >
+  >;
+  /** a workspace removed with no look leaves its checkouts not looked at, whatever an earlier
+   *  one saw; a clean look says nothing (the control) */
+  export type NoLookForgets = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+        ]
+      >,
+      Invoke<typeof keepLooks, [domain: "acme", checkouts: ["/workspaces/acme/api"], look: null]>,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      ["/workspaces/acme/api was not looked at before its workspace was removed"]
+    >
+  >;
+}
+
+/** What each checkout folder of a domain held when last seen (keepLooks), for its removal:
+ *  one seen clean says nothing; one that had something, or was never looked at, is named. */
+export const lostOnMac = (domain: string, checkouts = checkoutsOnMac(domain)): string[] => {
+  const looks = looksOf(domain);
+  return checkouts.flatMap((p) => {
+    const look = looks[p];
+    if (!look || !Array.isArray(look.lost))
+      return [`${p} was not looked at before its workspace was removed`];
+    return look.lost.length ? [`${look.lost.join(", ")} (when last seen, ${look.at})`] : [];
+  });
+};
+
+/** What removing a domain, or one repository of it, would lose: the root's word on its
+ *  commits, offers and outbox, and the Mac's last look at each checkout folder; per
+ *  repository, in words. */
+export const lostInDomain = async (domain: string, repo?: string): Promise<string[]> => {
+  const byRepo = new Map<string, string[]>();
+  for (const r of await rootctl("domain.lost", { slug: domain, repo }, { quiet: true }))
+    byRepo.set(r.repo, [...r.lost]);
+  const prefix = `${guest.workspaces}/`;
+  const checkouts = checkoutsOnMac(domain).filter(
+    (p) => repo === undefined || p === `${prefix}${repo}` || p.startsWith(`${prefix}${repo}/`),
+  );
+  for (const p of checkouts) {
+    const id = p.slice(prefix.length).split("/").slice(0, 2).join("/");
+    for (const why of lostOnMac(domain, [p])) byRepo.set(id, [...(byRepo.get(id) ?? []), why]);
+  }
+  return [...byRepo].map(([id, lost]) => `${id}: ${lost.join("; ")}`);
+};
+
 /** The checkouts a look at a workspace covers, and the only ones its answer may name: never
  *  fewer than the Mac made it with (guardedCheckouts), whatever the root says now. The
  *  host's own look (`--if-clean`, a stop) and its VM's daemon's (host/daemon.ts) alike. */
@@ -1758,9 +1877,15 @@ declare namespace guardedCheckouts {
 export const remove = async (
   target: string | undefined,
   out: Out,
-  options: { ifClean?: boolean; ifPushed?: boolean } = {},
+  options: { ifClean?: boolean; ifPushed?: boolean; discard?: boolean } = {},
 ) => {
   if (target && !target.includes("/")) {
+    if (options.ifClean || options.ifPushed)
+      refuse(
+        "--if-clean and --if-pushed are for a workspace: a domain is removed only if nothing would be lost",
+        `desolate rm ${target}`,
+        EXIT.usage,
+      );
     if (!isSlug(target))
       refuse(
         `'${target}' is not a domain name`,
@@ -1783,32 +1908,53 @@ export const remove = async (
             `look at ${RULES}, or move it away (every domain's services on the Mac go with it), then: desolate rm ${target}`,
           ),
         );
+    // Nothing would be lost, unless the person says to discard it: what the root holds of the
+    // domain's, and each checkout as last seen. While a workspace remains, the root refuses.
+    if (
+      !options.discard &&
+      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0
+    ) {
+      const lost = await lostInDomain(target);
+      if (lost.length > 0)
+        refuse(
+          `the domain ${target} was not removed: it holds what would be lost: ${lost.join("; ")}`,
+          `push it or discard it first (desolate up ${target}/<name> to work on it), or remove it and lose it: desolate rm ${target} --discard`,
+          EXIT.busy,
+        );
+    }
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
+    fs.rmSync(looksFile(target), { force: true });
     // Its template is its own and goes with it.
     await (await import("./templates.ts")).removeAll(target);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
     return out(`removed the domain ${target}; ${printable(result.kept)}.`);
   }
+  if (options.discard)
+    refuse(
+      "--discard is for a domain: a workspace is removed without a look unless --if-clean asks for one",
+      `desolate rm ${target}`,
+      EXIT.usage,
+    );
   const w = await find(target);
+  // What was last seen of its checkouts, kept for its domain past it (keepLooks): as it
+  // stopped, or by --if-clean just below.
+  const running = (await backend().info(w.vm)).status === "running";
+  const stopLook = running ? null : lookedAt(w.vm);
+  let seen: { at: string; lost: string[] } | null = stopLook?.atStop ? stopLook : null;
   // --if-clean (a workspace closing one it started, or the dashboard's Delete): only if
   // nothing would be lost. A stopped one is judged by what was seen as it stopped.
   if (options.ifClean || options.ifPushed) {
-    const running = (await backend().info(w.vm)).status === "running";
-    const kept = running ? null : lookedAt(w.vm);
     // (The checkouts looked at are never fewer than the Mac made it with: unsaved.
     // `--if-pushed` rests on the root's word: whether a commit is on the remote is the root's
     // to say, which holds the mirror, by design.)
+    if (options.ifClean && running) seen = { at: new Date().toISOString(), lost: await unsaved(w) };
     const lost = !options.ifClean
       ? []
-      : running
-        ? await unsaved(w)
-        : kept?.atStop
-          ? kept.lost
-          : [
-              "it is stopped, and was not looked at as it stopped (start it, or remove it yourself)",
-            ];
+      : seen
+        ? [...seen.lost]
+        : ["it is stopped, and was not looked at as it stopped (start it, or remove it yourself)"];
     if (options.ifPushed) {
       const pushed = await rootctl(
         "workspace.unpushed",
@@ -1824,12 +1970,14 @@ export const remove = async (
         EXIT.busy,
       );
   }
+  const checkouts = lookedCheckouts(w);
   await backend().destroy(w.vm);
   await disconnectWorkspace(w.vm);
   await rootctl("proxy.stop", { vm: w.vm }, { quiet: true }).catch(() => {});
   fs.rmSync(paths.link(w.vm), { recursive: true, force: true });
   await rootctl("workspace.remove", { domain: w.domain, name: w.workspace }, { quiet: true });
   (await import("./spawn.ts")).forget(w.domain, w.workspace);
+  keepLooks(w.domain, checkouts, seen);
   forget(w.vm);
   fs.rmSync(checkoutsFile(w.vm), { force: true });
   out(
@@ -1838,7 +1986,73 @@ export const remove = async (
 };
 
 declare namespace remove {
-  type Answer = { "domain.remove": { domain: "acme"; kept: "its clones are kept" } };
+  type Shown = {
+    slug: "acme";
+    title: "Acme";
+    repos: ["acme/web"];
+    createdAt: "2026-11-16T09:00:00.000Z";
+    workspaces: [];
+  };
+  type Answer = {
+    "domain.show": Shown;
+    "domain.lost": [];
+    "domain.remove": { domain: "acme"; kept: "its clones are kept" };
+  };
+  type Lost = {
+    "domain.show": Shown;
+    "domain.lost": [
+      { repo: "acme/web"; lost: ["1 commit(s) on fix that the remote does not have"] },
+    ];
+    "domain.remove": { domain: "acme"; kept: "its clones are kept" };
+  };
+  /** what would be lost (the root's word, and a checkout never looked at) stops the removal
+   *  before the root is asked to remove, and says both ways out; Domain is the control */
+  export type LostWork = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/web/.git/HEAD", text: "x"]>,
+      Invoke<typeof rootAnswers, [answers: Lost]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect]]>,
+        "=",
+        {
+          message: "the domain acme was not removed: it holds what would be lost: acme/web: 1 commit(s) on fix that the remote does not have; /workspaces/acme/web was not looked at before its workspace was removed";
+          fix: "push it or discard it first (desolate up acme/<name> to work on it), or remove it and lose it: desolate rm acme --discard";
+          code: 75;
+        }
+      >,
+      Expect<Invoke<typeof homeHas, [name: "domains/acme/repos/acme/web/.git/HEAD"]>, "=", true>,
+    ]
+  >;
+  /** --discard removes it all the same, without asking the root what would be lost */
+  export type Discard = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/web/.git/HEAD", text: "x"]>,
+      Invoke<typeof rootAnswers, [answers: Lost]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect, options: { discard: true }]>,
+    ],
+    [
+      Expect<Invoke<typeof said>, "=", ["removed the domain acme; its clones are kept."]>,
+      Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", false>,
+    ]
+  >;
+  /** a workspace's flags on a domain are refused, not passed over: the check is the default */
+  export type WorkspaceFlags = Expect<
+    Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect, { ifClean: true }]]>,
+    "=",
+    {
+      message: "--if-clean and --if-pushed are for a workspace: a domain is removed only if nothing would be lost";
+      fix: "desolate rm acme";
+      code: 64;
+    }
+  >;
   /** the domain asked about, removed on the Mac once the root says it removed that one */
   export type Domain = Given<
     [
@@ -1909,7 +2123,16 @@ declare namespace remove {
     [
       Given<
         [
-          Invoke<typeof rootAnswers, [answers: { "domain.remove": { domain: ".."; kept: "" } }]>,
+          Invoke<
+            typeof rootAnswers,
+            [
+              answers: {
+                "domain.show": Shown;
+                "domain.lost": [];
+                "domain.remove": { domain: ".."; kept: "" };
+              },
+            ]
+          >,
           Invoke<typeof vmAnswers, [answers: { list: [] }]>,
         ],
         Expect<
@@ -1924,7 +2147,16 @@ declare namespace remove {
       >,
       Given<
         [
-          Invoke<typeof rootAnswers, [answers: { "domain.remove": { domain: "beta"; kept: "" } }]>,
+          Invoke<
+            typeof rootAnswers,
+            [
+              answers: {
+                "domain.show": Shown;
+                "domain.lost": [];
+                "domain.remove": { domain: "beta"; kept: "" };
+              },
+            ]
+          >,
           Invoke<typeof vmAnswers, [answers: { list: [] }]>,
         ],
         Expect<
