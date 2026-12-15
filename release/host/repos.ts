@@ -17,7 +17,14 @@ import type {
   Table,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { collect, fakeStack, rootAnswers, rootAsked, said } from "../.harness/host-stack.ts";
-import type { forgeAdmin, forgeGot, keyringHolds, standInStack } from "../.harness/host-repos.ts";
+import type {
+  forgeAdmin,
+  forgeGot,
+  ghInUse,
+  githubStack,
+  keyringHolds,
+  standInStack,
+} from "../.harness/host-repos.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 type Out = (line: string) => void;
@@ -516,6 +523,66 @@ declare namespace clone {
       >,
       Expect<Invoke<typeof forgeGot>, "=", []>,
     ]
+  >;
+  /** GitHub's "already in use" counts as registered only when the key is on this repository */
+  export type InUseHere = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<
+        typeof ghInUse,
+        [
+          listed: [
+            {
+              key: "ssh-ed25519 AAAAread";
+              title: "desolate read (host 0a1b2c3d, desolate)";
+              readOnly: true;
+            },
+          ],
+        ]
+      >,
+      Invoke<typeof clone, [name: "acme/web", options: ReadOnly, out: typeof collect, json: false]>,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "  read key: already registered",
+        "cloned acme/web: 3 branch(es), default main, 0 LFS object(s); read-only (no write key).",
+        "next: desolate domain create <slug> --repo acme/web   (or, to a domain you have: desolate domain <slug> add --repo acme/web; or clone again with --domain <slug>)",
+      ]
+    >
+  >;
+  /** in use, but not on this repository: it is another repository's deploy key, so refused */
+  export type InUseElsewhere = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<typeof ghInUse, [listed: []]>,
+    ],
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          run: typeof clone,
+          args: [name: "acme/web", options: ReadOnly, out: typeof collect, json: false],
+        ]
+      >,
+      "=",
+      {
+        message: "read key: not on acme/web";
+        fix: "desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)";
+        code: 1;
+      }
+    >
   >;
   /** a keyring file of two lines is not a key: refused, and the forge is given nothing */
   export type NotAKey = Given<

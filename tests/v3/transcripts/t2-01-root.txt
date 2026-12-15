@@ -288,6 +288,11 @@ acme/widgets  write key (a deploy key with write access):
 Only public halves are ever shown: the private halves do not leave the root's keyring.
 [exit 0]
 
+$ desolate keys acme/widgets --check
+read key: registered on acme/widgets
+write key: registered on acme/widgets, with write access
+[exit 0]
+
 ## refusals
 
 $ desolate fetch acme/never-cloned

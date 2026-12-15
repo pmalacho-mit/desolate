@@ -69,3 +69,31 @@ export const forgeAdmin = (listed: unknown[] = []) => {
 /** Each call the forge's admin was given, its arguments joined by spaces. */
 export const forgeGot = (): string[] =>
   fs.readFileSync(file("forge-calls"), "utf8").split("\n").filter(Boolean);
+
+/** host/stack.ts for a stack on GitHub, whose root VM has only the keyring above.
+ *  @standsIn release/host/stack.ts
+ *  @realIn by hand against github.com */
+export const githubStack = {
+  ...standInStack,
+  config: () => ({ backend: "fake", forge: { kind: "github" } }),
+};
+
+/** The person's gh, for this test, first on PATH: `repo deploy-key add` answers as GitHub does
+ *  for a key already in use, and `repo deploy-key list` with `listed`.
+ *  @standsIn gh (the Mac user's GitHub CLI)
+ *  @realIn by hand against github.com */
+export const ghInUse = (listed: unknown[]) => {
+  const bin = file("bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(file("gh-listed"), JSON.stringify(listed));
+  fs.writeFileSync(
+    path.join(bin, "gh"),
+    `#!/bin/sh\ncase "$3" in\n  add) echo "HTTP 422: key is already in use" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  onTestFinished(() => {
+    process.env.PATH = before;
+  });
+};
