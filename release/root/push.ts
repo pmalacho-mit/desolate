@@ -30,7 +30,7 @@ import { pushed } from "./raw-push.ts";
 import { submitForReview } from "./review-client.ts";
 import { send } from "./send.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 /** The command line, read: which half (`prepare` or `run`), the push it names, and the flags.
@@ -423,6 +423,91 @@ declare namespace refuseOtherApproval {
   ];
 }
 
+/** The forge's words (pusher.ts gives its ssh's last lines with the error) that mean it did
+ *  not accept the repository's write key: registered read-only, deleted, or another
+ *  repository's. They only choose among the fixed lines below: none of the forge's text is
+ *  ever in a fix. */
+const KEY_REFUSED = [
+  /denied to deploy key/i,
+  /marked as read only/i,
+  /permission denied \(publickey\)/i,
+];
+/** What to do about a write key the forge did not accept. */
+const keyFix = (repo: string) =>
+  `compare desolate keys ${repo} with the repository's deploy keys on GitHub (the write key needs write access); desolate clone ${repo} --no-domain registers the same keys again`;
+
+/** What to do after a push the pusher did not make, by why. {@link pushFix.ByReason} */
+export const pushFix = (
+  failed: { moved?: boolean; error: string },
+  repo: string,
+  branch: string,
+) =>
+  failed.moved
+    ? `the remote's ${branch} has moved: desolate fetch ${repo}, then rebase in the workspace and offer again`
+    : KEY_REFUSED.some((words) => words.test(failed.error))
+      ? keyFix(repo)
+      : "try the push again; desolate doctor";
+
+declare namespace pushFix {
+  type Key =
+    "compare desolate keys acme/app with the repository's deploy keys on GitHub (the write key needs write access); desolate clone acme/app --no-domain registers the same keys again";
+  /** a remote that moved; a write key the forge refused, in each of its words (any case);
+   *  the control: anything else is tried again */
+  export type ByReason = Table<
+    typeof pushFix,
+    [
+      [
+        args: [
+          failed: { moved: true; error: "non-fast-forward" },
+          repo: "acme/app",
+          branch: "main",
+        ],
+        expected: "the remote's main has moved: desolate fetch acme/app, then rebase in the workspace and offer again",
+      ],
+      [
+        args: [
+          failed: {
+            error: "the forge ended the conversation early (ssh: ERROR: Permission to acme/app.git denied to deploy key): nothing was pushed";
+          },
+          repo: "acme/app",
+          branch: "main",
+        ],
+        expected: Key,
+      ],
+      [
+        args: [
+          failed: {
+            error: "the forge ended the conversation early (ssh: ERROR: The key you are authenticating with has been marked as read only.): nothing was pushed";
+          },
+          repo: "acme/app",
+          branch: "main",
+        ],
+        expected: Key,
+      ],
+      [
+        args: [
+          failed: {
+            error: "the forge ended the conversation early (ssh: git@github.com: PERMISSION DENIED (PUBLICKEY).): nothing was pushed";
+          },
+          repo: "acme/app",
+          branch: "main",
+        ],
+        expected: Key,
+      ],
+      [
+        args: [
+          failed: {
+            error: "the forge ended the conversation early (ssh: Connection reset): nothing was pushed";
+          },
+          repo: "acme/app",
+          branch: "main",
+        ],
+        expected: "try the push again; desolate doctor",
+      ],
+    ]
+  >;
+}
+
 const main = async () => {
   // When this push was asked for: an offer of the branch taken after it is not one it
   // superseded (raw-push.ts, isMoot).
@@ -503,13 +588,7 @@ const main = async () => {
         const failed = await send(repo, String(held.answer.id), { pack: signed.pack }, (line) =>
           process.stderr.write(`${line}\n`),
         );
-        if (failed)
-          throw new Refusal(
-            failed.error,
-            failed.moved
-              ? `the remote's ${branch} has moved: desolate fetch ${r.repo}, then rebase in the workspace and offer again`
-              : "try the push again; desolate doctor",
-          );
+        if (failed) throw new Refusal(failed.error, pushFix(failed, r.repo, branch));
       } finally {
         await held.release();
       }
