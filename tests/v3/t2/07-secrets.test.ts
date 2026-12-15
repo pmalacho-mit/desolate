@@ -788,10 +788,12 @@ describe("T2 phase 4: a domain's secrets", () => {
     );
     const rules = JSON.parse(stack.quiet("domain", "gone", "net", "show", "--json").stdout);
     assert.deepEqual([rules.mode, rules.hosts], ["open", []], "the default rules");
-    assert.match(
-      stack.quiet("domain", "dev", "secret", "list").stdout,
-      /MYAPP-API-KEY/,
-      "control: another domain's secret stays",
+    assert.equal(
+      stack.inRoot(["test", "-f", "/var/lib/desolate-proxies/secrets/dev.index.json"], {
+        root: true,
+      }).code,
+      0,
+      "control: another domain's secrets stay",
     );
     assert.equal(stack.quiet("rm", "gone").code, 0);
   });
