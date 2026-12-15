@@ -36,7 +36,7 @@ import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daem
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
-import { backend, ensureProxyUser, rootctl } from "./stack.ts";
+import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
   Caught,
@@ -1541,6 +1541,55 @@ export const stop = async (target: string | undefined, out: Out) => {
   );
 };
 
+/** A stopped workspace, brought in line with its domain's repositories before its VM starts:
+ *  a repository the domain gained gets its checkout, one it no longer lists is dropped (the
+ *  root's `workspace.align`), and the VM's mirrors follow. When the domain's list is the
+ *  plan's, this is one read of a small file and nothing more. A running one is not changed. */
+const alignToDomain = async (w: Workspace, out: Out): Promise<Workspace> => {
+  let listed: string[];
+  try {
+    const repos = (
+      JSON.parse(fs.readFileSync(path.join(paths.domain(w.domain), "domain.json"), "utf8")) as {
+        repos?: unknown;
+      }
+    ).repos;
+    listed = Array.isArray(repos) ? repos.filter((r) => parseRepo(r) !== null) : [];
+  } catch {
+    return w;
+  }
+  const was = w.repos ?? [];
+  if (listed.length === was.length && listed.every((r) => was.includes(r))) return w;
+  // The VM's mirrors first, then the plan: a start cut short between them does both again.
+  await backend().reshare(specOf(w, listed));
+  const now = (await rootctl(
+    "workspace.align",
+    { domain: w.domain, name: w.workspace },
+    { quiet: true },
+  )) as Workspace;
+  if (now.repos?.length !== listed.length || !listed.every((r) => now.repos!.includes(r)))
+    await backend().reshare(specOf(now, now.repos ?? []));
+  // What a look covers follows the plan, and keeps any checkout of this one still on the Mac.
+  const onMac = new Set(checkoutsOnMac(w.domain));
+  recordCheckouts(
+    w.vm,
+    [
+      ...new Set([
+        ...now.checkouts.map((c) => c.path),
+        ...(recordedCheckouts(w.vm) ?? []).filter((p) => onMac.has(p)),
+      ]),
+    ].map((p) => ({ path: p })),
+  );
+  const added = now.checkouts.filter((c) => !was.includes(c.repo));
+  const dropped = was.filter((r) => !(now.repos ?? []).includes(r));
+  out(
+    `the repositories of ${w.domain} changed since ${w.domain}/${w.workspace} was made: ${[
+      ...added.map((c) => `added ${c.repo} (${c.path})`),
+      ...dropped.map((r) => `dropped ${r}`),
+    ].join("; ")}`,
+  );
+  return now;
+};
+
 export const start = async (target: string | undefined, out: Out) => {
   const shared = sharedFolderRefusal();
   if (shared) refuse(shared.why, shared.fix);
@@ -1573,6 +1622,7 @@ export const start = async (target: string | undefined, out: Out) => {
       false,
     );
   }
+  const plan = info.status === "running" ? w : await alignToDomain(w, out);
   if (info.status !== "running") {
     // Its link's connections from its last run end before the start makes its link token
     // new (lima.ts): one proved with the old token carries nothing past it.
@@ -1580,7 +1630,7 @@ export const start = async (target: string | undefined, out: Out) => {
     await b.start(w.vm);
   }
   const { devcontainer, editorDown, editorStarting } = await startServices(
-    w,
+    plan,
     info.status !== "running",
   );
   await rootctl(
@@ -1646,6 +1696,211 @@ const lookAtStop = async (w: Workspace) => {
   return looked;
 };
 const forget = (vm: string) => fs.rmSync(lookedFile(vm), { force: true });
+
+/** The last look at each checkout of a domain, kept past its workspace: as a workspace is
+ *  removed, what was seen of each of its checkouts (as it stopped, or by `--if-clean` just
+ *  before), or, with no look, nothing (a later workspace may have changed what an earlier one
+ *  saw). While no workspace of the domain exists, only a person on the Mac changes those
+ *  files, so the domain's removal is judged by it (lostOnMac). */
+type CheckoutLook = { at: string; lost: string[] };
+const looksFile = (domain: string) => path.join(paths.state, "looked", `${domain}.json`);
+const looksOf = (domain: string): Record<string, CheckoutLook> => {
+  try {
+    const value = JSON.parse(fs.readFileSync(looksFile(domain), "utf8")) as unknown;
+    return value && typeof value === "object" ? (value as Record<string, CheckoutLook>) : {};
+  } catch {
+    return {};
+  }
+};
+/** One look at a workspace, by checkout: a reason names its checkout at its end; one that
+ *  names none is every checkout's. With no look, each is not looked at (undefined). */
+const byCheckout = (
+  checkouts: readonly string[],
+  look: { at: string; lost: readonly string[] } | null,
+): Record<string, CheckoutLook | undefined> => {
+  const named = (l: string) => checkouts.find((c) => l.endsWith(` ${c}`));
+  return Object.fromEntries(
+    checkouts.map((p) => [
+      p,
+      look ? { at: look.at, lost: look.lost.filter((l) => (named(l) ?? p) === p) } : undefined,
+    ]),
+  );
+};
+export const keepLooks = (
+  domain: string,
+  checkouts: readonly string[],
+  look: { at: string; lost: readonly string[] } | null,
+  until: string = new Date().toISOString(),
+) => {
+  // Every workspace of a domain can write in every checkout of it: a look at another checkout
+  // taken before this workspace last ran (`until`) no longer says what is there.
+  const kept = looksOf(domain);
+  for (const [p, other] of Object.entries(kept))
+    if (!checkouts.includes(p) && !(other && other.at >= until)) delete kept[p];
+  const looks: Record<string, CheckoutLook | undefined> = {
+    ...kept,
+    ...byCheckout(checkouts, look),
+  };
+  fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
+};
+
+declare namespace keepLooks {
+  /** each checkout keeps what was seen in it, and a reason that names no checkout is each one's */
+  export type ByCheckout = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"],
+          look: {
+            at: "2026-12-14T10:00:00Z";
+            lost: [
+              "uncommitted changes or untracked files in /workspaces/acme/web",
+              "1 line of its answer could not be read",
+            ];
+          },
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      [
+        "uncommitted changes or untracked files in /workspaces/acme/web, 1 line of its answer could not be read (when last seen, 2026-12-14T10:00:00Z)",
+        "1 line of its answer could not be read (when last seen, 2026-12-14T10:00:00Z)",
+      ]
+    >
+  >;
+  /** a workspace removed with no look leaves its checkouts not looked at, whatever an earlier
+   *  one saw; a clean look says nothing (the control) */
+  export type NoLookForgets = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+        ]
+      >,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/api"],
+          look: null,
+          until: "2026-12-14T09:00:00Z",
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      ["/workspaces/acme/api was not looked at as its workspace stopped or was removed"]
+    >
+  >;
+  /** a look kept of another checkout is worth nothing once a workspace of the domain ran after
+   *  it (each can write in every checkout): it goes; the control: NoLookForgets, where that
+   *  workspace last ran before the look */
+  export type LaterRunForgets = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+          until: "2026-12-14T10:00:00Z",
+        ]
+      >,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/api"],
+          look: { at: "2026-12-14T11:00:00Z"; lost: [] },
+          until: "2026-12-14T11:00:00Z",
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof lostOnMac,
+        [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
+      >,
+      "=",
+      ["/workspaces/acme/web was not looked at as its workspace stopped or was removed"]
+    >
+  >;
+}
+
+/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo). */
+export const forgetLooks = (domain: string, repo: string) => {
+  const looks = looksOf(domain);
+  const own = `${guest.workspaces}/${repo}`;
+  for (const p of Object.keys(looks)) if (p === own || p.startsWith(`${own}/`)) delete looks[p];
+  fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
+};
+
+/** What each checkout folder of a domain held when last seen (keepLooks), for its removal:
+ *  one seen clean says nothing; one that had something, or was never looked at, is named. */
+export const lostOnMac = (
+  domain: string,
+  checkouts = checkoutsOnMac(domain),
+  newer: Record<string, CheckoutLook | undefined> = {},
+): string[] => {
+  const looks = { ...looksOf(domain), ...newer };
+  return checkouts.flatMap((p) => {
+    const look = looks[p];
+    if (!look || !Array.isArray(look.lost))
+      return [`${p} was not looked at as its workspace stopped or was removed`];
+    return look.lost.length ? [`${look.lost.join(", ")} (when last seen, ${look.at})`] : [];
+  });
+};
+
+/** What removing a domain, or one repository of it, would lose: the root's word on its
+ *  commits, offers and outbox, and the Mac's last look at each checkout folder; per
+ *  repository, in words. */
+export const lostInDomain = async (
+  domain: string,
+  repo?: string,
+  stopped: readonly { vm: string; domain: string; checkouts: readonly { path?: string }[] }[] = [],
+): Promise<string[]> => {
+  // A stopped workspace's checkouts as it stopped (its own look, kept until it starts), over
+  // what an earlier one saw.
+  const newer = Object.assign(
+    {},
+    ...stopped.map((w) => {
+      const kept = lookedAt(w.vm);
+      return byCheckout(lookedCheckouts(w), kept?.atStop ? kept : null);
+    }),
+  ) as Record<string, CheckoutLook | undefined>;
+  const byRepo = new Map<string, string[]>();
+  for (const r of await rootctl("domain.lost", { slug: domain, repo }, { quiet: true }))
+    byRepo.set(r.repo, [...r.lost]);
+  const prefix = `${guest.workspaces}/`;
+  const checkouts = checkoutsOnMac(domain).filter(
+    (p) => repo === undefined || p === `${prefix}${repo}` || p.startsWith(`${prefix}${repo}/`),
+  );
+  for (const p of checkouts) {
+    const id = p.slice(prefix.length).split("/").slice(0, 2).join("/");
+    for (const why of lostOnMac(domain, [p], newer))
+      byRepo.set(id, [...(byRepo.get(id) ?? []), why]);
+  }
+  return [...byRepo].map(([id, lost]) => `${id}: ${lost.join("; ")}`);
+};
 
 /** The checkouts a look at a workspace covers, and the only ones its answer may name: never
  *  fewer than the Mac made it with (guardedCheckouts), whatever the root says now. The
@@ -1758,15 +2013,36 @@ declare namespace guardedCheckouts {
 export const remove = async (
   target: string | undefined,
   out: Out,
-  options: { ifClean?: boolean; ifPushed?: boolean } = {},
+  options: { ifClean?: boolean; ifPushed?: boolean; discard?: boolean } = {},
 ) => {
   if (target && !target.includes("/")) {
+    if (options.ifClean || options.ifPushed)
+      refuse(
+        "--if-clean and --if-pushed are for a workspace: a domain is removed only if nothing would be lost",
+        `desolate rm ${target}`,
+        EXIT.usage,
+      );
     if (!isSlug(target))
       refuse(
         `'${target}' is not a domain name`,
         "a domain name is a slug: lowercase letters, digits and single dashes, at most 40",
         EXIT.usage,
       );
+    // Nothing would be lost, unless the person says to discard it: what the root holds of the
+    // domain's, and each checkout as last seen. Asked before anything of the domain's is taken
+    // away. While a workspace remains, the root refuses (domain.remove, below).
+    if (
+      !options.discard &&
+      (await rootctl("domain.show", { slug: target }, { quiet: true })).workspaces.length === 0
+    ) {
+      const lost = await lostInDomain(target);
+      if (lost.length > 0)
+        refuse(
+          `the domain ${target} was not removed: it holds what would be lost: ${lost.join("; ")}`,
+          `push it or discard it first (desolate up ${target} to work on it), or remove it and lose it: desolate rm ${target} --discard`,
+          EXIT.busy,
+        );
+    }
     // Its services on the Mac go first, so that a removal that fails leaves less reach, never
     // more, and a domain made later with its name starts with none. Rules that cannot be read
     // cannot be taken away: refused, and nothing is removed.
@@ -1786,29 +2062,52 @@ export const remove = async (
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
-    // Its template is its own and goes with it.
+    fs.rmSync(looksFile(target), { force: true });
+    // What else was the domain's goes with it, so a domain made later with its name starts
+    // with none of it: its secrets (root's to delete, once the root's user has stopped its
+    // secrets proxy: domain.remove, just above), its template, its spawn limit, its remote in
+    // the git VM's clones.
+    const secretsKept = await forgetSecrets(target);
     await (await import("./templates.ts")).removeAll(target);
+    (await import("./spawn.ts")).forgetDomain(target);
+    const remoteKept = await (await import("./git-vm.ts")).forgetDomain(target);
     fs.rmSync(paths.domain(target), { recursive: true, force: true });
-    return out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    if (secretsKept)
+      refuse(
+        `the domain ${target} was removed, but the root did not delete its secrets (${secretsKept})`,
+        "desolate doctor",
+      );
+    out(`removed the domain ${target}; ${printable(result.kept)}.`);
+    if (remoteKept)
+      out(
+        `The git VM's clones still have the remote ${target} (${remoteKept}): in each, git remote remove ${target}`,
+      );
+    return;
   }
+  if (options.discard)
+    refuse(
+      "--discard is for a domain: a workspace is removed without a look unless --if-clean asks for one",
+      `desolate rm ${target}`,
+      EXIT.usage,
+    );
   const w = await find(target);
+  // What was last seen of its checkouts, kept for its domain past it (keepLooks): as it
+  // stopped, or by --if-clean just below.
+  const running = (await backend().info(w.vm)).status === "running";
+  const stopLook = running ? null : lookedAt(w.vm);
+  let seen: { at: string; lost: string[] } | null = stopLook?.atStop ? stopLook : null;
   // --if-clean (a workspace closing one it started, or the dashboard's Delete): only if
   // nothing would be lost. A stopped one is judged by what was seen as it stopped.
   if (options.ifClean || options.ifPushed) {
-    const running = (await backend().info(w.vm)).status === "running";
-    const kept = running ? null : lookedAt(w.vm);
     // (The checkouts looked at are never fewer than the Mac made it with: unsaved.
     // `--if-pushed` rests on the root's word: whether a commit is on the remote is the root's
     // to say, which holds the mirror, by design.)
+    if (options.ifClean && running) seen = { at: new Date().toISOString(), lost: await unsaved(w) };
     const lost = !options.ifClean
       ? []
-      : running
-        ? await unsaved(w)
-        : kept?.atStop
-          ? kept.lost
-          : [
-              "it is stopped, and was not looked at as it stopped (start it, or remove it yourself)",
-            ];
+      : seen
+        ? [...seen.lost]
+        : ["it is stopped, and was not looked at as it stopped (start it, or remove it yourself)"];
     if (options.ifPushed) {
       const pushed = await rootctl(
         "workspace.unpushed",
@@ -1824,12 +2123,14 @@ export const remove = async (
         EXIT.busy,
       );
   }
+  const checkouts = lookedCheckouts(w);
   await backend().destroy(w.vm);
   await disconnectWorkspace(w.vm);
   await rootctl("proxy.stop", { vm: w.vm }, { quiet: true }).catch(() => {});
   fs.rmSync(paths.link(w.vm), { recursive: true, force: true });
   await rootctl("workspace.remove", { domain: w.domain, name: w.workspace }, { quiet: true });
   (await import("./spawn.ts")).forget(w.domain, w.workspace);
+  keepLooks(w.domain, checkouts, seen, !running && stopLook?.atStop ? stopLook.at : undefined);
   forget(w.vm);
   fs.rmSync(checkoutsFile(w.vm), { force: true });
   out(
@@ -1838,7 +2139,73 @@ export const remove = async (
 };
 
 declare namespace remove {
-  type Answer = { "domain.remove": { domain: "acme"; kept: "its clones are kept" } };
+  type Shown = {
+    slug: "acme";
+    title: "Acme";
+    repos: ["acme/web"];
+    createdAt: "2026-11-16T09:00:00.000Z";
+    workspaces: [];
+  };
+  type Answer = {
+    "domain.show": Shown;
+    "domain.lost": [];
+    "domain.remove": { domain: "acme"; kept: "its clones are kept" };
+  };
+  type Lost = {
+    "domain.show": Shown;
+    "domain.lost": [
+      { repo: "acme/web"; lost: ["1 commit(s) on fix that the remote does not have"] },
+    ];
+    "domain.remove": { domain: "acme"; kept: "its clones are kept" };
+  };
+  /** what would be lost (the root's word, and a checkout never looked at) stops the removal
+   *  before the root is asked to remove, and says both ways out; Domain is the control */
+  export type LostWork = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/web/.git/HEAD", text: "x"]>,
+      Invoke<typeof rootAnswers, [answers: Lost]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect]]>,
+        "=",
+        {
+          message: "the domain acme was not removed: it holds what would be lost: acme/web: 1 commit(s) on fix that the remote does not have; /workspaces/acme/web was not looked at as its workspace stopped or was removed";
+          fix: "push it or discard it first (desolate up acme to work on it), or remove it and lose it: desolate rm acme --discard";
+          code: 75;
+        }
+      >,
+      Expect<Invoke<typeof homeHas, [name: "domains/acme/repos/acme/web/.git/HEAD"]>, "=", true>,
+    ]
+  >;
+  /** --discard removes it all the same, without asking the root what would be lost */
+  export type Discard = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/web/.git/HEAD", text: "x"]>,
+      Invoke<typeof rootAnswers, [answers: Lost]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect, options: { discard: true }]>,
+    ],
+    [
+      Expect<Invoke<typeof said>, "=", ["removed the domain acme; its clones are kept."]>,
+      Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", false>,
+    ]
+  >;
+  /** a workspace's flags on a domain are refused, not passed over: the check is the default */
+  export type WorkspaceFlags = Expect<
+    Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect, { ifClean: true }]]>,
+    "=",
+    {
+      message: "--if-clean and --if-pushed are for a workspace: a domain is removed only if nothing would be lost";
+      fix: "desolate rm acme";
+      code: 64;
+    }
+  >;
   /** the domain asked about, removed on the Mac once the root says it removed that one */
   export type Domain = Given<
     [
@@ -1872,8 +2239,8 @@ declare namespace remove {
     Expect<Invoke<typeof readState, [name: "local-services.json"]>, "=", '{"beta":{"llm":11434}}\n'>
   >;
   /** its services on the Mac that cannot be taken away (the daemon refuses: the rules cannot be
-   *  read) stop the removal before the root is asked, and the domain stays; the control:
-   *  ItsServices, where they can be */
+   *  read) stop the removal before the root is asked to remove anything (it was only asked what
+   *  the domain holds), and the domain stays; the control: ItsServices, where they can be */
   export type ServicesFirst = Given<
     [
       Invoke<typeof emptyHome>,
@@ -1892,7 +2259,7 @@ declare namespace remove {
           message: "the domain acme was not removed: its services on the Mac could not be taken away first (state/local-services.json is not JSON, so no rule is changed)";
         }
       >,
-      Expect<Invoke<typeof rootAsked>, "=", []>,
+      Expect<Invoke<typeof rootAsked>, "matches", [{ op: "domain.show" }, { op: "domain.lost" }]>,
       Expect<Invoke<typeof homeHas, [name: "domains/acme"]>, "=", true>,
     ]
   >;
@@ -1909,7 +2276,16 @@ declare namespace remove {
     [
       Given<
         [
-          Invoke<typeof rootAnswers, [answers: { "domain.remove": { domain: ".."; kept: "" } }]>,
+          Invoke<
+            typeof rootAnswers,
+            [
+              answers: {
+                "domain.show": Shown;
+                "domain.lost": [];
+                "domain.remove": { domain: ".."; kept: "" };
+              },
+            ]
+          >,
           Invoke<typeof vmAnswers, [answers: { list: [] }]>,
         ],
         Expect<
@@ -1924,7 +2300,16 @@ declare namespace remove {
       >,
       Given<
         [
-          Invoke<typeof rootAnswers, [answers: { "domain.remove": { domain: "beta"; kept: "" } }]>,
+          Invoke<
+            typeof rootAnswers,
+            [
+              answers: {
+                "domain.show": Shown;
+                "domain.lost": [];
+                "domain.remove": { domain: "beta"; kept: "" };
+              },
+            ]
+          >,
           Invoke<typeof vmAnswers, [answers: { list: [] }]>,
         ],
         Expect<
@@ -1951,6 +2336,26 @@ declare namespace remove {
       >,
       Expect<Invoke<typeof rootAsked>, "=", []>,
     ]
+  >;
+  /** its spawn limit goes with it, so a domain made later with its name has none; the
+   *  control: another domain's stays */
+  export type ItsLimit = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof writeInHome,
+        [name: "state/spawn.json", text: '{"max":{"acme":2,"beta":1},"started":{}}']
+      >,
+      Invoke<typeof rootAnswers, [answers: Answer]>,
+      Invoke<typeof vmAnswers, [answers: { list: [] }]>,
+      Invoke<typeof remove, [target: "acme", out: typeof collect]>,
+    ],
+    Expect<
+      Invoke<typeof readState, [name: "spawn.json"]>,
+      "matches",
+      '{\n  "max": {\n    "beta": 1\n  },\n  "started": {}\n}\n'
+    >
   >;
 }
 

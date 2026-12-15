@@ -45,7 +45,7 @@ import {
 } from "./proxy/as-proxy.ts";
 import { SECRETS_DIR } from "./proxy/secret-store.ts";
 import * as domains from "./domains.ts";
-import { branchesOf, refusalsOf } from "./outbox.ts";
+import { branchesOf, clearRefusal, refusalsOf } from "./outbox.ts";
 import * as issues from "./issues.ts";
 import { issueUrl } from "../shared/issues.ts";
 import * as offers from "./offers.ts";
@@ -183,6 +183,30 @@ export const ops: Record<string, Op> = {
     const d = domains.domain(domains.slugOf(args.slug, "domain"));
     return { ...d, workspaces: domains.workspaces(d.slug) };
   },
+  // What removing a domain, or one of its repositories, would lose, as the root sees it.
+  async "domain.lost"(args) {
+    const slug = domains.slugOf(args.slug, "domain");
+    return offers.lostOf(slug, args.repo === undefined ? undefined : String(args.repo));
+  },
+  // A repository out of a domain (domains.ts removeRepo: the list first), then what the domain
+  // had waiting of it: its offers (under their lock), its refusals, and its issues not yet
+  // published, which are rejected. Each step again on a rerun, so one cut short is finished.
+  async "domain.remove-repo"(args) {
+    const done = await domains.removeRepo(args.slug, args.repo);
+    for (const o of offers.offersOf(done.domain).filter((o) => o.repo === done.repo))
+      await offers.withdraw(done.domain, done.repo, o.branch);
+    clearRefusal(done.domain, done.repo);
+    const waiting = issues
+      .list()
+      .filter(
+        (i) =>
+          i.domain === done.domain &&
+          i.repo === done.repo &&
+          (i.state === "offered" || i.state === "approving"),
+      );
+    for (const i of waiting) issues.reject(i.id);
+    return { ...done, issues: waiting.length };
+  },
   async "domain.remove"(args) {
     return domains.remove(args.slug);
   },
@@ -202,6 +226,12 @@ export const ops: Record<string, Op> = {
       domains.slugOf(args.domain, "domain"),
       domains.slugOf(args.name, "workspace"),
       args.size,
+    );
+  },
+  async "workspace.align"(args) {
+    return domains.align(
+      domains.slugOf(args.domain, "domain"),
+      domains.slugOf(args.name, "workspace"),
     );
   },
   async "domain.projectSize"(args) {

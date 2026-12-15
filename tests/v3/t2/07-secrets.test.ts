@@ -749,6 +749,55 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.equal(last().authorization, "Bearer MYAPP-API-KEY");
   });
 
+  it("a removed domain's secrets and network rules go with it: one made again with its name has none", () => {
+    stack.step("a removed domain's secrets and rules");
+    const files = () =>
+      stack
+        .inRoot(
+          [
+            "bash",
+            "-c",
+            "ls /var/lib/desolate-proxies/secrets/gone.json /var/lib/desolate-proxies/secrets/gone.index.json /var/lib/desolate-proxies/domains/gone/policy.json 2>/dev/null | wc -l",
+          ],
+          { root: true },
+        )
+        .stdout.trim();
+    assert.equal(stack.quiet("domain", "create", "gone").code, 0);
+    const set = withStdin(
+      `${VALUE}\n`,
+      "domain",
+      "gone",
+      "secret",
+      "set",
+      "MYAPP-GONE-KEY",
+      "--hosts",
+      "api.example.test",
+      "--headers",
+      "authorization",
+    );
+    assert.equal(set.code, 0, set.stderr);
+    assert.equal(stack.quiet("domain", "gone", "net", "allow", "api.example.test").code, 0);
+    assert.equal(files(), "3", "control: its secret, its index and its rules are in the root");
+    const removed = stack.desolate("rm", "gone");
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.equal(files(), "0");
+    assert.equal(stack.quiet("domain", "create", "gone").code, 0);
+    assert.match(
+      stack.quiet("domain", "gone", "secret", "list").stdout,
+      /^the domain gone has no secrets\./,
+    );
+    const rules = JSON.parse(stack.quiet("domain", "gone", "net", "show", "--json").stdout);
+    assert.deepEqual([rules.mode, rules.hosts], ["open", []], "the default rules");
+    assert.equal(
+      stack.inRoot(["test", "-f", "/var/lib/desolate-proxies/secrets/dev.index.json"], {
+        root: true,
+      }).code,
+      0,
+      "control: another domain's secrets stay",
+    );
+    assert.equal(stack.quiet("rm", "gone").code, 0);
+  });
+
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-07-secrets");
   });

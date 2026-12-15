@@ -570,6 +570,13 @@ describe("T2 phase 1: the root VM", () => {
       /read key \(a deploy key, read-only\):\n {2}ssh-ed25519 \S+ desolate-read:acme\/widgets/,
     );
     assert.doesNotMatch(shown.stdout, /PRIVATE/);
+    // --check compares them with the forge's list of the repository's deploy keys.
+    const checked = stack.desolate("keys", "acme/widgets", "--check");
+    assert.equal(checked.code, 0, checked.stderr);
+    assert.match(
+      checked.stdout,
+      /read key: registered on acme\/widgets\nwrite key: registered on acme\/widgets, with write access/,
+    );
   });
 
   it("a refusal names what to do", () => {

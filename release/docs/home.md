@@ -50,7 +50,9 @@ Each workspace VM sees only its own domain's folders, never another domain's.
   workspaces starting at once from changing the shared `.git` together.
 
   This is your work, and it stays when a VM is removed: `desolate rm <d>/<w>` and
-  `desolate destroy` keep it, and `desolate rm <domain>` and `destroy --all` remove it.
+  `desolate destroy` keep it, and `desolate rm <domain>` and `destroy --all` remove it
+  (`rm <domain>` only if nothing in it would be lost, as last seen: see
+  [reference.md](reference.md); `--discard` to lose it).
   It's also the quickest way to move a large file in or out: copy it here, on the Mac. A file
   watcher in the workspace (a dev server's) won't notice a file written from the Mac: `touch`
   it in the workspace, or have the watcher poll.
@@ -176,6 +178,6 @@ is removed. Your checkouts don't: they're in `domains/<domain>/repos/`.
 | | VMs (`lima/`) | `domains/<d>/repos/` (your work) | keys and secrets | `mirrors/`, `root/` |
 |---|---|---|---|---|
 | `desolate rm <d>/<w>` | that workspace's | kept (its branch and checkout stay) | kept | kept |
-| `desolate rm <domain>` (once its workspaces are removed) | its environment's | that domain's removed | the keys are kept | kept (the root's clones keep its branches) |
+| `desolate rm <domain>` (once its workspaces are removed, and only if nothing would be lost, unless `--discard`) | its environment's | that domain's removed, its branches with it | its secrets and network rules removed; the deploy keys are kept | kept (its branches go from the root's clones) |
 | `desolate destroy` | all | kept | kept, through `root-kept/` | kept |
 | `desolate destroy --all` | all | all removed | removed (delete the deploy keys on GitHub too) | removed |

@@ -1912,9 +1912,12 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   const NO_FORWARDS = ["0.0.0.0", "127.0.0.1"].flatMap((guestIP) =>
     ["tcp", "udp"].map((proto) => ({ guestIP, guestPortRange: [1, 65535], proto, ignore: true })),
   );
+  /** A VM's shares, as a yq assignment for `limactl clone --set` and `limactl edit --set`. */
+  const mounts = (shares: VmSpec["shares"]) =>
+    `.mounts = ${yq(shares.map((share) => ({ location: share.host, mountPoint: share.guest, writable: share.writable })))}`;
   /** The settings every desolate VM has, as yq assignments for `limactl clone --set`. */
   const settings = (spec: VmSpec, sshPort: number): string[] => [
-    `.mounts = ${yq(spec.shares.map((share) => ({ location: share.host, mountPoint: share.guest, writable: share.writable })))}`,
+    mounts(spec.shares),
     `.cpus = ${spec.cpus ?? 2}`,
     `.memory = ${yq(`${spec.memoryMiB ?? 2048}MiB`)}`,
     // A clone's disk can grow and never shrink (Lima refuses): every VM is cloned from the
@@ -2908,6 +2911,18 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             diskGiB: Math.max(size.diskGiB, disk),
           },
         });
+      });
+    },
+    async reshare(spec) {
+      const m = meta(spec.name);
+      if (!m) throw new Error(`${spec.name} is not a VM desolate made`);
+      // Lima's own edit of a stopped VM, as resize's; its sandbox profile is written from the
+      // record at each start (start, above), so it names the new shares too.
+      await limaOk(["edit", "--set", mounts(spec.shares), spec.name], { timeoutMs: 120_000 });
+      // Under the lock every writer of the record takes (resize, above).
+      await withLock(keyLock(spec.name), async () => {
+        const now = meta(spec.name) ?? m;
+        writeJson(metaFile(spec.name), { ...now, spec: { ...now.spec, shares: spec.shares } });
       });
     },
     async destroy(name) {

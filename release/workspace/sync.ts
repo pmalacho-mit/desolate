@@ -37,6 +37,9 @@ const git = async (repo: string, args: string[], input?: string) => {
   return { ok: result.code === 0, out: result.stdout.trim(), err: result.stderr.trim() };
 };
 
+/** The domain's clones this workspace can read. A clone whose mirror this VM does not have
+ *  (a repository the domain gained after the VM started: it has the mirror from its next
+ *  start) is left out: its objects are in that mirror. */
 export const domainRepos = (): string[] => {
   const out: string[] = [];
   try {
@@ -48,7 +51,8 @@ export const domainRepos = (): string[] => {
         if (
           name.isDirectory() &&
           parseRepo(`${owner.name}/${name.name}`) &&
-          fs.existsSync(path.join("/workspaces", owner.name, name.name, ".git"))
+          fs.existsSync(path.join("/workspaces", owner.name, name.name, ".git")) &&
+          fs.existsSync(`/desolate/mirrors/${owner.name}/${name.name}.git/objects`)
         )
           out.push(`${owner.name}/${name.name}`);
     }

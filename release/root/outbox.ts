@@ -551,6 +551,25 @@ export const clearRefusal = (domain: string, repo: string) => {
   const kept = noted(domain).filter((r) => r.repo !== repo);
   if (kept.length !== noted(domain).length) writeJson(refusedFile(domain), kept);
 };
+/** A removed domain's refusals go with it (domains.ts remove): a domain made later with its
+ *  name has none. */
+export const forgetRefusals = (domain: string) => fs.rmSync(refusedFile(domain), { force: true });
+
+declare namespace forgetRefusals {
+  /** the removed domain's go; the control: another domain's stay */
+  export type Forgets = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof noteRefusal, [domain: "acme", repo: "acme/app", why: "first"]>,
+      Invoke<typeof noteRefusal, [domain: "beta", repo: "acme/app", why: "first"]>,
+      Invoke<typeof forgetRefusals, [domain: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof refusalsOf, [domain: "acme"]>, "=", []>,
+      Expect<Invoke<typeof refusalsOf, [domain: "beta"]>, "matches", [{ domain: "beta" }]>,
+    ]
+  >;
+}
 
 declare namespace noteRefusal {
   type Fresh = Invoke<typeof emptyRoot>;

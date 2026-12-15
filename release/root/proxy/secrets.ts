@@ -32,6 +32,7 @@ import type {
   emptyRoot,
   jsonListIn,
   linkIn,
+  namesIn,
   pathIn,
   readIn,
   writeIn,
@@ -386,6 +387,63 @@ declare namespace ensure {
         []
       >,
     ]
+  >;
+}
+
+/** A domain being removed (domains.ts remove): its secrets proxy stopped, and what this user
+ *  wrote for its proxies (the network policy, the handoff token, the secrets proxy's record)
+ *  deleted, so a domain made later with its name starts with the default policy. Throws if
+ *  any of it cannot be deleted, and the domain is then not removed. The values, the index and
+ *  the two directories are root's: the host has root delete them next (secret-store.ts
+ *  forget). */
+export const retire = (domain: string) => {
+  const existing = readJson<Running | null>(runningFile(domain), null);
+  if (existing && alive(existing.pid)) stopProxy(domain, existing.pid);
+  const dir = proxyDomainDir(domain);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+};
+
+declare namespace retire {
+  /** its policy, token and secrets proxy's record go (a pid no longer alive is not signalled);
+   *  the control: another domain's stay */
+  export type Retired = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "proxies", name: "domains/acme/policy.json", value: { mode: "closed" }]
+      >,
+      Invoke<
+        typeof writeJsonIn,
+        [
+          where: "proxies",
+          name: "domains/acme/secrets-proxy.json",
+          value: { port: 1; pid: 999999; hosts: [] },
+        ]
+      >,
+      Invoke<typeof writeIn, [where: "proxies", name: "domains/acme/token", text: "t"]>,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "proxies", name: "domains/beta/policy.json", value: { mode: "closed" }]
+      >,
+      Invoke<typeof retire, [domain: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains/acme"]>, "=", []>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains/beta"]>, "=", ["policy.json"]>,
+    ]
+  >;
+  /** a domain whose proxies were never wanted has nothing to delete */
+  export type NeverMade = Given<
+    [Invoke<typeof emptyRoot>, Invoke<typeof retire, [domain: "acme"]>],
+    Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains"]>, "=", []>
   >;
 }
 

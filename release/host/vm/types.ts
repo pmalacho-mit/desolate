@@ -87,6 +87,9 @@ export interface Backend {
   /** A stopped VM's size, changed (`desolate resize`): its CPUs and memory, and its disk,
    *  which only grows. */
   resize(name: string, size: { cpus: number; memoryMiB: number; diskGiB: number }): Promise<void>;
+  /** A stopped VM's shared folders, made `spec.shares` (a workspace whose domain gained or
+   *  lost a repository: its mirrors). It has them from its next start. */
+  reshare(spec: VmSpec): Promise<void>;
   destroy(name: string): Promise<void>;
   info(name: string): Promise<VmInfo>;
   /** Every VM of this instance. */

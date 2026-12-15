@@ -1881,3 +1881,40 @@ HEAD, refs/stash, packed-refs) and when a dashboard opens, and every minute for 
 event (an edit not staged, a new file, an agent's holder that died), and says it on the watch
 the host holds. The host reads it as it read its own look (`lostIn`, `rowsOf`), and still
 looks itself before a remove and at a stop. The setting `workspace.lookSeconds` is gone.
+
+## Removing a domain or a repository, and a workspace that follows its domain (#336; tested on T1, T2 and T4, and by hand on real VMs)
+
+**Nothing is lost by default.** Removing a workspace leaves its checkout in the domain's folder,
+so the domain's removal (and a repository's, from a domain) is where work is deleted. Both
+look first and refuse, naming what would be lost; `--discard` is the person's word to lose it.
+A workspace's removal keeps its opt-in flags: it deletes no file.
+
+**What the check rests on.** The root says what it holds that the remote does not (commits on a
+checkout's HEAD or on the domain's branches, branches written out and not taken, a refused
+bundle, offers waiting). Working trees are content from a side that is not trusted, so git does
+not run on them on the Mac or in the root, and a domain with no workspace has no VM: the check
+uses what was already seen. The look a workspace gets as it stops (or `--if-clean`'s) is kept
+per checkout past the workspace's removal, at the events that already made it. Every workspace
+of a domain can write in every checkout of it, so a kept look is dropped once another
+workspace of the domain ran after it; a checkout with no look is named as not looked at.
+Not done: one look over all of a domain's checkouts at a stop, which would keep a domain with
+several workspaces from being asked for `--discard`.
+
+**A removed domain's name starts with nothing.** Its secrets, network policy, secrets proxy,
+refusal record, waiting issues, spawn limit and git VM remotes go with it. The root's user
+stops the proxy and deletes the policy first; root then deletes its own two files, and removes
+the proxies' directories only when empty (they belong to less trusted users, and root does not
+delete inside them).
+
+**A repository leaves a domain, never the stack.** `domain <d> remove --repo` undoes what
+`add --repo` and the domain's use of it made; the mirror, the root's clone, the registry entry
+and the keys stay, since another domain may list it. It is refused while any workspace of the
+domain runs: each mounts all of the domain's clones.
+
+**A stopped workspace follows its domain at its next start**, in both directions, by creation's
+own rule for which checkout it gets (`checkoutsOf`). An ordinary start reads one small file
+more; a running workspace is never changed.
+
+**`keys --check` compares; it changes nothing.** The public halves the root holds against the
+repository's deploy keys as the person's `gh` lists them. Replacing a repository's keys is not
+decided here.

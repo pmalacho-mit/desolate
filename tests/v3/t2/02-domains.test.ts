@@ -484,7 +484,8 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     const busy = stack.desolate("rm", "other");
     assert.equal(busy.code, 75);
     assert.match(busy.stderr, /fix: desolate rm other\/w1/);
-    assert.equal(stack.desolate("rm", "other/w1").code, 0);
+    // Looked at as it goes, and clean: the domain goes with no word more.
+    assert.equal(stack.desolate("rm", "other/w1", "--if-clean").code, 0);
     assert.equal(stack.desolate("rm", "other").code, 0);
     assert.equal(fs.existsSync(path.join(stack.home, "domains/other")), false);
     assert.ok(
@@ -495,6 +496,84 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
       fs.existsSync(path.join(stack.home, "mirrors/acme/widgets.git/HEAD")),
       "the mirror is untouched",
     );
+  });
+
+  it("a domain whose workspace left a commit the remote does not have is not removed, and says why; --discard removes it", () => {
+    stack.step("remove a domain that holds unpushed work");
+    assert.equal(stack.desolate("domain", "create", "lost-dev", "--title", "unpushed").code, 0);
+    assert.equal(stack.desolate("domain", "lost-dev", "add", "--repo", "acme/consumer").code, 0);
+    assert.equal(stack.desolate("up", "lost-dev").code, 0);
+    const made = inWs(
+      "lost-dev/w1",
+      "cd /workspaces/acme/consumer && echo more >> README.md && git commit --quiet -am more",
+    );
+    assert.equal(made.code, 0, made.stderr);
+    // Clean as it goes (the commit is committed): only the root's count can stop the domain.
+    assert.equal(stack.desolate("rm", "lost-dev/w1", "--if-clean").code, 0);
+    const refused = stack.desolate("rm", "lost-dev");
+    assert.equal(refused.code, 75, refused.stderr);
+    assert.match(
+      refused.stderr,
+      /acme\/consumer: 1 commit\(s\) on main that the remote does not have/,
+    );
+    assert.match(refused.stderr, /desolate rm lost-dev --discard/);
+    assert.ok(fs.existsSync(path.join(stack.home, "domains/lost-dev/repos/acme/consumer")));
+    assert.equal(stack.desolate("rm", "lost-dev", "--if-clean").code, 64);
+    assert.equal(stack.desolate("rm", "lost-dev", "--discard").code, 0);
+    assert.equal(fs.existsSync(path.join(stack.home, "domains/lost-dev")), false);
+  });
+
+  it("a repository is taken out of a domain only while its workspaces are stopped: its clone and the domain's remote in the root clone go, the other repository stays", () => {
+    stack.step("remove a repository from a domain");
+    assert.equal(
+      stack.quiet(
+        "domain",
+        "create",
+        "two-dev",
+        "--repo",
+        "acme/widgets",
+        "--repo",
+        "acme/consumer",
+      ).code,
+      0,
+    );
+    assert.equal(stack.quiet("up", "two-dev").code, 0);
+    const busy = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(busy.code, 75, busy.stderr);
+    assert.match(busy.stderr, /fix: desolate stop two-dev\/w1, then/);
+    assert.equal(stack.quiet("stop", "two-dev/w1").code, 0);
+    const removed = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.match(
+      removed.stdout,
+      /kept: the repository itself, its mirror and its keys \(1 other domain/,
+    );
+    const listed = JSON.parse(
+      fs.readFileSync(path.join(stack.home, "domains/two-dev/domain.json"), "utf8"),
+    ) as { repos: string[] };
+    assert.deepEqual(listed.repos, ["acme/widgets"]);
+    assert.equal(
+      fs.existsSync(path.join(stack.home, "domains/two-dev/repos/acme/consumer")),
+      false,
+    );
+    assert.ok(fs.existsSync(path.join(stack.home, "domains/two-dev/repos/acme/widgets/.git")));
+    const remotes = (r: string) =>
+      stack
+        .inRoot([
+          "bash",
+          "-c",
+          `export GIT_CONFIG_GLOBAL=/var/lib/desolate-root/gitconfig; git -C /desolate/root/${r} remote`,
+        ])
+        .stdout.split("\n");
+    assert.ok(!remotes("acme/consumer").includes("two-dev"), "its remote went");
+    // The control, and the other repository still works: its remote stays, and it fetches.
+    assert.ok(remotes("acme/widgets").includes("two-dev"));
+    assert.ok(remotes("acme/consumer").includes("nests-dev"), "another domain's stays");
+    assert.equal(stack.quiet("fetch", "acme/widgets").code, 0);
+    // Run again, nothing is left to do, and it says so.
+    const again = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(stack.quiet("rm", "two-dev/w1").code, 0);
   });
 
   it("a domain with several repositories names whose devcontainer.json its workspaces run", () => {
@@ -644,6 +723,50 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     );
     for (const domain of ["refused-dev", "refused-old"])
       assert.equal(stack.quiet("rm", `${domain}/w1`).code, 0);
+  });
+
+  it("a repository added to a domain reaches a workspace made before at its next start", () => {
+    stack.step("a domain gains a repository after its workspace was made");
+    assert.equal(stack.desolate("domain", "create", "grows", "--title", "grows").code, 0);
+    assert.equal(stack.desolate("domain", "grows", "add", "--repo", "acme/widgets").code, 0);
+    assert.equal(stack.desolate("up", "grows").code, 0);
+    const added = stack.desolate("domain", "grows", "add", "--repo", "acme/consumer");
+    assert.match(
+      added.stdout,
+      /grows\/w1 was made before this and gets its checkout at its next start: desolate stop grows\/w1 && desolate start grows\/w1/,
+    );
+    // A workspace made now takes the new repository's main checkout, so its domain clone is
+    // in the share w1 sees, whose mirror w1 does not have yet: w1's sync passes it by.
+    assert.equal(stack.desolate("up", "grows", "--name", "w2").code, 0);
+    const sync = inWs("grows/w1", "cd /workspaces/acme/widgets && desolate sync");
+    assert.equal(sync.code, 0, sync.stderr);
+    assert.doesNotMatch(sync.stdout, /consumer/);
+    assert.notEqual(inWs("grows/w1", "ls /desolate/mirrors/acme/consumer.git").code, 0);
+
+    assert.equal(stack.desolate("stop", "grows/w1").code, 0);
+    const started = stack.desolate("start", "grows/w1");
+    assert.equal(started.code, 0, started.stderr);
+    assert.match(
+      started.stdout,
+      /the repositories of grows changed since grows\/w1 was made: added acme\/consumer \(\/workspaces\/acme\/consumer\/\.worktrees\/w1\)/,
+    );
+    const work = inWs(
+      "grows/w1",
+      "cd /workspaces/acme/consumer/.worktrees/w1 && git status --short && git fetch -q origin && git log -1 --format=%s origin/main && git -C /workspaces/acme/widgets status --short && git -C /workspaces/acme/widgets branch --show-current",
+    );
+    assert.equal(work.code, 0, work.stderr);
+    // (Its remote has commits of earlier tests: origin/main has whichever is last.)
+    const [subject, branch, ...rest] = work.stdout.trim().split("\n");
+    assert.ok(
+      subject && branch === "main" && rest.length === 0,
+      `both checkouts, clean: ${work.stdout}`,
+    );
+    // An ordinary start after that changes nothing, and says nothing of it.
+    assert.equal(stack.desolate("stop", "grows/w1").code, 0);
+    const again = stack.desolate("start", "grows/w1");
+    assert.equal(again.code, 0, again.stderr);
+    assert.doesNotMatch(again.stdout, /repositories of grows changed/);
+    for (const w of ["w1", "w2"]) assert.equal(stack.quiet("rm", `grows/${w}`).code, 0);
   });
 
   it("the transcript reads as reviewed", () => {
