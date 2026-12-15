@@ -583,10 +583,26 @@ export const HOSTNAME_SUFFIX = (() => {
     );
   return value;
 })();
+/** A host name's label is at most 63 characters (RFC 1035), and a browser refuses an address
+ *  with a longer one before it connects: Chrome said ERR_INVALID_URL for the editor of a
+ *  workspace named with 20 characters in a domain of 31 (a first label of 66), and opened
+ *  that domain's `main` (50). A domain may be 40 characters, so a workspace name of 9 could do
+ *  it. So `<domain>-<workspace>` is cut to what fits beside `tail`, its beginning kept and a
+ *  dash the cut leaves at its end dropped, and `tail` is always whole: its hex, of the whole
+ *  names, tells apart two workspaces the cut makes alike, as it does `a-b` + `c` and `a` +
+ *  `b-c`. A name that fits is as it was. */
+const LABEL = 63;
+const surfaceHostname = (instance: string, domain: string, workspace: string, kind: string) => {
+  const tail = `${kind}-${surfaceHex(instance, domain, workspace)}`;
+  const readable = `${domain}-${workspace}`;
+  const room = LABEL - tail.length;
+  const kept = readable.length <= room ? readable : readable.slice(0, room).replace(/-+$/, "");
+  return `${kept}${tail}.${HOSTNAME_SUFFIX}`;
+};
 export const devHostname = (instance: string, domain: string, workspace: string) =>
-  `${domain}-${workspace}-${surfaceHex(instance, domain, workspace)}.${HOSTNAME_SUFFIX}`;
+  surfaceHostname(instance, domain, workspace, "");
 export const editorHostname = (instance: string, domain: string, workspace: string) =>
-  `${domain}-${workspace}-editor-${surfaceHex(instance, domain, workspace)}.${HOSTNAME_SUFFIX}`;
+  surfaceHostname(instance, domain, workspace, "-editor");
 
 declare namespace devHostname {
   /** a workspace's dev servers: readable, and a hex that keeps another stack's apart */
@@ -595,6 +611,29 @@ declare namespace devHostname {
     "=",
     "acme-w1-96fd85.localhost"
   >;
+  type Long = Invoke<
+    typeof devHostname,
+    [
+      instance: "t1",
+      domain: "acme-industries--web-storefront",
+      workspace: "checkout-flow-rework-archive",
+    ]
+  >;
+  /** a domain and workspace too long for one label: the beginning kept, cut to 63 with the
+   *  hex whole */
+  export type Cut = [
+    Expect<Long, "=", "acme-industries--web-storefront-checkout-flow-rework-arc-9bc82d.localhost">,
+    Expect<Long, "matches", "^(?=[a-z0-9-]{1,63}\\.)[a-z0-9-]+-[0-9a-f]{6}\\.localhost$">,
+  ];
+  /** that domain with a workspace that fits beside the dev name's shorter tail: whole */
+  export type Fits = Expect<
+    Invoke<
+      typeof devHostname,
+      [instance: "t1", domain: "acme-industries--web-storefront", workspace: "checkout-flow-rework"]
+    >,
+    "=",
+    "acme-industries--web-storefront-checkout-flow-rework-a0cbef.localhost"
+  >;
 }
 declare namespace editorHostname {
   /** its editor: the same hex, a name of its own, so the two share no cookies */
@@ -602,6 +641,42 @@ declare namespace editorHostname {
     Invoke<typeof editorHostname, [instance: "t1", domain: "acme", workspace: "w1"]>,
     "=",
     "acme-w1-editor-96fd85.localhost"
+  >;
+  type Long = Invoke<
+    typeof editorHostname,
+    [instance: "t1", domain: "acme-industries--web-storefront", workspace: "checkout-flow-rework"]
+  >;
+  /** a name Chrome refused whole (a label of 66): cut to 63, its beginning kept, and
+   *  `-editor-<hex>` whole */
+  export type Cut = [
+    Expect<Long, "=", "acme-industries--web-storefront-checkout-flow-rew-editor-a0cbef.localhost">,
+    Expect<Long, "matches", "^(?=[a-z0-9-]{1,63}\\.)[a-z0-9-]+-editor-[0-9a-f]{6}\\.localhost$">,
+  ];
+  /** a cut that ends on a dash drops it, so the name never has `--editor-` */
+  export type NoDash = Expect<
+    Invoke<
+      typeof editorHostname,
+      [
+        instance: "t1",
+        domain: "acme-industries--web-storefront",
+        workspace: "checkout-flow-re-design",
+      ]
+    >,
+    "=",
+    "acme-industries--web-storefront-checkout-flow-re-editor-f6979c.localhost"
+  >;
+  /** two workspaces the cut makes alike: the hex keeps them apart */
+  export type Apart = Expect<
+    Long,
+    "!=",
+    Invoke<
+      typeof editorHostname,
+      [
+        instance: "t1",
+        domain: "acme-industries--web-storefront",
+        workspace: "checkout-flow-rework-2",
+      ]
+    >
   >;
 }
 export const ROOT_HOSTNAME = `desolate.${HOSTNAME_SUFFIX}`;
