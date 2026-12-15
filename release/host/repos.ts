@@ -990,17 +990,23 @@ const forgeKeys = async (repo: string): Promise<Listed[]> => {
   try {
     listed = JSON.parse(result.stdout);
   } catch {}
+  // gh names the field readOnly in its help and writes read_only (2.93.0): either is read.
+  const keys = (Array.isArray(listed) ? listed : [null]).map((entry) => ({
+    key: entry?.key,
+    title: entry?.title,
+    readOnly: entry?.readOnly ?? entry?.read_only,
+  }));
   if (
     !Array.isArray(listed) ||
-    !listed.every(
+    !keys.every(
       (entry) =>
-        typeof entry?.key === "string" &&
+        typeof entry.key === "string" &&
         typeof entry.title === "string" &&
         typeof entry.readOnly === "boolean",
     )
   )
     refuse(`the list of ${repo}'s deploy keys is not in the form gh gives`, "desolate doctor");
-  return listed as Listed[];
+  return keys as Listed[];
 };
 
 /** Whether the keys the root holds for a repository are in place on the forge: each one, and
