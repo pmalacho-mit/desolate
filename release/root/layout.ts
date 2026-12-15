@@ -1,5 +1,6 @@
 // The root VM's own layout. Keys and secrets live on the root VM's disk, never on a share:
 // nothing on the host and nothing in a workspace has a path to them (P3).
+import { KEYRING_USER } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -80,7 +81,7 @@ export const KEYRING = {
   /** The HOST approver's public key, installed by root at bootstrap. An approval is a
    *  signature that verifies against it (keyring.ts). */
   approver: "/etc/desolate/approver.pub",
-  user: "desolate-keyring",
+  user: KEYRING_USER,
 } as const;
 
 export const REGISTRY = `${ROOT.state}/registry.json`;

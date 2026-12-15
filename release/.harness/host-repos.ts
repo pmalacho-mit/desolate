@@ -3,11 +3,15 @@
 //
 //   - the root VM's keyring, read as root: `standInStack`'s backend runs only `cat -- <file>`,
 //     as root, in the root VM, and prints what `keyringHolds` left for that file. Anything
-//     else (another command, another VM, not as root, another file) fails as cat would.
+//     else (another command, another VM, not as root, another file) fails as cat would. It
+//     also runs a renewal's step (root/keyring-renew.ts), only as the host's whole command
+//     hands it to the keyring's user, answering as `keyringRenews` says and writing it down
+//     for `keyringAsked`.
 //   - the stand-in forge's admin command (DESOLATE_FORGE_ADMIN): `forgeAdmin` puts a script
 //     under the test file's home that writes down each call, and `forgeGot` reads them.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { KEYRING_USER } from "../shared/names.ts";
 import { fakeStack } from "./host-stack.ts";
 import { onTestFinished } from "./vitest.ts";
 
@@ -19,8 +23,45 @@ const file = (name: string) => path.join(process.env.DESOLATE_HOME!, `nests-repo
 export const keyringHolds = (files: Record<string, string>) =>
   fs.writeFileSync(file("keyring.json"), JSON.stringify(files));
 
+/** What `node keyring-renew.ts <step> <repo> <roles>`, handed by root in the root VM to the
+ *  keyring's user, answers for each step from now on in this test (its exit code and what it
+ *  prints). Whatever the roles named: what was asked is `keyringAsked`'s.
+ *  @standsIn release/root/keyring-renew.ts
+ *  @realIn T2 01-root, "keys --renew: a new pair in place of the old, on the forge too" */
+export const keyringRenews = (
+  steps: Record<string, { code: number; stdout: string; stderr?: string }>,
+) => {
+  fs.writeFileSync(file("renewal.json"), JSON.stringify(steps));
+  fs.writeFileSync(file("renewal-calls"), "");
+};
+
+/** Each renewal step the keyring's user was given, as `<step> <owner/repo> <roles>`. */
+export const keyringAsked = (): string[] => {
+  try {
+    return fs.readFileSync(file("renewal-calls"), "utf8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+/** The host's whole command for a renewal step, before its step, repository and roles. */
+const RENEWAL = [
+  "runuser",
+  "-u",
+  KEYRING_USER,
+  "--",
+  "env",
+  "-i",
+  "PATH=/usr/local/bin:/usr/bin:/bin",
+  "LANG=C.UTF-8",
+  "node",
+  "--disable-warning=ExperimentalWarning",
+  "/opt/desolate/proxy-code/root/keyring-renew.ts",
+];
+
 /** host/stack.ts for a stack on the stand-in forge, whose root VM has only the keyring above.
  *  @standsIn release/host/stack.ts
+ *  It also answers keyring-renew.ts's steps, as `keyringRenews` left them.
  *  @realIn T2 01-root, "clone: a read key, a write key, the mirror with its LFS object, the root clone" */
 export const standInStack = {
   ...fakeStack,
@@ -31,6 +72,24 @@ export const standInStack = {
       try {
         files = JSON.parse(fs.readFileSync(file("keyring.json"), "utf8"));
       } catch {}
+      if (argv.some((word) => word.endsWith("/keyring-renew.ts"))) {
+        let steps: Record<string, { code: number; stdout: string; stderr?: string }> = {};
+        try {
+          steps = JSON.parse(fs.readFileSync(file("renewal.json"), "utf8"));
+        } catch {}
+        const [step, repo, roles, ...more] = argv.slice(RENEWAL.length);
+        const asKeyring =
+          vm === fakeStack.ROOT_VM &&
+          options.root &&
+          RENEWAL.every((word, at) => argv[at] === word) &&
+          roles !== undefined &&
+          more.length === 0;
+        if (asKeyring) fs.appendFileSync(file("renewal-calls"), `${step} ${repo} ${roles}\n`);
+        const said = asKeyring ? steps[step!] : undefined;
+        return said
+          ? { stderr: "", ...said }
+          : { code: 1, stdout: "", stderr: "keyring: the renewal runs as the keyring's user" };
+      }
       const [command, dashes, at, ...more] = argv;
       if (
         vm !== fakeStack.ROOT_VM ||
@@ -82,13 +141,23 @@ export const githubStack = {
  *  for a key already in use, and `repo deploy-key list` with `listed`.
  *  @standsIn gh (the Mac user's GitHub CLI)
  *  @realIn by hand against github.com */
-export const ghInUse = (listed: unknown[]) => {
+export const ghInUse = (listed: unknown[]) => gh(listed, "HTTP 422: key is already in use");
+
+/** The person's gh, for this test, first on PATH: `repo deploy-key add` refused as GitHub
+ *  refuses a login that may not change the repository's deploy keys, and `repo deploy-key
+ *  list` answered with `listed`.
+ *  @standsIn gh (the Mac user's GitHub CLI)
+ *  @realIn not tried: GitHub's exact words for it were not seen */
+export const ghRefusesAdd = (listed: unknown[]) =>
+  gh(listed, "HTTP 403: Resource not accessible by integration");
+
+const gh = (listed: unknown[], added: string) => {
   const bin = file("bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(file("gh-listed"), JSON.stringify(listed));
   fs.writeFileSync(
     path.join(bin, "gh"),
-    `#!/bin/sh\ncase "$3" in\n  add) echo "HTTP 422: key is already in use" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
+    `#!/bin/sh\ncase "$3" in\n  add) echo "${added}" >&2; exit 1 ;;\n  list) cat '${file("gh-listed")}' ;;\n  *) exit 1 ;;\nesac\n`,
     { mode: 0o755 },
   );
   const before = process.env.PATH;

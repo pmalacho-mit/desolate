@@ -116,6 +116,27 @@ index cd7f97a..987c87a 100644
 to push exactly this: desolate push a acme/widgets offered --expect <commit>
 [exit 0]
 
+## keys --renew, on the real root VM
+
+$ desolate keys acme/widgets --renew
+  new read key: registered
+  new write key: registered
+  the keyring holds the new keys, and no longer the old
+  old read key: removed from acme/widgets
+  old write key: removed from acme/widgets
+renewed the keys of acme/widgets. Keys are the repository's, so every domain with it uses the new ones: a.
+[exit 0]
+
+$ desolate keys acme/widgets --check
+read key: registered on acme/widgets
+write key: registered on acme/widgets, with write access
+[exit 0]
+
+$ desolate fetch acme/widgets
+fetched acme/widgets: 1 branch(es), 1 LFS object(s) in the mirror.
+fetching acme/widgets with the read key
+[exit 0]
+
 ## a push from the real root VM, and the root's user's own pack
 
 $ desolate push a acme/widgets offered --expect <commit>    # at a terminal; the person types: offered

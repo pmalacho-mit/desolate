@@ -282,10 +282,10 @@ desolate: composing one environment from several specs is not built yet
 
 $ desolate clone acme/refused --no-domain
 desolate: Error: the stand-in forge refused the read key: 
-    at register (file://<repo>/release/host/repos.ts:109:13)
-    at async clone (file://<repo>/release/host/repos.ts:232:19)
-    at async main (file://<repo>/release/host/cli.ts:375:5)
-    at async file://<repo>/release/host/cli.ts:1129:24
+    at register (file://<repo>/release/host/repos.ts:88:13)
+    at async clone (file://<repo>/release/host/repos.ts:212:19)
+    at async main (file://<repo>/release/host/cli.ts:376:5)
+    at async file://<repo>/release/host/cli.ts:1139:24
 [exit 1]
 
 $ desolate repos

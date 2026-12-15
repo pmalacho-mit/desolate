@@ -66,6 +66,7 @@ Your repositories and domains:
   desolate repos [--json]
   desolate keys [<owner/repo>] [--json]                          which keys the root holds; a key's public half
                 [--check]                                        ask GitHub (your gh) whether the repository has them
+                [--renew]                                        a new pair for <owner/repo> in place of the old, on GitHub too
   desolate domain create <slug> [--title "..."] [--repo <owner/repo>]...
                                                                  a trust boundary: repositories and secrets
   desolate domain <slug> add --repo <owner/repo>                 give the domain a repository
@@ -392,8 +393,17 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "keys") {
-    const { values, positionals } = parse(rest, { check: { type: "boolean" } });
-    const { checkKeys, keys } = await import("./repos.ts");
+    const { values, positionals } = parse(rest, {
+      check: { type: "boolean" },
+      renew: { type: "boolean" },
+    });
+    const { checkKeys, keys, renewKeys } = await import("./repos.ts");
+    if (values.check === true && values.renew === true)
+      refuse("--check and --renew are two commands", "give one of them", EXIT.usage);
+    if (values.renew === true) {
+      await renewKeys(positionals[0], out);
+      return EXIT.ok;
+    }
     if (values.check === true)
       return (await checkKeys(positionals[0], out, values.json === true)) ? EXIT.ok : EXIT.failed;
     await keys(positionals[0], out, values.json === true);
