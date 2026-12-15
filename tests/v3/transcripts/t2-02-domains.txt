@@ -239,7 +239,7 @@ desolate: --if-clean and --if-pushed are for a workspace: a domain is removed on
 [exit 64]
 
 $ desolate rm lost-dev --discard
-removed the domain lost-dev; the root clones keep this domain's branches for as long as they are wanted.
+removed the domain lost-dev; its branches went with it; the repositories' mirrors, the root's clones and their deploy keys are kept.
 [exit 0]
 
 ## remove a repository from a domain
@@ -282,10 +282,10 @@ desolate: composing one environment from several specs is not built yet
 
 $ desolate clone acme/refused --no-domain
 desolate: Error: the stand-in forge refused the read key: 
-    at register (file://<repo>/release/host/repos.ts:102:13)
-    at async clone (file://<repo>/release/host/repos.ts:219:19)
-    at async main (file://<repo>/release/host/cli.ts:373:5)
-    at async file://<repo>/release/host/cli.ts:1124:24
+    at register (file://<repo>/release/host/repos.ts:109:13)
+    at async clone (file://<repo>/release/host/repos.ts:232:19)
+    at async main (file://<repo>/release/host/cli.ts:375:5)
+    at async file://<repo>/release/host/cli.ts:1129:24
 [exit 1]
 
 $ desolate repos
