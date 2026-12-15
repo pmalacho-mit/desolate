@@ -257,7 +257,9 @@ shell or jq program.
 
 **Dev servers.** A server that listens in a workspace is forwarded under the same port
 number, at the workspace's own name: `http://<domain>-<workspace>-<id>.localhost:<port>`
-(`desolate ports` prints each). The name is what keeps workspaces apart in your browser: each
+(`desolate ports` prints each). A long domain and workspace name is shortened in the address
+(and in the editor's) to the 63 characters a browser allows before the first dot; the `<id>`
+still tells workspaces apart. The name is what keeps workspaces apart in your browser: each
 workspace's apps have an origin of their own, so their cookies and storage never mix with
 another workspace's, or with the editor's. Two workspaces can both serve 3000.
 - **A protocol with no hostname in it** (a database: 3306, 5432, 6379, 27017, 11211, 5672,
