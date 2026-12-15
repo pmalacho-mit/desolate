@@ -315,6 +315,17 @@ fetching acme/widgets with the read key
 [exit 0]
 
 $ desolate approve    # at a terminal; the person types: renewed
+desolate: this push needs your confirmation.
+  repository  acme/widgets
+  branch      renewed
+  commit      <commit>
+  onto        none: the remote has no renewed yet
+  pack        <id>, 1 KiB  (made by desolate's reviewer: nothing else is sent)
+  LFS         0 object(s), only those its commits point to
+  sends       0 commit(s) the remote does not have, 0 file(s)
+              (desolate's reviewer, in the root)
+  push        acme/widgets renewed <commit>
+Type the branch name (renewed) to push, or anything else to refuse: renewed
 approved; the push waiting in the root continues.
 [exit 0]
 
@@ -348,6 +359,6 @@ desolate: the root said nothing for 3 seconds while asked 'repo.fetch': the call
 [exit 1]
 
 $ desolate fetch acme/widgets
-fetched acme/widgets: 1 branch(es), 1 LFS object(s) in the mirror.
+fetched acme/widgets: 2 branch(es), 1 LFS object(s) in the mirror.
 fetching acme/widgets with the read key
 [exit 0]
