@@ -29,6 +29,7 @@ import type {
   forgeAdmin,
   forgeGot,
   ghInUse,
+  ghNoKeys,
   ghRefusesAdd,
   githubStack,
   keyringAsked,
@@ -966,9 +967,10 @@ const forgeKeys = async (repo: string): Promise<Listed[]> => {
     );
   if (result.code !== 0)
     refuse(`${repo}'s deploy keys could not be listed: ${why}`, `desolate keys ${repo} --check`);
+  // For a repository with no deploy keys gh prints nothing at all, even with --json (2.93.0).
   let listed: unknown;
   try {
-    listed = JSON.parse(result.stdout);
+    listed = !standIn && result.stdout.trim() === "" ? [] : JSON.parse(result.stdout);
   } catch {}
   // gh names the field readOnly in its help and writes read_only (2.93.0): either is read.
   const keys = (Array.isArray(listed) ? listed : [null]).map((entry) => ({
@@ -1085,6 +1087,38 @@ declare namespace checkKeys {
         code: 1;
       }
     >
+  >;
+  /** a repository on GitHub with no deploy keys at all, for which gh prints nothing: each key
+   *  the root holds is not on it, and the answer says how to register it again */
+  export type NoneOnGitHub = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<typeof rootAnswers, [answers: { "keys.list": [{ repo: "acme/web"; role: "read" }] }]>,
+      Invoke<
+        typeof keyringHolds,
+        [
+          files: {
+            "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAread desolate-read:acme/web\n";
+          },
+        ]
+      >,
+      Invoke<typeof ghNoKeys>,
+    ],
+    [
+      Expect<
+        Invoke<typeof checkKeys, [name: "acme/web", out: typeof collect, json: false]>,
+        "=",
+        false
+      >,
+      Expect<
+        Invoke<typeof said>,
+        "=",
+        [
+          "read key: not on acme/web",
+          "  next: desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)",
+        ]
+      >,
+    ]
   >;
 }
 
