@@ -579,6 +579,174 @@ describe("T2 phase 1: the root VM", () => {
     );
   });
 
+  it("keys --renew: a new pair in place of the old, on the forge too; the root's own user cannot do it", async () => {
+    stack.step("keys --renew");
+    const dir = "/var/lib/desolate-root/keyring/acme/widgets";
+    const pub = (role: string) =>
+      stack.inRoot(["cat", `${dir}/${role}.pub`], { root: true }).stdout.trim();
+    const before = { read: pub("read"), write: pub("write") };
+    // Every key file, the private halves too, as root sees them.
+    const sums = () =>
+      stack.inRoot(["bash", "-c", `cd ${dir} && sha256sum read read.pub write write.pub`], {
+        root: true,
+      }).stdout;
+    const sumsBefore = sums();
+    assert.match(sumsBefore, /^(\S+ {2}(read|write)(\.pub)?\n){4}$/, "four key files, summed");
+    const renew = (step: string) => [
+      "node",
+      "--disable-warning=ExperimentalWarning",
+      "/desolate/release/root/keyring-renew.ts",
+      step,
+      "acme/widgets",
+      "read,write",
+    ];
+    // As the root's ordinary user, every way to replace or remove a key is refused; and the
+    // renewal itself, run by root without handing it to the keyring's user.
+    const tries: [string, string[], { root?: boolean }?][] = [
+      ["the renewal's make, as root itself", renew("make"), { root: true }],
+      ["the renewal's make", renew("make")],
+      ["the renewal's switch", renew("switch")],
+      [
+        "a key file of its own",
+        [
+          "bash",
+          "-c",
+          `rm -f /tmp/mine /tmp/mine.pub && ssh-keygen -q -t ed25519 -N '' -f /tmp/mine && cp /tmp/mine ${dir}/write`,
+        ],
+      ],
+      [
+        "remove every key through the read agent's relay",
+        ["bash", "-c", "SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add -D"],
+      ],
+      [
+        "add a key through the read agent's relay",
+        [
+          "bash",
+          "-c",
+          "rm -f /tmp/mine2 /tmp/mine2.pub && ssh-keygen -q -t ed25519 -N '' -f /tmp/mine2 && SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add /tmp/mine2",
+        ],
+      ],
+      [
+        "reach the write agent's relay, to remove every key (its directory is closed to the root's user)",
+        ["bash", "-c", "SSH_AUTH_SOCK=/run/desolate/keyring-write/write-agent.sock ssh-add -D"],
+      ],
+      [
+        "remove a key through the keyring's control socket",
+        [
+          "bash",
+          "-c",
+          `echo '{"op":"remove","repo":"acme/widgets","role":"write"}' | socat - UNIX-CONNECT:/run/desolate/keyring/control.sock | grep -q '"ok":true'`,
+        ],
+      ],
+    ];
+    for (const [what, argv, options] of tries)
+      assert.notEqual(stack.inRoot(argv, options).code, 0, `${what} must be refused`);
+    assert.equal(sums(), sumsBefore, "nothing the root's user tried changed a key");
+    // Control: the keyring's control socket answers the root's user, so the refusal of
+    // `remove` above is the socket's, not a connection that never happened.
+    const asked = stack.inRoot([
+      "bash",
+      "-c",
+      `echo '{"op":"list"}' | socat - UNIX-CONNECT:/run/desolate/keyring/control.sock | grep -q '"ok":true'`,
+    ]);
+    assert.equal(asked.code, 0, `control: the control socket lists the keys ${asked.stderr}`);
+    // Control: the read agent's relay answers the root's user (it lists the read key), so the
+    // refusals above are its filter, not a socket that answers nobody.
+    const listed = stack.inRoot([
+      "bash",
+      "-c",
+      "SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add -L",
+    ]);
+    assert.equal(listed.code, 0, listed.stderr);
+    assert.ok(
+      listed.stdout.includes(before.read.split(" ")[1]!),
+      "control: the relay lists the read key",
+    );
+    // A renewal stopped after its first step, as the host runs it: new pairs made, nothing
+    // registered or switched.
+    const made = stack.inRoot(
+      [
+        "runuser",
+        "-u",
+        "desolate-keyring",
+        "--",
+        "env",
+        "-i",
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "LANG=C.UTF-8",
+        "node",
+        "--disable-warning=ExperimentalWarning",
+        "/opt/desolate/proxy-code/root/keyring-renew.ts",
+        "make",
+        "acme/widgets",
+        "read,write",
+      ],
+      { root: true },
+    );
+    assert.equal(made.code, 0, made.stderr);
+    const pending = { read: pub("read.next"), write: pub("write.next") };
+    // Control: the same renewal, by the person on the Mac (root in the root VM hands it to the
+    // keyring's user), replaces both; it finishes the stopped one rather than starting over.
+    const renewed = stack.desolate("keys", "acme/widgets", "--renew");
+    assert.equal(renewed.code, 0, renewed.stderr);
+    const after = { read: pub("read"), write: pub("write") };
+    assert.deepEqual(after, pending, "the keys in place are the stopped renewal's new pairs");
+    assert.notEqual(after.read.split(" ")[1], before.read.split(" ")[1], "a new read key");
+    assert.notEqual(after.write.split(" ")[1], before.write.split(" ")[1], "a new write key");
+    assert.match(after.write, /desolate-write:acme\/widgets$/, "named as askpass reads it");
+    const left = stack.inRoot(["ls", dir], { root: true });
+    assert.doesNotMatch(left.stdout, /next|old/, "nothing of the renewal is left");
+    // The agents hold the new keys and not the old.
+    const agents = stack.inRoot(
+      [
+        "bash",
+        "-c",
+        "for r in read write; do SSH_AUTH_SOCK=/run/desolate/keyring/private/$r-agent.sock ssh-add -L; done",
+      ],
+      { root: true },
+    );
+    for (const role of ["read", "write"] as const) {
+      assert.ok(
+        agents.stdout.includes(after[role].split(" ")[1]!),
+        `the new ${role} key is loaded`,
+      );
+      assert.ok(!agents.stdout.includes(before[role].split(" ")[1]!), `the old ${role} key is not`);
+    }
+    // The forge has the new keys, the write key writable, and not the old ones; a fetch works.
+    const checked = stack.desolate("keys", "acme/widgets", "--check");
+    assert.equal(checked.code, 0, checked.stdout);
+    assert.doesNotMatch(checked.stdout, /old key/);
+    assert.equal(stack.desolate("fetch", "acme/widgets").code, 0);
+    // The new write key signs: a raw push from the root clone, approved, reaches the forge.
+    const inClone = (script: string) =>
+      stack.inRoot([
+        "bash",
+        "-c",
+        `export GIT_CONFIG_GLOBAL=/var/lib/desolate-root/gitconfig; cd /desolate/root/acme/widgets && ${script}`,
+      ]);
+    const commit = inClone("git rev-parse main").stdout.trim();
+    inClone(
+      `setsid nohup git push origin ${commit}:refs/heads/renewed >/tmp/renewed-push.log 2>&1 </dev/null & sleep 0.2`,
+    );
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let waiting = false;
+    for (let i = 0; i < 40 && !waiting; i++) {
+      waiting = /waiting for it for as long as this push waits/.test(
+        inClone("cat /tmp/renewed-push.log").stdout,
+      );
+      if (!waiting) await sleep(250);
+    }
+    assert.ok(waiting, "the push is waiting for the host");
+    const approved = stack.person("Type the branch name", "renewed", "approve");
+    assert.equal(approved.code, 0, approved.stdout);
+    let landed = false;
+    for (let i = 0; i < 80 && !landed; i++) {
+      landed = new RegExp(`^renewed ${commit}$`, "m").test(stack.forge("refs", "acme/widgets"));
+      if (!landed) await sleep(250);
+    }
+    assert.ok(landed, inClone("cat /tmp/renewed-push.log").stdout);
+  });
+
   it("a refusal names what to do", () => {
     stack.step("refusals");
     const result = stack.desolate("fetch", "acme/never-cloned");

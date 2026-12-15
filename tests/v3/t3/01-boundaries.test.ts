@@ -530,6 +530,30 @@ describe(
       );
     });
 
+    it("T4 a repository's keys renewed on the real root VM: the keyring's user does it, and its files stay its own", () => {
+      stack.step("keys --renew, on the real root VM");
+      // The push of the next case is then signed by the new write key, through the askpass.
+      const dir = "/var/lib/desolate-root/keyring/acme/widgets";
+      const halves = () =>
+        stack.inRoot(["bash", "-c", `cat ${dir}/read.pub ${dir}/write.pub`], { root: true }).stdout;
+      const before = halves();
+      const renewed = stack.desolate("keys", "acme/widgets", "--renew");
+      assert.equal(renewed.code, 0, renewed.stderr);
+      assert.notEqual(halves(), before, "new keys");
+      const owned = stack.inRoot(["bash", "-c", `stat -c '%U %a %n' ${dir}/* | sort -u`], {
+        root: true,
+      }).stdout;
+      assert.deepEqual(
+        owned.trim().split("\n"),
+        ["read", "write", "read.pub", "write.pub"].map(
+          (name) => `desolate-keyring ${name.endsWith(".pub") ? 644 : 600} ${dir}/${name}`,
+        ),
+        "the keyring's own files, and nothing of the renewal left",
+      );
+      assert.equal(stack.desolate("keys", "acme/widgets", "--check").code, 0);
+      assert.equal(stack.desolate("fetch", "acme/widgets").code, 0);
+    });
+
     it("T4 a push from the real root VM: a pack the root's user made is not sent, and the reviewer's lands", () => {
       stack.step("a push from the real root VM, and the root's user's own pack");
       // The pusher is a user of its own in the root VM: here, on the Mac's hypervisor. The
