@@ -15,7 +15,7 @@ import {
   repoId,
 } from "../shared/names.ts";
 import { run } from "../shared/run.ts";
-import { guest, INSTANCE } from "./paths.ts";
+import { INSTANCE } from "./paths.ts";
 import { backend, config, ensureProxyUser, ROOT_VM, rootctl } from "./stack.ts";
 import type {
   Expect,
@@ -1088,7 +1088,8 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
     ROOT_VM,
     [
       // As root hands work to the pusher and the reviewer (root/start.sh, root/review-ask.ts):
-      // nothing of root's environment goes.
+      // nothing of root's environment goes, and the code is root's own copy, since the
+      // keyring's user, in its own group here, does not enter the folder the shares are in.
       "runuser",
       "-u",
       KEYRING_USER,
@@ -1099,7 +1100,7 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
       "LANG=C.UTF-8",
       "node",
       "--disable-warning=ExperimentalWarning",
-      `${guest.release}/root/keyring.ts`,
+      "/opt/desolate/proxy-code/root/keyring.ts",
       "renew",
       step,
       repo,
