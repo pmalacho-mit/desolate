@@ -29,7 +29,9 @@ import type {
   forgeAdmin,
   forgeGot,
   ghInUse,
+  ghRefusesAdd,
   githubStack,
+  keyringAsked,
   keyringHolds,
   keyringRenews,
   standInStack,
@@ -44,20 +46,25 @@ type Key = { role: Role; pubkey: string };
  *  file (root/keyring.ts's keyFile, under root/layout.ts's KEYRING.keys). The root's ordinary
  *  user, which parses what domains send, answers rootctl: what it says a key is, is never what
  *  a forge is given or a person is shown. */
-const keyringKey = async (repo: string, role: Role) => {
+const keyringKey = async (repo: string, role: Role) =>
+  (await heldKey(repo, role)) ?? notAKey(repo, role);
+
+const notAKey = (repo: string, role: Role) =>
+  refuse(
+    `the root VM's keyring gave something that is not a public key for ${repo}'s ${role} key`,
+    "desolate doctor",
+  );
+
+/** keyringKey, or null when the keyring has no file for that key: the root holds none. */
+const heldKey = async (repo: string, role: Role) => {
   const file = `/var/lib/desolate-root/keyring/${repo}/${role}.pub`;
   const read = await backend().exec(ROOT_VM, ["cat", "--", file], {
     root: true,
     maxBytes: 4096,
     timeoutMs: 20_000,
   });
-  const key = read.code === 0 ? publicKey(read.stdout) : null;
-  if (!key)
-    refuse(
-      `the root VM's keyring gave something that is not a public key for ${repo}'s ${role} key`,
-      "desolate doctor",
-    );
-  return key!;
+  if (read.code !== 0 && /No such file or directory/.test(read.stderr)) return null;
+  return (read.code === 0 ? publicKey(read.stdout) : null) ?? notAKey(repo, role);
 };
 
 const repoArg = (value: string | undefined) =>
@@ -65,8 +72,9 @@ const repoArg = (value: string | undefined) =>
   refuse(`'${value ?? ""}' is not a repository`, "name it as <owner>/<repo>", EXIT.usage);
 
 /** Register one deploy key. GitHub: the person's `gh`. Stand-in: the command in
- *  DESOLATE_FORGE_ADMIN (tests). Read keys are read-only; write keys read-write. */
-const register = async (repo: string, key: Key) => {
+ *  DESOLATE_FORGE_ADMIN (tests). Read keys are read-only; write keys read-write. `refused` is
+ *  what to do when GitHub refuses it, for a caller whose way on is not a clone's. */
+const register = async (repo: string, key: Key, refused?: string) => {
   const forge = config()!.forge;
   if (forge.kind === "stand-in") {
     const admin = process.env.DESOLATE_FORGE_ADMIN;
@@ -116,7 +124,8 @@ const register = async (repo: string, key: Key) => {
       );
     refuse(
       `GitHub refused the ${key.role} deploy key for ${repo}: ${result.stderr.trim().split("\n").pop()}`,
-      `if someone else administers ${repo}, they can add the keys: desolate clone ${repo} --keys-by-hand prints them. Otherwise: ${key.role === "write" ? "--no-push (no write key), or " : ""}--anonymous (no key, a public repository)`,
+      refused ??
+        `if someone else administers ${repo}, they can add the keys: desolate clone ${repo} --keys-by-hand prints them. Otherwise: ${key.role === "write" ? "--no-push (no write key), or " : ""}--anonymous (no key, a public repository)`,
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1079,11 +1088,11 @@ declare namespace checkKeys {
   >;
 }
 
-/** One step of a renewal (root/keyring.ts renew), through the host's own way in as root in the
- *  root VM, which hands it to the keyring's user; never through the root's ordinary user. The
- *  keyring's own files decide what is left. For each role, the new public half not yet
- *  switched to and the old one not yet removed from the forge. */
-const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
+/** One step of a renewal (root/keyring-renew.ts) for the roles named, through the host's own
+ *  way in as root in the root VM, which hands it to the keyring's user; never through the
+ *  root's ordinary user. The keyring's own files decide what is left. For each role, the new
+ *  public half not yet switched to and the old one not yet removed from the forge. */
+const renewStep = async (repo: string, step: "make" | "switch" | "done", asked: Role[]) => {
   const result = await backend().exec(
     ROOT_VM,
     [
@@ -1100,10 +1109,10 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
       "LANG=C.UTF-8",
       "node",
       "--disable-warning=ExperimentalWarning",
-      "/opt/desolate/proxy-code/root/keyring.ts",
-      "renew",
+      "/opt/desolate/proxy-code/root/keyring-renew.ts",
       step,
       repo,
+      asked.join(","),
     ],
     { root: true, maxBytes: 16_384, timeoutMs: 60_000 },
   );
@@ -1122,12 +1131,9 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done") => {
     : [];
   if (
     result.code !== 0 ||
-    roles.length === 0 ||
+    roles.length !== asked.length ||
     roles.some(
-      (entry) =>
-        (entry.role !== "read" && entry.role !== "write") ||
-        entry.next === false ||
-        entry.old === false,
+      (entry, at) => entry.role !== asked[at] || entry.next === false || entry.old === false,
     )
   )
     refuse(
@@ -1150,27 +1156,51 @@ const unregister = async (repo: string, role: Role, id: number) => {
     );
 };
 
-/** A new key pair for each role the repository has, in place of the old: the new public
+/** A new key pair in place of each of the repository's keys the root holds: the new public
  *  halves registered on the forge, the keyring switched to the new keys, then the old ones
- *  removed from the forge (only a key whose text is the old public half, as root read it).
- *  Each step is done before the next begins, so the repository always has a working key, and
- *  a run that stopped anywhere is finished by the next. Keys are the repository's, not a
- *  domain's: every domain with it uses the new ones. */
+ *  removed from the forge (only a key whose text is the old public half, as the keyring's
+ *  user printed it). Each step is done before the next begins, so the repository always has a
+ *  working key, and a run that stopped anywhere is finished by the next. Keys are the
+ *  repository's, not a domain's: every domain with it uses the new ones. */
 export const renewKeys = async (name: string | undefined, out: Out) => {
   const repo = repoId(repoArg(name));
-  const mine = (await rootctl("keys.list", {}, { quiet: true })).filter((key) => key.repo === repo);
-  if (mine.length === 0) refuse(`the root holds no key for ${repo}`, `desolate clone ${repo}`);
-  for (const made of await renewStep(repo, "make"))
+  // A role is renewed only when its present key is on the repository, as the Mac itself reads
+  // both: the keyring's file as root, and the forge's list with the person's own gh. A key
+  // the root holds for a role the repository never had (a write key of a --no-push clone) is
+  // never registered by a renewal.
+  const held: { role: Role; key: string }[] = [];
+  for (const role of ["read", "write"] as const) {
+    const key = await heldKey(repo, role);
+    if (key) held.push({ role, key: key.key });
+  }
+  if (held.length === 0) refuse(`the root holds no key for ${repo}`, `desolate clone ${repo}`);
+  const listed = await forgeKeys(repo);
+  const roles = held
+    .filter((key) => listed.some((there) => sameKey(there.key, key.key)))
+    .map((key) => key.role);
+  if (roles.length === 0)
+    refuse(
+      `none of the keys the root holds for ${repo} is on ${repo}, so there is nothing to replace`,
+      `desolate keys ${repo} --check   (it says what to do)`,
+    );
+  for (const key of held)
+    if (!roles.includes(key.role))
+      out(`  ${key.role} key: not on ${repo}, so not renewed (desolate keys ${repo} --check)`);
+  for (const made of await renewStep(repo, "make", roles))
     if (made.next)
       out(
-        `  new ${made.role} key: ${await register(repo, { role: made.role, pubkey: made.next.key })}`,
+        `  new ${made.role} key: ${await register(
+          repo,
+          { role: made.role, pubkey: made.next.key },
+          `renewing needs a gh login that administers ${repo} (gh auth login), then: desolate keys ${repo} --renew. Nothing was switched: the present keys still work`,
+        )}`,
       );
-  const switched = await renewStep(repo, "switch");
+  const switched = await renewStep(repo, "switch", roles);
   out("  the keyring holds the new keys, and no longer the old");
   const old = switched.filter((entry) => entry.old);
-  const listed = old.length > 0 ? await forgeKeys(repo) : [];
+  const now = old.length > 0 ? await forgeKeys(repo) : [];
   for (const entry of old) {
-    const there = listed.filter((key) => sameKey(key.key, entry.old!.key));
+    const there = now.filter((key) => sameKey(key.key, entry.old!.key));
     for (const key of there) {
       if (typeof key.id !== "number")
         refuse(
@@ -1181,7 +1211,7 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
     }
     out(`  old ${entry.role} key: ${there.length > 0 ? `removed from ${repo}` : `not on ${repo}`}`);
   }
-  await renewStep(repo, "done");
+  await renewStep(repo, "done", roles);
   const domains = (await rootctl("domain.list", {}, { quiet: true })).domains
     .filter((domain) => domain.repos.includes(repo))
     .map((domain) => domain.slug);
@@ -1191,8 +1221,7 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
 };
 
 declare namespace renewKeys {
-  type Held = {
-    "keys.list": [{ repo: "acme/web"; role: "read" }, { repo: "acme/web"; role: "write" }];
+  type Domains = {
     "domain.list": [
       {
         slug: "acme--web";
@@ -1217,6 +1246,11 @@ declare namespace renewKeys {
       },
     ];
   };
+  /** The keyring's present public halves, as root reads them. */
+  type Halves = {
+    "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAoldread desolate-read:acme/web\n";
+    "/var/lib/desolate-root/keyring/acme/web/write.pub": "ssh-ed25519 AAAAoldwrite desolate-write:acme/web\n";
+  };
   type Made = {
     code: 0;
     stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null},{"role":"write","next":"ssh-ed25519 AAAAnewwrite desolate-write:acme/web","old":null}]';
@@ -1229,37 +1263,51 @@ declare namespace renewKeys {
     code: 0;
     stdout: '[{"role":"read","next":null,"old":null},{"role":"write","next":null,"old":null}]';
   };
+  type OldRead = {
+    id: 11;
+    key: "ssh-ed25519 AAAAoldread";
+    title: "desolate read (stand-in)";
+    readOnly: true;
+  };
+  type SomeoneElse = {
+    id: 13;
+    key: "ssh-ed25519 AAAAsomeoneelse";
+    title: "desolate read (host 0a1b2c3d, desolate)";
+    readOnly: true;
+  };
   type OnForge = [
-    { id: 11; key: "ssh-ed25519 AAAAoldread"; title: "desolate read (stand-in)"; readOnly: true },
+    OldRead,
     {
       id: 12;
       key: "ssh-ed25519 AAAAoldwrite";
       title: "desolate write (stand-in)";
       readOnly: false;
     },
-    {
-      id: 13;
-      key: "ssh-ed25519 AAAAsomeoneelse";
-      title: "desolate read (host 0a1b2c3d, desolate)";
-      readOnly: true;
-    },
+    SomeoneElse,
   ];
   /** the new keys are registered first, then the keyring switches, then the forge loses only
-   *  the keys whose text is the old public halves root read: a key merely titled as desolate's
-   *  stays. Every domain with the repository is named. */
+   *  the keys whose text is the old public halves the keyring's user printed: a key merely
+   *  titled as desolate's stays. Every domain with the repository is named. */
   export type Renews = Given<
     [
       Mock<"./stack.ts", typeof standInStack>,
-      Invoke<typeof rootAnswers, [answers: Held]>,
+      Invoke<typeof rootAnswers, [answers: Domains]>,
+      Invoke<typeof keyringHolds, [files: Halves]>,
       Invoke<typeof keyringRenews, [steps: { make: Made; switch: Switched; done: Done }]>,
       Invoke<typeof forgeAdmin, [listed: OnForge]>,
       Invoke<typeof renewKeys, [name: "acme/web", out: typeof collect]>,
     ],
     [
       Expect<
+        Invoke<typeof keyringAsked>,
+        "=",
+        ["make acme/web read,write", "switch acme/web read,write", "done acme/web read,write"]
+      >,
+      Expect<
         Invoke<typeof forgeGot>,
         "=",
         [
+          "list-keys acme/web",
           "add-key acme/web read ssh-ed25519 AAAAnewread",
           "add-key acme/web write ssh-ed25519 AAAAnewwrite",
           "list-keys acme/web",
@@ -1281,12 +1329,103 @@ declare namespace renewKeys {
       >,
     ]
   >;
+  /** only a role whose present key is on the repository is renewed: a write key the root holds
+   *  that the repository does not have is not asked of the keyring, and nothing with write
+   *  access is registered. It is said, with where to look. */
+  export type OnlyWhatIsThere = Given<
+    [
+      Mock<"./stack.ts", typeof standInStack>,
+      Invoke<typeof rootAnswers, [answers: Domains]>,
+      Invoke<typeof keyringHolds, [files: Halves]>,
+      Invoke<
+        typeof keyringRenews,
+        [
+          steps: {
+            make: {
+              code: 0;
+              stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null}]';
+            };
+            switch: {
+              code: 0;
+              stdout: '[{"role":"read","next":null,"old":"ssh-ed25519 AAAAoldread desolate-read:acme/web"}]';
+            };
+            done: { code: 0; stdout: '[{"role":"read","next":null,"old":null}]' };
+          },
+        ]
+      >,
+      Invoke<typeof forgeAdmin, [listed: [OldRead, SomeoneElse]]>,
+      Invoke<typeof renewKeys, [name: "acme/web", out: typeof collect]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof keyringAsked>,
+        "=",
+        ["make acme/web read", "switch acme/web read", "done acme/web read"]
+      >,
+      Expect<
+        Invoke<typeof forgeGot>,
+        "=",
+        [
+          "list-keys acme/web",
+          "add-key acme/web read ssh-ed25519 AAAAnewread",
+          "list-keys acme/web",
+          "delete-key acme/web 11",
+        ]
+      >,
+      Expect<
+        Invoke<typeof said>,
+        "=",
+        [
+          "  write key: not on acme/web, so not renewed (desolate keys acme/web --check)",
+          "  new read key: registered",
+          "  the keyring holds the new keys, and no longer the old",
+          "  old read key: removed from acme/web",
+          "renewed the keys of acme/web. Keys are the repository's, so every domain with it uses the new ones: acme--web, work.",
+        ]
+      >,
+    ]
+  >;
+  /** keys the root holds, none of them on the repository: nothing to replace, refused, and the
+   *  forge is asked nothing but its list */
+  export type NoneThere = Given<
+    [
+      Mock<"./stack.ts", typeof standInStack>,
+      Invoke<typeof rootAnswers, [answers: Domains]>,
+      Invoke<typeof keyringHolds, [files: Halves]>,
+      Invoke<typeof keyringRenews, [steps: { make: Made; switch: Switched; done: Done }]>,
+      Invoke<typeof forgeAdmin, [listed: [SomeoneElse]]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [run: typeof renewKeys, args: [name: "acme/web", out: typeof collect]]
+        >,
+        "=",
+        {
+          message: "none of the keys the root holds for acme/web is on acme/web, so there is nothing to replace";
+          fix: "desolate keys acme/web --check   (it says what to do)";
+          code: 1;
+        }
+      >,
+      Expect<Invoke<typeof forgeGot>, "=", ["list-keys acme/web"]>,
+      Expect<Invoke<typeof keyringAsked>, "=", []>,
+    ]
+  >;
   /** what the keyring printed is a public key or nothing: anything else stops the renewal
    *  before the forge is given it */
   export type NotAKey = Given<
     [
       Mock<"./stack.ts", typeof standInStack>,
-      Invoke<typeof rootAnswers, [answers: Held]>,
+      Invoke<typeof rootAnswers, [answers: Domains]>,
+      Invoke<
+        typeof keyringHolds,
+        [
+          files: {
+            "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAoldread desolate-read:acme/web\n";
+          },
+        ]
+      >,
       Invoke<
         typeof keyringRenews,
         [
@@ -1298,7 +1437,7 @@ declare namespace renewKeys {
           },
         ]
       >,
-      Invoke<typeof forgeAdmin>,
+      Invoke<typeof forgeAdmin, [listed: [OldRead]]>,
     ],
     [
       Expect<
@@ -1309,7 +1448,50 @@ declare namespace renewKeys {
         "matches",
         { message: "the root VM's keyring did not make the new keys for acme/web: " }
       >,
-      Expect<Invoke<typeof forgeGot>, "=", []>,
+      Expect<Invoke<typeof forgeGot>, "=", ["list-keys acme/web"]>,
+    ]
+  >;
+  /** a new key GitHub will not take (the gh login does not administer the repository) stops
+   *  the renewal before anything is switched, saying so: not a clone's way of adding keys */
+  export type NotTaken = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<typeof rootAnswers, [answers: Domains]>,
+      Invoke<
+        typeof keyringHolds,
+        [
+          files: {
+            "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAoldread desolate-read:acme/web\n";
+          },
+        ]
+      >,
+      Invoke<
+        typeof keyringRenews,
+        [
+          steps: {
+            make: {
+              code: 0;
+              stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null}]';
+            };
+          },
+        ]
+      >,
+      Invoke<typeof ghRefusesAdd, [listed: [OldRead]]>,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [run: typeof renewKeys, args: [name: "acme/web", out: typeof collect]]
+        >,
+        "=",
+        {
+          message: "GitHub refused the read deploy key for acme/web: HTTP 403: Resource not accessible by integration";
+          fix: "renewing needs a gh login that administers acme/web (gh auth login), then: desolate keys acme/web --renew. Nothing was switched: the present keys still work";
+          code: 1;
+        }
+      >,
+      Expect<Invoke<typeof keyringAsked>, "=", ["make acme/web read"]>,
     ]
   >;
 }

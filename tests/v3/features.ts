@@ -73,6 +73,7 @@ export const FEATURES: Feature[] = [
       "release/root/send.ts",
       "release/root/approvals.ts",
       "release/root/keyring.ts",
+      "release/root/keyring-renew.ts",
       "release/root/keyring-client.ts",
       "release/root/keyring-askpass",
       "release/root/keyring-askpass.ts",
@@ -159,6 +160,7 @@ export const FEATURES: Feature[] = [
     code: [
       "release/host/repos.ts",
       "release/root/repos.ts",
+      "release/root/keyring-renew.ts",
       "release/root/git.ts",
       "release/root/forge-pin.ts",
       "release/root/github_known_hosts",

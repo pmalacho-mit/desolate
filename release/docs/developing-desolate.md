@@ -225,6 +225,7 @@ script the host runs.
 | the Mac | the CLI, and the host daemon (forwarder, the workspaces' links, the approval page, the git terminal) | `cli.sh`, `host/cli.ts`, `host/daemon.ts` | you |
 | root VM | its start, at bootstrap and every start: users, sudo rule, wall, services | `root/start.sh`, `root/kept.sh`, `root/wall.sh` | root, over the host's ssh |
 | | the keyring: the only holder of private deploy keys | `root/keyring.ts` | `desolate-keyring` |
+| | a repository's keys renewed (`desolate keys --renew`), a step at a time | `root/keyring-renew.ts`, run by the host's root command | `desolate-keyring` |
 | | the pusher: the one user that can use a write key | `root/pusher.ts` | `desolate-pusher` |
 | | the reviewer: what a push would send | `root/reviewer.ts`, `root/review-ask.ts` (root, for the host) | `desolate-reviewer` |
 | | the request channel, the state service, the CLI channel | `root/rootd.ts`, `root/stated.ts`, `root/rootctl.ts` | the VM's login user ("the root's user") |
@@ -267,7 +268,8 @@ script the host runs.
     shares' and streams' plumbing. `approve-ui/`, `git-ui/`: the pages (`approve.js` draws
     the approval page and arms its buttons).
 - `root/`: the root VM. `ops.ts`: every operation the host may ask, a fixed table.
-  - `keyring.ts`, `pusher.ts`, `push.ts` (prepare and send), `pushed.ts` (landed or not).
+  - `keyring.ts`, `keyring-renew.ts` (a renewal's steps, which the host runs as root, handed to
+    the keyring's user), `pusher.ts`, `push.ts` (prepare and send), `pushed.ts` (landed or not).
   - `reviewer-account.ts`: what a push would send, worked out from commit ids alone.
   - `offers.ts`: taking an offer into the root clone, and the review and diff.
     `outbox.ts`: a domain's outbox read as data. `domains.ts`: domains, workspaces,
