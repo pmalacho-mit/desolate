@@ -545,7 +545,7 @@ describe(
       }).stdout;
       assert.deepEqual(
         owned.trim().split("\n"),
-        ["read", "read.pub", "write", "write.pub"].map(
+        ["read", "write", "read.pub", "write.pub"].map(
           (name) => `desolate-keyring ${name.endsWith(".pub") ? 644 : 600} ${dir}/${name}`,
         ),
         "the keyring's own files, and nothing of the renewal left",
