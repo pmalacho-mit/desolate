@@ -191,6 +191,9 @@ describe("T2 section 4.2: the project's devcontainer, inside the workspace's VM"
       "desolate-test-devimage\ndev\n/workspaces/acme/app\ncontainer-env remote-env\ncreated-by-the-spec\n  // the project's own environment\n",
       inside.stderr,
     );
+    // The container's user keeps the image's own number (1000, lib/devimage.sh), not the VM
+    // user's: the CLI is told not to renumber it.
+    assert.equal(exec("app/w1", "id -u").stdout, "1000\n");
     // CONTROL: the same command with --vm is in the VM, where none of that is.
     assert.equal(
       exec(
@@ -332,7 +335,7 @@ describe("T2 section 4.2: the project's devcontainer, inside the workspace's VM"
     // below everything, as an extension, by the server in the container.
     const settings = inVm(
       "app/w1",
-      `jq -c '{save: .["files.autoSave"], tab: .["editor.tabSize"], update: .["update.mode"]}' ~/.desolate-editor/data/Machine/settings.json; ls ~/.desolate-editor/extensions | grep -c '^desolate.defaults-'; jq -c '.[] | .identifier.id' ~/.desolate-editor/extensions/extensions.json | grep -c desolate.defaults`,
+      `inside() { docker exec -u 0 $(docker ps -q) "$@"; }; inside cat /desolate/editor-data/data/Machine/settings.json | jq -c '{save: .["files.autoSave"], tab: .["editor.tabSize"], update: .["update.mode"]}'; inside ls /desolate/editor-data/extensions | grep -c '^desolate.defaults-'; inside cat /desolate/editor-data/extensions/extensions.json | jq -c '.[] | .identifier.id' | grep -c desolate.defaults`,
     );
     assert.deepEqual(settings.stdout.trim().split("\n"), [
       '{"save":"afterDelay","tab":3,"update":"none"}',

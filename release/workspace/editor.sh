@@ -56,7 +56,19 @@ WHERE=vm
 if [ "$(jq -r '.state == "up" and .glibc and (.hostNetwork or (.compose and .bridge != null))' "$STATE" 2>/dev/null)" = true ]; then
   WHERE=$(jq -r .containerId "$STATE")
 fi
-node --disable-warning=ExperimentalWarning "$HERE/editor-settings.ts" "$DATA/data/Machine/settings.json" "$([ "$WHERE" = vm ] && echo enter || echo plain)" "$STATE"
+if [ "$WHERE" = vm ]; then
+  node --disable-warning=ExperimentalWarning "$HERE/editor-settings.ts" "$DATA/data/Machine/settings.json" enter "$STATE"
+else
+  # In the container the editor's files are its user's alone, in $DATA/container, bound at
+  # /desolate/editor-data: that user keeps the image's number, not the VM user's, so this side
+  # reaches them only through docker. A spec whose user changed gets the folder given over.
+  U=$(jq -r .remoteUser "$STATE")
+  UID_IN=$(docker exec -u "$U" "$WHERE" id -u)
+  [ "$(stat -c %u "$DATA/container")" = "$UID_IN" ] || docker exec -u 0 "$WHERE" chown -R "$UID_IN" /desolate/editor-data
+  docker exec -u "$U" "$WHERE" mkdir -p /desolate/editor-data/extensions /desolate/editor-data/data/Machine
+  docker exec -u "$U" "$WHERE" /opt/desolate/editor/node --disable-warning=ExperimentalWarning \
+    /desolate/release/workspace/editor-settings.ts /desolate/editor-data/data/Machine/settings.json plain "$STATE"
+fi
 HAVE=$(cat "$DATA/server.where" 2>/dev/null || true)
 if listening "$SERVER_PORT" && { [ "$HAVE" != "$WHERE" ] || [ "$RENEW" = 1 ]; }; then
   # It is running in the other place (the devcontainer appeared, changed or went), or with a
@@ -75,9 +87,9 @@ if ! listening "$SERVER_PORT"; then
       --extensions-dir "$DATA/extensions" --server-data-dir "$DATA" >"$DATA/server.log" 2>&1 </dev/null &
     echo $! >"$DATA/server.pid"
   else
-    # The VM's editor directory is mounted in the container at /desolate/editor-data, so the
-    # token, the settings and the extensions are the same wherever the server runs.
-    docker exec -d -u "$(jq -r .remoteUser "$STATE")" -w "$(jq -r .folder "$STATE")" "$WHERE" sh -c "
+    # The gate and the host keep reading the VM's token; the server reads its own copy.
+    docker exec -i -u "$U" "$WHERE" sh -c 'umask 077; cat >/desolate/editor-data/token' <"$DATA/token"
+    docker exec -d -u "$U" -w "$(jq -r .folder "$STATE")" "$WHERE" sh -c "
       echo \$\$ >/desolate/editor-data/server.pid
       exec setsid $SRV $FLAGS --connection-token-file /desolate/editor-data/token \
         --extensions-dir /desolate/editor-data/extensions --server-data-dir /desolate/editor-data \
@@ -117,8 +129,13 @@ gate_alive() { [ -s "$DATA/gate.pid" ] && kill -0 "$(cat "$DATA/gate.pid")" 2>/d
 began=$SECONDS
 until listening "$SERVER_PORT" && listening "$GATE_PORT"; do
   if ! listening "$SERVER_PORT" && ! server_alive; then
-    echo "editor: its server stopped before it listened; see $DATA/server.log" >&2
-    tail -5 "$DATA/server.log" >&2 || true
+    if [ "$WHERE" = vm ]; then
+      echo "editor: its server stopped before it listened; see $DATA/server.log" >&2
+      tail -5 "$DATA/server.log" >&2 || true
+    else
+      echo "editor: its server stopped before it listened; see /desolate/editor-data/server.log in the devcontainer" >&2
+      docker exec -u 0 "$WHERE" tail -5 /desolate/editor-data/server.log >&2 || true
+    fi
     exit 1
   fi
   if ! listening "$GATE_PORT" && ! gate_alive; then

@@ -21,7 +21,14 @@ printf '%s' "$SETTINGS" | jq -e 'type == "object"' >/dev/null || { echo "editor-
 WHERE=$(cat "$DATA/server.where" 2>/dev/null || echo vm)
 # Installed already, the same, in the same place: nothing to do.
 SUM="$(printf '%s %s' "$WHERE" "$SETTINGS" | sha256sum | cut -c1-16)"
-if [ "$(cat "$DATA/defaults.sum" 2>/dev/null)" = "$SUM" ] && ls -d "$DATA/extensions"/desolate.defaults-* >/dev/null 2>&1; then
+installed() {
+  if [ "$WHERE" = vm ]; then
+    ls -d "$DATA/extensions"/desolate.defaults-*
+  else
+    docker exec -u "$(jq -r .remoteUser "$STATE")" "$WHERE" sh -c 'ls -d /desolate/editor-data/extensions/desolate.defaults-*'
+  fi >/dev/null 2>&1
+}
+if [ "$(cat "$DATA/defaults.sum" 2>/dev/null)" = "$SUM" ] && installed; then
   exit 0
 fi
 python3 - "$DATA/defaults.vsix" "$SETTINGS" <<'PY'
@@ -47,8 +54,11 @@ PY
 if [ "$WHERE" = vm ]; then
   "$SRV" --install-extension "$DATA/defaults.vsix" --force --extensions-dir "$DATA/extensions" --server-data-dir "$DATA" >/dev/null
 else
-  # The editor's directory is the container's /desolate/editor-data (editor.sh).
-  docker exec -u "$(jq -r .remoteUser "$STATE")" "$WHERE" "$SRV" --install-extension /desolate/editor-data/defaults.vsix --force \
+  # The editor's folder there is the container user's alone (editor.sh): the extension goes in
+  # through docker.
+  U=$(jq -r .remoteUser "$STATE")
+  docker exec -i -u "$U" "$WHERE" sh -c 'umask 077; cat >/desolate/editor-data/defaults.vsix' <"$DATA/defaults.vsix"
+  docker exec -u "$U" "$WHERE" "$SRV" --install-extension /desolate/editor-data/defaults.vsix --force \
     --extensions-dir /desolate/editor-data/extensions --server-data-dir /desolate/editor-data >/dev/null
 fi
 printf '%s\n' "$SUM" >"$DATA/defaults.sum"
