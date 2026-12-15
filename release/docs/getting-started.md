@@ -511,6 +511,7 @@ next `up`.
 ```bash
 desolate rm you--app/greet            # a workspace's VM (its branches stay); or Delete on the dashboard
 desolate rm you--app                   # a domain and its clones, if nothing in them would be lost (--discard: lose it)
+desolate domain you--app remove --repo you/lib   # one repository out of a domain (its workspaces stopped)
 desolate destroy                  # every VM; your clones, keys and secrets stay (the next bootstrap puts them back)
 desolate destroy --all            # and ~/.desolate: mirrors, clones, the root's keys
 ```

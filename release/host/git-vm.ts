@@ -268,6 +268,9 @@ export const ensureGitClone = async (repo: Repo) => {
     `git config remote.origin.uploadpack "git -c core.alternateRefsCommand=true upload-pack"`,
     `git config remote.root.uploadpack "git -c core.alternateRefsCommand=true upload-pack"`,
     ...perDomain,
+    // A remote desolate made for a domain that no longer lists the repository goes (its
+    // branches went from the root clone with it); one the person made stays.
+    `for r in $(git remote); do case " ${domainList.join(" ")} origin root " in *" $r "*) continue ;; esac; if [ "$(git config --get remote.$r.pushurl || true)" = "desolate-out::$3@$r" ]; then git remote remove "$r"; fi; done`,
     "git lfs pull >/dev/null 2>&1 || true",
   ].join("\n");
   const made = await backend().exec(GIT_VM, [

@@ -242,6 +242,22 @@ $ desolate rm lost-dev --discard
 removed the domain lost-dev; the root clones keep this domain's branches for as long as they are wanted.
 [exit 0]
 
+## remove a repository from a domain
+
+$ desolate domain two-dev remove --repo acme/consumer
+desolate: acme/consumer was not removed from two-dev: 1 of its workspaces run (w1), and each sees the clone that goes
+  fix: desolate stop two-dev/w1, then: desolate domain two-dev remove --repo acme/consumer
+[exit 75]
+
+$ desolate domain two-dev remove --repo acme/consumer
+removed acme/consumer from the domain two-dev: its clone and worktrees there, the domain's branches of it in the root clone, and its offers.
+kept: the repository itself, its mirror and its keys (1 other domain(s) list it). A stopped workspace of two-dev drops it at its next start.
+[exit 0]
+
+$ desolate domain two-dev remove --repo acme/consumer
+acme/consumer was not in the domain two-dev; nothing was left of it there.
+[exit 0]
+
 ## the domain's environment
 
 $ desolate domain nests-dev env

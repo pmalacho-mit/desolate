@@ -68,6 +68,7 @@ Your repositories and domains:
   desolate domain create <slug> [--title "..."] [--repo <owner/repo>]...
                                                                  a trust boundary: repositories and secrets
   desolate domain <slug> add --repo <owner/repo>                 give the domain a repository
+  desolate domain <slug> remove --repo <owner/repo> [--discard]  take one out, if nothing of it would be lost (its workspaces stopped)
   desolate domain <slug> size [--cpus <n>] [--memory <8g>] [--disk <60g>] [--clear]
                                                                  what its new workspaces get (shown: the effective size)
   desolate domain <slug> spawn [--max <n>|none]                  limit the workspaces its workspaces start (none: no limit, the default; 0: off)
@@ -421,6 +422,7 @@ const main = async (argv: string[]): Promise<number> => {
       "in-place": { type: "boolean" },
       choose: { type: "string", multiple: true },
       all: { type: "boolean" },
+      discard: { type: "boolean" },
     });
     const { domainCommand } = await import("./domains.ts");
     await domainCommand(positionals, values, out);

@@ -523,6 +523,59 @@ describe("T2 phases 2-3: domains, workspaces and their checkouts", () => {
     assert.equal(fs.existsSync(path.join(stack.home, "domains/lost-dev")), false);
   });
 
+  it("a repository is taken out of a domain only while its workspaces are stopped: its clone and the domain's remote in the root clone go, the other repository stays", () => {
+    stack.step("remove a repository from a domain");
+    assert.equal(
+      stack.quiet(
+        "domain",
+        "create",
+        "two-dev",
+        "--repo",
+        "acme/widgets",
+        "--repo",
+        "acme/consumer",
+      ).code,
+      0,
+    );
+    assert.equal(stack.quiet("up", "two-dev").code, 0);
+    const busy = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(busy.code, 75, busy.stderr);
+    assert.match(busy.stderr, /fix: desolate stop two-dev\/w1, then/);
+    assert.equal(stack.quiet("stop", "two-dev/w1").code, 0);
+    const removed = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.match(
+      removed.stdout,
+      /kept: the repository itself, its mirror and its keys \(1 other domain/,
+    );
+    const listed = JSON.parse(
+      fs.readFileSync(path.join(stack.home, "domains/two-dev/domain.json"), "utf8"),
+    ) as { repos: string[] };
+    assert.deepEqual(listed.repos, ["acme/widgets"]);
+    assert.equal(
+      fs.existsSync(path.join(stack.home, "domains/two-dev/repos/acme/consumer")),
+      false,
+    );
+    assert.ok(fs.existsSync(path.join(stack.home, "domains/two-dev/repos/acme/widgets/.git")));
+    const remotes = (r: string) =>
+      stack
+        .inRoot([
+          "bash",
+          "-c",
+          `export GIT_CONFIG_GLOBAL=/var/lib/desolate-root/gitconfig; git -C /desolate/root/${r} remote`,
+        ])
+        .stdout.split("\n");
+    assert.ok(!remotes("acme/consumer").includes("two-dev"), "its remote went");
+    // The control, and the other repository still works: its remote stays, and it fetches.
+    assert.ok(remotes("acme/widgets").includes("two-dev"));
+    assert.ok(remotes("acme/consumer").includes("nests-dev"), "another domain's stays");
+    assert.equal(stack.quiet("fetch", "acme/widgets").code, 0);
+    // Run again, nothing is left to do, and it says so.
+    const again = stack.desolate("domain", "two-dev", "remove", "--repo", "acme/consumer");
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(stack.quiet("rm", "two-dev/w1").code, 0);
+  });
+
   it("a domain with several repositories names whose devcontainer.json its workspaces run", () => {
     stack.step("the domain's environment");
     assert.match(
