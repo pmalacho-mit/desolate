@@ -293,6 +293,26 @@ read key: registered on acme/widgets
 write key: registered on acme/widgets, with write access
 [exit 0]
 
+## keys --renew
+
+$ desolate keys acme/widgets --renew
+  new read key: registered
+  new write key: registered
+  the keyring holds the new keys, and no longer the old
+  old read key: removed from acme/widgets
+  old write key: removed from acme/widgets
+renewed acme/widgets's keys. Keys are the repository's, so every domain with it uses the new ones: acme--widgets.
+[exit 0]
+
+$ desolate keys acme/widgets --check
+read key: registered on acme/widgets
+write key: registered on acme/widgets, with write access
+[exit 0]
+
+$ desolate fetch acme/widgets
+fetched acme/widgets: 1 branch(es), 1 LFS object(s) in the mirror.
+[exit 0]
+
 ## refusals
 
 $ desolate fetch acme/never-cloned

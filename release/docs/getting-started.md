@@ -135,6 +135,10 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   holds whether it is there (the write key with write access), and names any old desolate key
   on the repository the root no longer holds, each with what to do. It needs admin rights on
   the repository; without them it says so, and nothing is wrong with the stack.
+  `desolate keys you/app --renew` replaces the repository's keys with a new pair: the new ones
+  are registered first, the root's keyring switches to them, then the old ones are removed
+  from GitHub (only those whose key is the old one). A run that stops anywhere is finished by
+  running it again. Keys are the repository's, so every domain with it uses the new ones.
 - A **domain** is a trust boundary: its repositories, its network rules, its secrets.
   Workspaces in one domain can see each other's branches; workspaces in different domains
   see none of each other's checkouts, branches or secrets (what domains do share is in the

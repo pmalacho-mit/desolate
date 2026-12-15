@@ -579,6 +579,104 @@ describe("T2 phase 1: the root VM", () => {
     );
   });
 
+  it("keys --renew: a new pair in place of the old, on the forge too; the root's own user cannot do it", () => {
+    stack.step("keys --renew");
+    const dir = "/var/lib/desolate-root/keyring/acme/widgets";
+    const pub = (role: string) =>
+      stack.inRoot(["cat", `${dir}/${role}.pub`], { root: true }).stdout.trim();
+    const before = { read: pub("read"), write: pub("write") };
+    const renew = (step: string) => [
+      "node",
+      "--disable-warning=ExperimentalWarning",
+      "/desolate/release/root/keyring.ts",
+      "renew",
+      step,
+      "acme/widgets",
+    ];
+    // As the root's ordinary user, every way to replace or remove a key is refused.
+    const tries: [string, string[]][] = [
+      ["the renewal's make", renew("make")],
+      ["the renewal's switch", renew("switch")],
+      [
+        "a key file of its own",
+        ["bash", "-c", `ssh-keygen -q -t ed25519 -N '' -f /tmp/mine && cp /tmp/mine ${dir}/write`],
+      ],
+      [
+        "remove every key through the read agent's relay",
+        ["bash", "-c", "SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add -D"],
+      ],
+      [
+        "add a key through the read agent's relay",
+        [
+          "bash",
+          "-c",
+          "ssh-keygen -q -t ed25519 -N '' -f /tmp/mine2 && SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add /tmp/mine2",
+        ],
+      ],
+      [
+        "remove every key through the write agent's relay",
+        ["bash", "-c", "SSH_AUTH_SOCK=/run/desolate/keyring-write/write-agent.sock ssh-add -D"],
+      ],
+      [
+        "remove a key through the keyring's control socket",
+        [
+          "bash",
+          "-c",
+          `echo '{"op":"remove","repo":"acme/widgets","role":"write"}' | socat - UNIX-CONNECT:/run/desolate/keyring/control.sock | grep -q '"ok":true'`,
+        ],
+      ],
+    ];
+    for (const [what, argv] of tries)
+      assert.notEqual(stack.inRoot(argv).code, 0, `${what} must be refused`);
+    assert.deepEqual(
+      { read: pub("read"), write: pub("write") },
+      before,
+      "nothing the root's user tried changed a key",
+    );
+    // Control: the read agent's relay answers the root's user (it lists the read key), so the
+    // refusals above are its filter, not a socket that answers nobody.
+    const listed = stack.inRoot([
+      "bash",
+      "-c",
+      "SSH_AUTH_SOCK=/run/desolate/keyring/read-agent.sock ssh-add -L",
+    ]);
+    assert.equal(listed.code, 0, listed.stderr);
+    assert.ok(
+      listed.stdout.includes(before.read.split(" ")[1]!),
+      "control: the relay lists the read key",
+    );
+    // Control: the same renewal, by the person on the Mac (as root in the root VM), replaces both.
+    const renewed = stack.desolate("keys", "acme/widgets", "--renew");
+    assert.equal(renewed.code, 0, renewed.stderr);
+    const after = { read: pub("read"), write: pub("write") };
+    assert.notEqual(after.read.split(" ")[1], before.read.split(" ")[1], "a new read key");
+    assert.notEqual(after.write.split(" ")[1], before.write.split(" ")[1], "a new write key");
+    assert.match(after.write, /desolate-write:acme\/widgets$/, "named as askpass reads it");
+    const left = stack.inRoot(["ls", dir], { root: true });
+    assert.doesNotMatch(left.stdout, /next|old/, "nothing of the renewal is left");
+    // The agents hold the new keys and not the old.
+    const agents = stack.inRoot(
+      [
+        "bash",
+        "-c",
+        "for r in read write; do SSH_AUTH_SOCK=/run/desolate/keyring/private/$r-agent.sock ssh-add -L; done",
+      ],
+      { root: true },
+    );
+    for (const role of ["read", "write"] as const) {
+      assert.ok(
+        agents.stdout.includes(after[role].split(" ")[1]!),
+        `the new ${role} key is loaded`,
+      );
+      assert.ok(!agents.stdout.includes(before[role].split(" ")[1]!), `the old ${role} key is not`);
+    }
+    // The forge has the new keys, the write key writable, and not the old ones; a fetch works.
+    const checked = stack.desolate("keys", "acme/widgets", "--check");
+    assert.equal(checked.code, 0, checked.stdout);
+    assert.doesNotMatch(checked.stdout, /old key/);
+    assert.equal(stack.desolate("fetch", "acme/widgets").code, 0);
+  });
+
   it("a refusal names what to do", () => {
     stack.step("refusals");
     const result = stack.desolate("fetch", "acme/never-cloned");

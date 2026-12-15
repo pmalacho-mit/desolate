@@ -19,8 +19,17 @@ const file = (name: string) => path.join(process.env.DESOLATE_HOME!, `nests-repo
 export const keyringHolds = (files: Record<string, string>) =>
   fs.writeFileSync(file("keyring.json"), JSON.stringify(files));
 
+/** What `node keyring.ts renew <step> <repo>`, run as root in the root VM, answers for each
+ *  step from now on in this test (its exit code and what it prints).
+ *  @standsIn release/root/keyring.ts renew
+ *  @realIn T2 01-root, "keys --renew: a new pair in place of the old, on the forge too" */
+export const keyringRenews = (
+  steps: Record<string, { code: number; stdout: string; stderr?: string }>,
+) => fs.writeFileSync(file("renewal.json"), JSON.stringify(steps));
+
 /** host/stack.ts for a stack on the stand-in forge, whose root VM has only the keyring above.
  *  @standsIn release/host/stack.ts
+ *  It also answers keyring.ts's renew steps, as `keyringRenews` left them.
  *  @realIn T2 01-root, "clone: a read key, a write key, the mirror with its LFS object, the root clone" */
 export const standInStack = {
   ...fakeStack,
@@ -31,6 +40,16 @@ export const standInStack = {
       try {
         files = JSON.parse(fs.readFileSync(file("keyring.json"), "utf8"));
       } catch {}
+      if (argv[3] === "renew" && argv[2]!.endsWith("/root/keyring.ts")) {
+        let steps: Record<string, { code: number; stdout: string; stderr?: string }> = {};
+        try {
+          steps = JSON.parse(fs.readFileSync(file("renewal.json"), "utf8"));
+        } catch {}
+        const said = vm === fakeStack.ROOT_VM && options.root ? steps[argv[4]!] : undefined;
+        return said
+          ? { stderr: "", ...said }
+          : { code: 1, stdout: "", stderr: "keyring: not as root in the root VM" };
+      }
       const [command, dashes, at, ...more] = argv;
       if (
         vm !== fakeStack.ROOT_VM ||

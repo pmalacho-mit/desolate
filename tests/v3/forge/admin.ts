@@ -2,6 +2,7 @@
 //   admin.ts create-repo <owner/repo> [<seed git dir>]   a repository, optionally from a local one (LFS objects too)
 //   admin.ts add-key <owner/repo> <read|write> <pubkey>  a deploy key
 //   admin.ts list-keys <owner/repo>                      its deploy keys, as gh lists them
+//   admin.ts delete-key <owner/repo> <id>                remove one of them, by the id list-keys gave
 //   admin.ts commit <owner/repo> <branch> <file> <text> a commit by someone else, pushed to the forge
 //   admin.ts pulls [<owner/repo>]                        what the stand-in Action opened
 //   admin.ts pushes                                      every push the forge accepted
@@ -13,6 +14,7 @@
 //   admin.ts quarantine <owner/repo>                     what receive-pack left of pushes it refused
 //   admin.ts hold <owner/repo> <seconds>                 each push waits that long before it is applied (0: no more)
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { lfsDir, readJson, repoDir, REPO, STATE, writeJson } from "./common.ts";
@@ -35,6 +37,9 @@ const lines = (name: string) => {
     return [];
   }
 };
+/** A deploy key's id, as GitHub gives each one a number: here, from the key itself. */
+const keyId = (key: Key) =>
+  parseInt(createHash("sha256").update(key.pubkey.split(" ")[1]!).digest("hex").slice(0, 8), 16);
 const rewriteAuthorizedKeys = (keys: Key[]) => {
   const here = path.dirname(new URL(import.meta.url).pathname);
   const text = keys
@@ -109,12 +114,21 @@ done
   console.log(
     JSON.stringify(
       keys.map((key) => ({
+        id: keyId(key),
         key: key.pubkey.split(" ").slice(0, 2).join(" "),
         title: `desolate ${key.role} (stand-in)`,
         readOnly: key.role === "read",
       })),
     ),
   );
+} else if (verb === "delete-key") {
+  const repo = need(args[0]);
+  const keys = readJson<Key[]>("keys.json", []);
+  const left = keys.filter((key) => key.repo !== repo || String(keyId(key)) !== args[1]);
+  if (left.length === keys.length) throw new Error(`no deploy key ${args[1]} on ${repo}`);
+  writeJson("keys.json", left);
+  rewriteAuthorizedKeys(left);
+  console.log(`removed a deploy key from ${repo}`);
 } else if (verb === "commit") {
   // Someone else pushed: a new commit on a branch of the repository, made on the forge.
   const repo = need(args[0]);
@@ -216,7 +230,7 @@ done
   else fs.rmSync(hook, { force: true });
 } else {
   console.error(
-    "usage: admin.ts create-repo|add-key|list-keys|pulls|pushes|access|refs|lfs-has|has|quarantine|hold ...",
+    "usage: admin.ts create-repo|add-key|list-keys|delete-key|pulls|pushes|access|refs|lfs-has|has|quarantine|hold ...",
   );
   process.exit(64);
 }

@@ -36,7 +36,7 @@ import {
 } from "../shared/approval.ts";
 import { parseRepo, repoId, isBranch, isCommit } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
-import { KEYRING } from "./layout.ts";
+import { KEYRING, PUSHER } from "./layout.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { aKeysDir, emptyRoot, myUid, readIn, writeIn } from "../.harness/root-state.ts";
@@ -86,9 +86,9 @@ const publish = (repo: Repo, role: Role) => {
   fs.chmodSync(target, 0o644);
 };
 
-const load = (repo: Repo, role: Role) => {
+const load = (repo: Repo, role: Role, file = keyFile(repo, role)) => {
   // -c: confirm before each use. ssh-agent then runs $SSH_ASKPASS for every signature.
-  const args = role === "write" ? ["-c", keyFile(repo, role)] : [keyFile(repo, role)];
+  const args = role === "write" ? ["-c", file] : [file];
   execFileSync("ssh-add", args, {
     env: { ...process.env, SSH_AUTH_SOCK: agentOf(role) },
     stdio: ["ignore", "ignore", "pipe"],
@@ -1342,5 +1342,233 @@ const main = async () => {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => process.exit(0));
 };
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)
-  void main();
+// ---------------------------------------------------------------- renewal (root's)
+// A repository's keys are replaced by root, run by the host (host/repos.ts renewKeys:
+// `node keyring.ts renew <make|switch|done> <owner/repo>` as root in this VM), never through
+// the control socket: nothing the root's ordinary user can reach removes or replaces a key.
+// The keys directory and the agents' own sockets are the keyring user's alone (0700), and the
+// agents' relays pass only listing and signing.
+//
+// Each role's files say where its renewal is, so a run that stopped anywhere is finished by
+// the next one (the host runs every step each time; a step with nothing to do does nothing):
+//   <role>.next, <role>.next.pub  make: the new pair. The host registers its public half.
+//   <role>.old.pub                switch: the old public half, until the host removed it from
+//                                 the forge; done then removes it.
+// switch, each step only if the files say it is not done (switchSteps):
+//   load      the new key is added to its agent: from here both sign, and both are on the forge
+//   keep-old  <role>.pub is linked as <role>.old.pub
+//   private   <role>.next becomes <role>: the old private half is gone from disk
+//   public    <role>.next.pub becomes <role>.pub, published as create publishes it
+//   unload    the old key leaves its agent, unless a push holds it (pushHolding): then switch
+//             stops there, and a rerun after the push does this step alone
+// held() and a keyring restart find <role>.pub at every point. Between `private` and `public`
+// the private half is the new one and the public half the old: a keyring restarted exactly
+// there holds the new key only, and a push the pusher starts then, named by the old public
+// half, gets no signature (nothing is pushed) until a rerun does `public`.
+
+/** What is on disk of one role's renewal. */
+export type Renewal = { next: boolean; nextPub: boolean; oldPub: boolean };
+type SwitchStep = "load" | "keep-old" | "private" | "public" | "unload";
+
+/** The switch steps left for a role, from its files; null for files this order never leaves.
+ *  {@link switchSteps.Order} */
+export const switchSteps = (has: Renewal): SwitchStep[] | null => {
+  if (!has.nextPub) return has.next ? null : has.oldPub ? ["unload"] : [];
+  if (!has.oldPub) return has.next ? ["load", "keep-old", "private", "public", "unload"] : null;
+  return has.next ? ["load", "private", "public", "unload"] : ["load", "public", "unload"];
+};
+
+declare namespace switchSteps {
+  /** each state a stopped switch leaves is finished from where it stopped; a new pair with no
+   *  private half beside its old public half is not one of them
+   *  @principle P3 */
+  export type Order = Table<
+    typeof switchSteps,
+    [
+      [args: [has: { next: false; nextPub: false; oldPub: false }], expected: []],
+      [
+        args: [has: { next: true; nextPub: true; oldPub: false }],
+        expected: ["load", "keep-old", "private", "public", "unload"],
+      ],
+      [
+        args: [has: { next: true; nextPub: true; oldPub: true }],
+        expected: ["load", "private", "public", "unload"],
+      ],
+      [
+        args: [has: { next: false; nextPub: true; oldPub: true }],
+        expected: ["load", "public", "unload"],
+      ],
+      [args: [has: { next: false; nextPub: false; oldPub: true }], expected: ["unload"]],
+      [args: [has: { next: false; nextPub: true; oldPub: false }], expected: null],
+      [args: [has: { next: true; nextPub: false; oldPub: false }], expected: null],
+    ]
+  >;
+}
+
+/** The pusher's pushes now in flight name their write key by its public half, in a file of
+ *  their own under the pusher's home (pusher.ts: `push-*`/write.pub, there from just after the
+ *  claim until the push ends; a pusher that starts again removes what an earlier one left).
+ *  Whether one of them is this key. */
+export const pushHolding = (pub: string): boolean => {
+  const body = pub.trim().split(" ")[1];
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(PUSHER.home);
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    try {
+      return (
+        fs
+          .readFileSync(path.join(PUSHER.home, name, "write.pub"), "utf8")
+          .trim()
+          .split(" ")[1] === body
+      );
+    } catch {
+      return false;
+    }
+  });
+};
+
+declare namespace pushHolding {
+  /** a push whose identity is this key holds it; another key's push, or none, does not */
+  export type Holds = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "pusher",
+          name: "push-a1/write.pub",
+          text: "ssh-ed25519 AAAAold desolate-write:acme/web\n",
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof pushHolding, [pub: "ssh-ed25519 AAAAold desolate-write:acme/web"]>,
+        "=",
+        true
+      >,
+      Expect<
+        Invoke<typeof pushHolding, [pub: "ssh-ed25519 AAAAnew desolate-write:acme/web"]>,
+        "=",
+        false
+      >,
+    ]
+  >;
+}
+
+const renewFiles = (repo: Repo, role: Role) => {
+  const key = keyFile(repo, role);
+  return { key, pub: `${key}.pub`, next: `${key}.next`, old: `${key}.old.pub` };
+};
+const has = (file: string) => fs.existsSync(file);
+/** What root makes here is the keyring's, as what the keyring makes itself is. */
+const keyrings = (file: string) => {
+  const owner = fs.statSync(KEYRING.keys);
+  fs.chownSync(file, owner.uid, owner.gid);
+};
+const auditAsRoot = (entry: Record<string, unknown>) => {
+  audit(entry);
+  keyrings(KEYRING.audit);
+};
+
+/** One renewal step for each role the repository has, as root. Prints, for each role, the new
+ *  public half not yet switched to and the old one not yet removed: what the host registers
+ *  and removes on the forge. Exit 3: a push holds the old write key. */
+export const renew = (
+  step: string,
+  repo: Repo,
+): { role: Role; next: string | null; old: string | null }[] => {
+  const roles = (["read", "write"] as const).filter(
+    (role) => has(renewFiles(repo, role).pub) || has(`${renewFiles(repo, role).next}.pub`),
+  );
+  if (roles.length === 0) throw new Error(`no key for ${repoId(repo)}`);
+  for (const role of roles) {
+    const f = renewFiles(repo, role);
+    const state = { next: has(f.next), nextPub: has(`${f.next}.pub`), oldPub: has(f.old) };
+    if (step === "make" && !state.nextPub && !state.oldPub) {
+      // A pair whose public half was never written is not one: made again.
+      fs.rmSync(f.next, { force: true });
+      execFileSync(
+        "ssh-keygen",
+        ["-q", "-t", "ed25519", "-f", f.next, "-N", "", "-C", commentOf(repo, role)],
+        { stdio: ["ignore", "ignore", "pipe"] },
+      );
+      fs.chmodSync(f.next, 0o600);
+      keyrings(f.next);
+      keyrings(`${f.next}.pub`);
+      auditAsRoot({ event: "renewal made", repo: repoId(repo), role });
+    }
+    if (step === "switch") {
+      const steps = switchSteps(state);
+      if (!steps)
+        throw new Error(
+          `${repoId(repo)}'s ${role} key renewal left files this order never leaves (${JSON.stringify(state)})`,
+        );
+      for (const at of steps) {
+        if (at === "load") load(repo, role, state.next ? f.next : f.key);
+        if (at === "keep-old") fs.linkSync(f.pub, f.old);
+        if (at === "private") fs.renameSync(f.next, f.key);
+        if (at === "public") {
+          fs.renameSync(`${f.next}.pub`, f.pub);
+          publish(repo, role);
+          keyrings(pubFile(repo, role));
+          auditAsRoot({ event: "renewed", repo: repoId(repo), role });
+        }
+        if (at === "unload") {
+          const old = fs.readFileSync(f.old, "utf8");
+          if (role === "write" && pushHolding(old)) {
+            console.error(
+              `a push of ${repoId(repo)} is in flight with the old write key, which stays loaded until it ends`,
+            );
+            process.exitCode = 3;
+            continue;
+          }
+          const env = { ...process.env, SSH_AUTH_SOCK: agentOf(role) };
+          // Not loaded (a keyring restarted since) is as good as removed: what it holds is checked.
+          try {
+            execFileSync("ssh-add", ["-d", f.old], { env, stdio: ["ignore", "ignore", "pipe"] });
+          } catch {}
+          const loaded = (() => {
+            try {
+              return execFileSync("ssh-add", ["-L"], { env, encoding: "utf8" });
+            } catch {
+              return "";
+            }
+          })();
+          if (loaded.includes(old.trim().split(" ")[1]!))
+            throw new Error(`the old ${role} key of ${repoId(repo)} is still in its agent`);
+        }
+      }
+    }
+    if (step === "done" && has(f.old) && !state.nextPub) fs.rmSync(f.old);
+  }
+  return roles.map((role) => {
+    const f = renewFiles(repo, role);
+    const read = (file: string) => (has(file) ? fs.readFileSync(file, "utf8").trim() : null);
+    return { role, next: read(`${f.next}.pub`), old: read(f.old) };
+  });
+};
+
+const renewMain = (args: string[]) => {
+  const [step, name] = args;
+  const repo = parseRepo(name);
+  if (!repo || !["make", "switch", "done"].includes(step ?? "")) {
+    console.error("usage: keyring.ts renew <make|switch|done> <owner/repo>");
+    process.exit(64);
+  }
+  try {
+    console.log(JSON.stringify(renew(step!, repo)));
+  } catch (error) {
+    console.error(`keyring: ${(error as Error).message}`);
+    process.exit(1);
+  }
+};
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname) {
+  if (process.argv[2] === "renew") renewMain(process.argv.slice(3));
+  else void main();
+}
