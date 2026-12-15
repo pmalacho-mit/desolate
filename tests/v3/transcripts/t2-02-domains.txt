@@ -230,7 +230,7 @@ removed lost-dev/w1. Its branches and worktrees stay in the domain's clones.
 
 $ desolate rm lost-dev
 desolate: the domain lost-dev was not removed: it holds what would be lost: acme/consumer: 1 commit(s) on main that the remote does not have
-  fix: push it or discard it first (desolate up lost-dev/<name> to work on it), or remove it and lose it: desolate rm lost-dev --discard
+  fix: push it or discard it first (desolate up lost-dev to work on it), or remove it and lose it: desolate rm lost-dev --discard
 [exit 75]
 
 $ desolate rm lost-dev --if-clean

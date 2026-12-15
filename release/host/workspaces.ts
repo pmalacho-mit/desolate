@@ -2039,7 +2039,7 @@ export const remove = async (
       if (lost.length > 0)
         refuse(
           `the domain ${target} was not removed: it holds what would be lost: ${lost.join("; ")}`,
-          `push it or discard it first (desolate up ${target}/<name> to work on it), or remove it and lose it: desolate rm ${target} --discard`,
+          `push it or discard it first (desolate up ${target} to work on it), or remove it and lose it: desolate rm ${target} --discard`,
           EXIT.busy,
         );
     }
@@ -2174,7 +2174,7 @@ declare namespace remove {
         "=",
         {
           message: "the domain acme was not removed: it holds what would be lost: acme/web: 1 commit(s) on fix that the remote does not have; /workspaces/acme/web was not looked at as its workspace stopped or was removed";
-          fix: "push it or discard it first (desolate up acme/<name> to work on it), or remove it and lose it: desolate rm acme --discard";
+          fix: "push it or discard it first (desolate up acme to work on it), or remove it and lose it: desolate rm acme --discard";
           code: 75;
         }
       >,
