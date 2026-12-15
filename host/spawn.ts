@@ -96,6 +96,35 @@ export const forget = (domain: string, workspace: string) => {
   }
 };
 
+/** A removed domain's limit and its records of which workspace started which go with it
+ *  (workspaces.ts remove), so a domain made later with its name starts with no limit. (Each
+ *  workspace's key went as it was removed: the domain had none left.) */
+export const forgetDomain = (domain: string) => {
+  const value = ledger();
+  const started = Object.keys(value.started).filter((key) => key.startsWith(`${domain}/`));
+  if (!(domain in value.max) && started.length === 0) return;
+  delete value.max[domain];
+  for (const key of started) delete value.started[key];
+  save(value);
+};
+declare namespace forgetDomain {
+  /** its limit and records go; the control: another domain's stay */
+  export type Forgets = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<typeof setMax, [domain: "acme", max: 2]>,
+      Invoke<typeof setMax, [domain: "beta", max: 1]>,
+      Invoke<typeof recordStarted, [domain: "acme", workspace: "w2", parent: "w1"]>,
+      Invoke<typeof forgetDomain, [domain: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof maxFor, [domain: "acme"]>, "=", null>,
+      Expect<Invoke<typeof parentOf, [domain: "acme", workspace: "w2"]>, "=", null>,
+      Expect<Invoke<typeof maxFor, [domain: "beta"]>, "=", 1>,
+    ]
+  >;
+}
+
 /** How many workspaces a domain's workspaces may have started at once. null: no limit, the
  *  default (a person sets one with desolate domain <d> spawn --max <n>; 0 turns it off). */
 export const maxFor = (domain: string): number | null => ledger().max[domain] ?? null;

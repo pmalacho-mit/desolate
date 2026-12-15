@@ -589,6 +589,21 @@ export const revealSecret = async (domain: string, name: string): Promise<string
   return reply.value;
 };
 
+/** A removed domain's secret values, their index and its proxies' two directories, deleted
+ *  by root (root/proxy/secret-store.ts forget), through the host's own way in: the root's
+ *  user stopped its secrets proxy and deleted its policy, and cannot delete these. Returns
+ *  why they were not deleted, or null. */
+export const forgetSecrets = async (domain: string): Promise<string | null> => {
+  const result = await backend().exec(
+    ROOT_VM,
+    [...NODE, `${guest.release}/root/proxy/secret-store.ts`, domain, "forget"],
+    { root: true, timeoutMs: 60_000 },
+  );
+  return result.code === 0
+    ? null
+    : because("exit " + result.code, null, result.stdout + result.stderr);
+};
+
 export const changeSecrets = async (
   domain: string,
   op: "set" | "switch" | "remove" | "copy",

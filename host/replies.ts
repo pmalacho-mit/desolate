@@ -1321,6 +1321,10 @@ const REPLIES = {
       }),
     ),
   ),
+  "domain.lost": of(list(shape({ repo, lost: list(line(SAID.sentence)) }))),
+  "domain.remove-repo": of(
+    shape({ domain: slug, repo, removed: yes, env: yes, others: count, issues: count }),
+  ),
   "domain.remove": removedDomain,
   "domain.projectSize": of(
     orNull(
@@ -1335,6 +1339,8 @@ const REPLIES = {
   "workspace.plan": (value: unknown, asked: Asked) =>
     vouched(workspaceRecord(value, ""), asked.domain, asked.name),
   "workspace.get": (value: unknown, asked: Asked) =>
+    vouched(workspaceRecord(value, ""), asked.domain, asked.name),
+  "workspace.align": (value: unknown, asked: Asked) =>
     vouched(workspaceRecord(value, ""), asked.domain, asked.name),
   "workspace.state": ignored,
   "workspace.resize": ignored,

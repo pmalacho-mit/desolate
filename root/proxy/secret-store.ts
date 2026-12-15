@@ -1,6 +1,7 @@
 // A domain's secret values, kept by root and read only by that domain's proxies.
 //
 //   node secret-store.ts <domain> set|switch|remove|copy (as root; the request on stdin)
+//   node secret-store.ts <domain> forget                 (as root: the domain was removed)
 //
 // The host runs this as root in the root VM, through its own way in (never the root's
 // ordinary user), with a secret's value on stdin. It writes two files, both root's:
@@ -26,10 +27,11 @@ import { Refusal, refuse } from "../../shared/exit.ts";
 import { isSlug } from "../../shared/names.ts";
 import { normalizeName } from "../../shared/sniff.ts";
 import { ROOT } from "../layout.ts";
-import { proxyUserOf } from "./as-proxy.ts";
+import { proxyDomainDir, proxyOutDir, proxyUserOf } from "./as-proxy.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Invoke } from "../../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Given, Invoke } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../../.harness/refusal.ts";
+import type { emptyRoot, namesIn, writeIn } from "../../.harness/root-state.ts";
 
 /** `off`: switched off until switched on. `until` (seconds since the epoch): on until then. */
 export type Secret = {
@@ -532,6 +534,45 @@ declare namespace indexOf {
 }
 
 /** Write a root-owned file atomically, with this group and mode. */
+/** A removed domain's values and their index, root's own files: deleted once the root's user
+ *  has stopped its secrets proxy and deleted what it wrote (secrets.ts retire, from
+ *  domains.ts remove), so a domain made later with its name starts with none of them. Its
+ *  proxies' two directories belong to less trusted users, so root removes each only when it is
+ *  empty and never looks inside: what is left in one (the proxy's own log) stays with its
+ *  owner. Its proxies' user stays. */
+export const forget = (domain: string) => {
+  for (const name of [storeFile(domain), indexFile(domain)]) fs.rmSync(name, { force: true });
+  for (const dir of [proxyDomainDir(domain), proxyOutDir(domain)])
+    try {
+      fs.rmdirSync(dir);
+    } catch {
+      /* not there, or not empty: its owner's */
+    }
+};
+
+declare namespace forget {
+  /** the domain's values and index go, and its policy directory once its owner emptied it; its
+   *  output, not empty, is left to its owner; the control: another domain's stay */
+  export type Forgets = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof writeIn, [where: "proxies", name: "secrets/acme.json", text: "{}"]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "secrets/acme.index.json", text: "[]"]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "secrets/beta.json", text: "{}"]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "domains/acme/policy.json", text: "{}"]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "domains/gone/x", text: ""]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "out/acme/audit.log", text: ""]>,
+      Invoke<typeof writeIn, [where: "proxies", name: "out/beta/audit.log", text: ""]>,
+      Invoke<typeof forget, [domain: "acme"]>,
+    ],
+    [
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "secrets"]>, "=", ["beta.json"]>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "domains"]>, "=", ["acme", "gone"]>,
+      Expect<Invoke<typeof namesIn, [where: "proxies", dir: "out"]>, "=", ["acme", "beta"]>,
+    ]
+  >;
+}
+
 const writeRoot = (file: string, text: string, gid: number, mode: number) => {
   const temp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(temp, text, { mode });
@@ -549,6 +590,13 @@ const main = async () => {
     );
   if (!domain || !isSlug(domain))
     refuse(`'${domain ?? ""}' is not a domain`, "desolate domain <d> secret ...");
+  // `forget`: the domain was removed (host/workspaces.ts remove). It needs no proxies' user:
+  // a domain whose proxies were never wanted has nothing here, and that is no failure.
+  if (op === "forget") {
+    forget(domain!);
+    process.stdout.write(JSON.stringify({ ok: true }) + "\n");
+    return;
+  }
   const group = spawnSync("id", ["-g", proxyUserOf(domain!)], { encoding: "utf8" });
   if (group.status !== 0)
     refuse(`the domain ${domain} has no proxies' user yet`, "desolate bootstrap");

@@ -17,7 +17,14 @@ import type {
   Table,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { collect, fakeStack, rootAnswers, rootAsked, said } from "../.harness/host-stack.ts";
-import type { forgeAdmin, forgeGot, keyringHolds, standInStack } from "../.harness/host-repos.ts";
+import type {
+  forgeAdmin,
+  forgeGot,
+  ghInUse,
+  githubStack,
+  keyringHolds,
+  standInStack,
+} from "../.harness/host-repos.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 type Out = (line: string) => void;
@@ -123,7 +130,13 @@ const register = async (repo: string, key: Key) => {
     if (key.role === "write") args.push("--allow-write");
     const result = await run("gh", args);
     if (result.code === 0) return "registered";
-    if (/already in use|already exists/i.test(result.stderr)) return "already registered";
+    // GitHub says "in use" for a key on any repository: it counts only when it is on this
+    // one, and a write key only with write access (compareKeys).
+    if (/already in use|already exists/i.test(result.stderr)) {
+      const [checked] = compareKeys(repo, [key], await forgeKeys(repo)).lines;
+      if (checked!.fix) refuse(checked!.text, checked!.fix);
+      return "already registered";
+    }
     if (result.code === 127)
       refuse(
         "registering a deploy key needs GitHub's CLI",
@@ -511,6 +524,66 @@ declare namespace clone {
       Expect<Invoke<typeof forgeGot>, "=", []>,
     ]
   >;
+  /** GitHub's "already in use" counts as registered only when the key is on this repository */
+  export type InUseHere = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<
+        typeof ghInUse,
+        [
+          listed: [
+            {
+              key: "ssh-ed25519 AAAAread";
+              title: "desolate read (host 0a1b2c3d, desolate)";
+              readOnly: true;
+            },
+          ],
+        ]
+      >,
+      Invoke<typeof clone, [name: "acme/web", options: ReadOnly, out: typeof collect, json: false]>,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "  read key: already registered",
+        "cloned acme/web: 3 branch(es), default main, 0 LFS object(s); read-only (no write key).",
+        "next: desolate domain create <slug> --repo acme/web   (or, to a domain you have: desolate domain <slug> add --repo acme/web; or clone again with --domain <slug>)",
+      ]
+    >
+  >;
+  /** in use, but not on this repository: it is another repository's deploy key, so refused */
+  export type InUseElsewhere = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<typeof ghInUse, [listed: []]>,
+    ],
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          run: typeof clone,
+          args: [name: "acme/web", options: ReadOnly, out: typeof collect, json: false],
+        ]
+      >,
+      "=",
+      {
+        message: "read key: not on acme/web";
+        fix: "desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)";
+        code: 1;
+      }
+    >
+  >;
   /** a keyring file of two lines is not a key: refused, and the forge is given nothing */
   export type NotAKey = Given<
     [
@@ -736,6 +809,299 @@ declare namespace keys {
         "acme/web  write  (asks you before every push)",
         "a key's public half: desolate keys <owner>/<repo>",
       ]
+    >
+  >;
+}
+
+/** A deploy key as the forge lists it: its key (type and base64), its title, and whether it
+ *  is read-only. */
+type Listed = { key: string; title: string; readOnly: boolean };
+
+/** Two public keys are the same key when their base64 is: a forge drops the comment. */
+const sameKey = (a: string, b: string) => a.split(" ")[1] === b.split(" ")[1];
+
+/** The title clone gives a key (register), so a key desolate registered once can be told. */
+const OURS = /^desolate (read|write) \(/;
+
+/** What the forge has of the keys the root holds for a repository, one entry for each: a
+ *  key is usable when it is on the repository, and a write key when it has write access.
+ *  Then each key on the repository titled as desolate's that the root does not hold. */
+export const compareKeys = (
+  repo: string,
+  held: Key[],
+  listed: Listed[],
+): { usable: boolean; lines: { text: string; fix?: string }[] } => {
+  const page = `the repository's Settings > Deploy keys page (https://github.com/${repo}/settings/keys)`;
+  const again = `desolate clone ${repo} --no-domain`;
+  const lines: { text: string; fix?: string }[] = [];
+  let usable = true;
+  for (const key of held) {
+    const there = listed.find((entry) => sameKey(entry.key, key.pubkey));
+    if (!there) {
+      usable = false;
+      lines.push({
+        text: `${key.role} key: not on ${repo}`,
+        fix: `${again} registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)`,
+      });
+    } else if (key.role === "write" && there.readOnly) {
+      usable = false;
+      lines.push({
+        text: `write key: on ${repo} read-only, so GitHub refuses its pushes`,
+        fix: `remove it on ${page}, then: ${again}`,
+      });
+    } else
+      lines.push({
+        text: `${key.role} key: registered on ${repo}${key.role === "write" ? ", with write access" : ""}`,
+      });
+  }
+  for (const entry of listed)
+    if (OURS.test(entry.title) && !held.some((key) => sameKey(key.pubkey, entry.key)))
+      lines.push({
+        text: `an old key is on ${repo}, titled '${entry.title.replace(/[^\x20-\x7e]/g, "?")}': the root does not hold it`,
+        fix: `remove it on ${page}`,
+      });
+  return { usable, lines };
+};
+
+declare namespace compareKeys {
+  type Read = { role: "read"; pubkey: "ssh-ed25519 AAAAread" };
+  type Write = { role: "write"; pubkey: "ssh-ed25519 AAAAwrite" };
+  type OnForge<K extends string, RO extends boolean> = {
+    key: K;
+    title: "desolate read (host 0a1b2c3d, desolate)";
+    readOnly: RO;
+  };
+  /** both keys on the repository, the write key with write access: usable */
+  export type InPlace = Table<
+    typeof compareKeys,
+    [
+      [
+        args: [
+          repo: "acme/web",
+          held: [Read, Write],
+          listed: [
+            OnForge<"ssh-ed25519 AAAAread", true>,
+            {
+              key: "ssh-ed25519 AAAAwrite";
+              title: "desolate write (host 0a1b2c3d, desolate)";
+              readOnly: false;
+            },
+            { key: "ssh-ed25519 AAAAsomeone"; title: "ci"; readOnly: true },
+          ],
+        ],
+        expected: {
+          usable: true;
+          lines: [
+            { text: "read key: registered on acme/web" },
+            { text: "write key: registered on acme/web, with write access" },
+          ];
+        },
+      ],
+      [
+        args: [repo: "acme/web", held: [Write], listed: [OnForge<"ssh-ed25519 AAAAwrite", true>]],
+        expected: {
+          usable: false;
+          lines: [
+            {
+              text: "write key: on acme/web read-only, so GitHub refuses its pushes";
+              fix: "remove it on the repository's Settings > Deploy keys page (https://github.com/acme/web/settings/keys), then: desolate clone acme/web --no-domain";
+            },
+          ];
+        },
+      ],
+      [
+        args: [repo: "acme/web", held: [Read], listed: [OnForge<"ssh-ed25519 AAAAold", true>]],
+        expected: {
+          usable: false;
+          lines: [
+            {
+              text: "read key: not on acme/web";
+              fix: "desolate clone acme/web --no-domain registers it again (if GitHub says it is already in use, it is a deploy key of another repository: remove it there first)";
+            },
+            {
+              text: "an old key is on acme/web, titled 'desolate read (host 0a1b2c3d, desolate)': the root does not hold it";
+              fix: "remove it on the repository's Settings > Deploy keys page (https://github.com/acme/web/settings/keys)";
+            },
+          ];
+        },
+      ],
+      [
+        args: [
+          repo: "acme/web",
+          held: [Read],
+          listed: [
+            {
+              key: "ssh-ed25519 AAAAread";
+              title: "desolate read (host 0a1b2c3d, desolate)";
+              readOnly: false;
+            },
+            { key: "ssh-ed25519 AAAAold"; title: "desolate write (\u001b[2J"; readOnly: false },
+          ],
+        ],
+        expected: {
+          usable: true;
+          lines: [
+            { text: "read key: registered on acme/web" },
+            {
+              text: "an old key is on acme/web, titled 'desolate write (?[2J': the root does not hold it";
+              fix: "remove it on the repository's Settings > Deploy keys page (https://github.com/acme/web/settings/keys)";
+            },
+          ];
+        },
+      ],
+    ]
+  >;
+}
+
+/** The repository's deploy keys as the forge lists them. GitHub: the person's `gh`, which
+ *  needs admin rights on the repository to see them. Stand-in: its admin's list-keys. */
+const forgeKeys = async (repo: string): Promise<Listed[]> => {
+  const standIn = config()!.forge.kind === "stand-in";
+  const result = standIn
+    ? await run(process.env.DESOLATE_FORGE_ADMIN ?? "false", ["list-keys", repo])
+    : await run("gh", [
+        "repo",
+        "deploy-key",
+        "list",
+        "--repo",
+        repo,
+        "--json",
+        "key,title,readOnly",
+      ]);
+  const why = result.stderr.trim().split("\n").pop() ?? "";
+  if (result.code === 127 && !standIn)
+    refuse(
+      "listing a repository's deploy keys needs GitHub's CLI",
+      `install gh and run \`gh auth login\`, then: desolate keys ${repo} --check`,
+    );
+  if (result.code !== 0 && /auth login|not logged in/i.test(why + result.stderr))
+    refuse(
+      `your gh is not logged in to GitHub, so ${repo}'s deploy keys cannot be listed. Nothing is wrong with the stack`,
+      `gh auth login, then: desolate keys ${repo} --check`,
+    );
+  if (result.code !== 0 && /HTTP 40[34]|Not Found|admin/i.test(result.stderr))
+    refuse(
+      `GitHub does not show ${repo}'s deploy keys to your gh login: that needs admin rights on ${repo}. Nothing is wrong with the stack`,
+      `someone who administers ${repo} can compare its Settings > Deploy keys page (https://github.com/${repo}/settings/keys) with: desolate keys ${repo}`,
+    );
+  if (result.code !== 0)
+    refuse(`${repo}'s deploy keys could not be listed: ${why}`, `desolate keys ${repo} --check`);
+  let listed: unknown;
+  try {
+    listed = JSON.parse(result.stdout);
+  } catch {}
+  // gh names the field readOnly in its help and writes read_only (2.93.0): either is read.
+  const keys = (Array.isArray(listed) ? listed : [null]).map((entry) => ({
+    key: entry?.key,
+    title: entry?.title,
+    readOnly: entry?.readOnly ?? entry?.read_only,
+  }));
+  if (
+    !Array.isArray(listed) ||
+    !keys.every(
+      (entry) =>
+        typeof entry.key === "string" &&
+        typeof entry.title === "string" &&
+        typeof entry.readOnly === "boolean",
+    )
+  )
+    refuse(`the list of ${repo}'s deploy keys is not in the form gh gives`, "desolate doctor");
+  return keys as Listed[];
+};
+
+/** Whether the keys the root holds for a repository are in place on the forge: each one, and
+ *  any old desolate key still there. False when a key the root holds is not usable. */
+export const checkKeys = async (name: string | undefined, out: Out, json: boolean) => {
+  const repo = repoId(repoArg(name));
+  const mine = (await rootctl("keys.list", {}, { quiet: true })).filter((key) => key.repo === repo);
+  if (mine.length === 0) refuse(`the root holds no key for ${repo}`, `desolate clone ${repo}`);
+  const held: Key[] = [];
+  for (const key of mine)
+    held.push({ role: key.role, pubkey: (await keyringKey(repo, key.role)).key });
+  const checked = compareKeys(repo, held, await forgeKeys(repo));
+  if (json) out(JSON.stringify({ repo, ...checked }));
+  else
+    for (const line of checked.lines) out(`${line.text}${line.fix ? `\n  next: ${line.fix}` : ""}`);
+  return checked.usable;
+};
+
+declare namespace checkKeys {
+  /** the keyring's keys, compared with what the forge lists for the repository: a write key
+   *  that is read-only there is not usable, and the answer is false */
+  export type ReadOnlyWrite = Given<
+    [
+      Mock<"./stack.ts", typeof standInStack>,
+      Invoke<
+        typeof rootAnswers,
+        [
+          answers: {
+            "keys.list": [{ repo: "acme/web"; role: "read" }, { repo: "acme/web"; role: "write" }];
+          },
+        ]
+      >,
+      Invoke<
+        typeof keyringHolds,
+        [
+          files: {
+            "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAread desolate-read:acme/web\n";
+            "/var/lib/desolate-root/keyring/acme/web/write.pub": "ssh-ed25519 AAAAwrite desolate-write:acme/web\n";
+          },
+        ]
+      >,
+      Invoke<
+        typeof forgeAdmin,
+        [
+          listed: [
+            { key: "ssh-ed25519 AAAAread"; title: "desolate read (stand-in)"; readOnly: true },
+            { key: "ssh-ed25519 AAAAwrite"; title: "desolate write (stand-in)"; readOnly: true },
+          ],
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof checkKeys, [name: "acme/web", out: typeof collect, json: false]>,
+        "=",
+        false
+      >,
+      Expect<
+        Invoke<typeof said>,
+        "=",
+        [
+          "read key: registered on acme/web",
+          "write key: on acme/web read-only, so GitHub refuses its pushes",
+          "  next: remove it on the repository's Settings > Deploy keys page (https://github.com/acme/web/settings/keys), then: desolate clone acme/web --no-domain",
+        ]
+      >,
+      Expect<Invoke<typeof forgeGot>, "=", ["list-keys acme/web"]>,
+    ]
+  >;
+  /** a forge that cannot list the keys is not a key that is missing: refused, saying why */
+  export type CannotList = Given<
+    [
+      Mock<"./stack.ts", typeof standInStack>,
+      Invoke<typeof rootAnswers, [answers: { "keys.list": [{ repo: "acme/web"; role: "read" }] }]>,
+      Invoke<
+        typeof keyringHolds,
+        [
+          files: {
+            "/var/lib/desolate-root/keyring/acme/web/read.pub": "ssh-ed25519 AAAAread desolate-read:acme/web\n";
+          },
+        ]
+      >,
+      Invoke<typeof forgeAdmin, [listed: [{ key: "ssh-ed25519 AAAAread" }]]>,
+    ],
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [run: typeof checkKeys, args: [name: "acme/web", out: typeof collect, json: false]]
+      >,
+      "=",
+      {
+        message: "the list of acme/web's deploy keys is not in the form gh gives";
+        fix: "desolate doctor";
+        code: 1;
+      }
     >
   >;
 }

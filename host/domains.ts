@@ -185,6 +185,171 @@ const trustCa = async (domain: string) => {
 const repoList = (value: unknown): string[] =>
   Array.isArray(value) ? value.map(String) : typeof value === "string" ? [value] : [];
 
+/** One repository out of a domain (`domain <d> remove --repo`), only while none of its
+ *  workspaces runs (each mounts the domain's whole folder, and its clone goes) and, unless
+ *  `discard`, only if nothing of it would be lost: the root's word and the Mac's last look at
+ *  each of its checkouts (workspaces.ts lostInDomain), as for a domain. The root does the
+ *  rest, in order (ops.ts); the domain's templates go, made with it; its checkouts' looks go.
+ *  A stopped workspace's plan still names it, and drops it at its next start. */
+export const removeRepo = async (domain: string, repo: string, discard: boolean, out: Out) => {
+  const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
+  const vms = await backend().list();
+  const running = shown.workspaces
+    .filter((w) => vms.some((v) => v.name === w.vm && v.status === "running"))
+    .map((w) => w.workspace);
+  if (running.length > 0)
+    refuse(
+      `${repo} was not removed from ${domain}: ${running.length} of its workspaces run (${running.join(", ")}), and each sees the clone that goes`,
+      `${running.map((w) => `desolate stop ${domain}/${w}`).join(" && ")}, then: desolate domain ${domain} remove --repo ${repo}`,
+      EXIT.busy,
+    );
+  const workspaces = await import("./workspaces.ts");
+  if (!discard && shown.repos.includes(repo)) {
+    const lost = await workspaces.lostInDomain(domain, repo, shown.workspaces);
+    if (lost.length > 0)
+      refuse(
+        `${repo} was not removed from ${domain}: it holds what would be lost: ${lost.join("; ")}`,
+        `push it or discard it first (desolate start ${domain}/<name> to work on it), or remove it and lose it: desolate domain ${domain} remove --repo ${repo} --discard`,
+        EXIT.busy,
+      );
+  }
+  const done = await rootctl("domain.remove-repo", { slug: domain, repo }, { quiet: true });
+  workspaces.forgetLooks(domain, done.repo);
+  await (await import("./templates.ts")).removeAll(domain);
+  if (!done.removed)
+    return out(`${done.repo} was not in the domain ${domain}; nothing was left of it there.`);
+  out(
+    `removed ${done.repo} from the domain ${domain}: its clone and worktrees there, the domain's branches of it in the root clone, and its offers${done.issues ? ` and ${done.issues} issue(s) not yet published (rejected)` : ""}.`,
+  );
+  if (done.env)
+    out(
+      `note: it was the domain's environment; new workspaces run the devcontainer.json of the first checkout that has one (to choose: desolate domain ${domain} env --from <owner>/<repo>).`,
+    );
+  out(
+    `kept: the repository itself, its mirror and its keys (${done.others === 0 ? "no other domain lists it" : `${done.others} other domain(s) list it`}). A stopped workspace of ${domain} drops it at its next start.`,
+  );
+};
+
+declare namespace removeRepo {
+  type W1 = {
+    domain: "acme";
+    workspace: "w1";
+    vm: "dsl-main-ddb30a57cc";
+    title: "w1";
+    checkouts: [];
+    fetch: false;
+    createdAt: "2026-11-16T09:00:00Z";
+    state: "stopped";
+  };
+  type Shown = {
+    slug: "acme";
+    title: "acme";
+    repos: ["acme/api", "acme/web"];
+    createdAt: "2026-11-16T09:00:00Z";
+    workspaces: [W1];
+  };
+  type Removed = {
+    domain: "acme";
+    repo: "acme/web";
+    removed: true;
+    env: true;
+    others: 1;
+    issues: 0;
+  };
+  /** a workspace of the domain running refuses it before anything is asked or looked at, and
+   *  says how to stop it; Removes, with it stopped, is the control */
+  export type Running = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof rootAnswers, [answers: { "domain.show": Shown }]>,
+      Invoke<
+        typeof vmAnswers,
+        [answers: { list: [{ name: "dsl-main-ddb30a57cc"; status: "running"; labels: {} }] }]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof removeRepo, args: ["acme", "acme/web", false, typeof collect]]
+        >,
+        "=",
+        {
+          message: "acme/web was not removed from acme: 1 of its workspaces run (w1), and each sees the clone that goes";
+          fix: "desolate stop acme/w1, then: desolate domain acme remove --repo acme/web";
+          code: 75;
+        }
+      >,
+      Expect<Invoke<typeof rootAsked>, "=", [{ op: "domain.show"; args: { slug: "acme" } }]>,
+    ]
+  >;
+  /** what would be lost of it (the root's word; its checkout never looked at) refuses it, and
+   *  says both ways out */
+  export type Lost = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/web/.git/HEAD", text: "x"]>,
+      Invoke<typeof writeInHome, [name: "domains/acme/repos/acme/api/.git/HEAD", text: "x"]>,
+      Invoke<
+        typeof rootAnswers,
+        [
+          answers: {
+            "domain.show": Shown;
+            "domain.lost": [{ repo: "acme/web"; lost: ["1 offer(s) waiting: fix"] }];
+          },
+        ]
+      >,
+      Invoke<
+        typeof vmAnswers,
+        [answers: { list: [{ name: "dsl-main-ddb30a57cc"; status: "stopped"; labels: {} }] }]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [f: typeof removeRepo, args: ["acme", "acme/web", false, typeof collect]]
+      >,
+      "=",
+      {
+        message: "acme/web was not removed from acme: it holds what would be lost: acme/web: 1 offer(s) waiting: fix; /workspaces/acme/web was not looked at as its workspace stopped or was removed";
+        fix: "push it or discard it first (desolate start acme/<name> to work on it), or remove it and lose it: desolate domain acme remove --repo acme/web --discard";
+        code: 75;
+      }
+    >
+  >;
+  /** with --discard (or nothing lost) the root removes it, and the answer says what went and
+   *  what is kept */
+  export type Removes = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Mock<"./stack.ts", typeof fakeStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: { "domain.show": Shown; "domain.remove-repo": Removed }]
+      >,
+      Invoke<
+        typeof vmAnswers,
+        [answers: { list: [{ name: "dsl-main-ddb30a57cc"; status: "stopped"; labels: {} }] }]
+      >,
+      Invoke<
+        typeof removeRepo,
+        [domain: "acme", repo: "acme/web", discard: true, out: typeof collect]
+      >,
+    ],
+    Expect<
+      Invoke<typeof said>,
+      "=",
+      [
+        "removed acme/web from the domain acme: its clone and worktrees there, the domain's branches of it in the root clone, and its offers.",
+        "note: it was the domain's environment; new workspaces run the devcontainer.json of the first checkout that has one (to choose: desolate domain acme env --from <owner>/<repo>).",
+        "kept: the repository itself, its mirror and its keys (1 other domain(s) list it). A stopped workspace of acme drops it at its next start.",
+      ]
+    >
+  >;
+}
+
 /** A domain's secrets as the root lists them: names and where each goes, never a value. */
 export type SecretListed = {
   name: string;
@@ -1081,6 +1246,17 @@ export const domainCommand = async (
       `desolate domain ${first} add --repo <owner>/<repo> | add --secret <NAME> --hosts <host>[,...] --headers <header>[,...] (or --anywhere)`,
       EXIT.usage,
     );
+  }
+  if (second === "remove") {
+    // desolate domain <d> remove --repo <owner/repo> [--discard]: the inverse of add.
+    const repos = repoList(values.repo);
+    if (repos.length !== 1)
+      refuse(
+        "remove which repository?",
+        `desolate domain ${first} remove --repo <owner>/<repo> [--discard]`,
+        EXIT.usage,
+      );
+    return removeRepo(first, repos[0]!, values.discard === true, out);
   }
   if (second === "spawn") {
     // desolate domain <d> spawn [--max N|none]: how many workspaces its workspaces may have

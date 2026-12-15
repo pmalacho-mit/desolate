@@ -70,7 +70,8 @@ export const KEYRING = {
   /** Where ssh-agent itself listens: the keyring user's alone. The two sockets above are
    *  the keyring's filtering relays in front of these. */
   private: `${ROOT.run}/keyring/private`,
-  /** Requests any root process may make: create, pubkey, list, remove, audit. No export. */
+  /** Requests any root process may make: create, pubkey, list, audit, and asking for an
+   *  approval (challenge, approve). No export, and nothing that removes or replaces a key. */
   control: `${ROOT.run}/keyring/control.sock`,
   /** The askpass's socket. Only the keyring's own user can connect (mode 0600). */
   internal: `${ROOT.run}/keyring/internal.sock`,

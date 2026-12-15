@@ -65,9 +65,11 @@ Your repositories and domains:
   desolate fetch <owner/repo>                                    remote -> mirror
   desolate repos [--json]
   desolate keys [<owner/repo>] [--json]                          which keys the root holds; a key's public half
+                [--check]                                        ask GitHub (your gh) whether the repository has them
   desolate domain create <slug> [--title "..."] [--repo <owner/repo>]...
                                                                  a trust boundary: repositories and secrets
   desolate domain <slug> add --repo <owner/repo>                 give the domain a repository
+  desolate domain <slug> remove --repo <owner/repo> [--discard]  take one out, if nothing of it would be lost (its workspaces stopped)
   desolate domain <slug> size [--cpus <n>] [--memory <8g>] [--disk <60g>] [--clear]
                                                                  what its new workspaces get (shown: the effective size)
   desolate domain <slug> spawn [--max <n>|none]                  limit the workspaces its workspaces start (none: no limit, the default; 0: off)
@@ -82,7 +84,7 @@ Your repositories and domains:
                                                                  a secret: the value on stdin, the name in workspaces
   desolate domain <domain> secret import <.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value]
                                                                  a project's .env: its API keys become secrets, and the .env their names
-  desolate rm <domain>                                           the domain and its clones; not the root's
+  desolate rm <domain> [--discard]                               the domain and its clones, only if nothing would be lost (--discard: lose it)
 
 Programs kept running in a workspace (a dev server, a watcher, a coding agent):
   desolate agent start <domain>/<workspace> [--name <n>] [--checkout <repo>] -- <command...>
@@ -390,8 +392,10 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "keys") {
-    const { values, positionals } = parse(rest, {});
-    const { keys } = await import("./repos.ts");
+    const { values, positionals } = parse(rest, { check: { type: "boolean" } });
+    const { checkKeys, keys } = await import("./repos.ts");
+    if (values.check === true)
+      return (await checkKeys(positionals[0], out, values.json === true)) ? EXIT.ok : EXIT.failed;
     await keys(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
@@ -421,6 +425,7 @@ const main = async (argv: string[]): Promise<number> => {
       "in-place": { type: "boolean" },
       choose: { type: "string", multiple: true },
       all: { type: "boolean" },
+      discard: { type: "boolean" },
     });
     const { domainCommand } = await import("./domains.ts");
     await domainCommand(positionals, values, out);
@@ -499,13 +504,20 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "stop" || verb === "start" || verb === "rm") {
     const { values, positionals } = parse(
       rest,
-      verb === "rm" ? { "if-clean": { type: "boolean" }, "if-pushed": { type: "boolean" } } : {},
+      verb === "rm"
+        ? {
+            "if-clean": { type: "boolean" },
+            "if-pushed": { type: "boolean" },
+            discard: { type: "boolean" },
+          }
+        : {},
     );
     const workspaces = await import("./workspaces.ts");
     if (verb === "rm")
       await workspaces.remove(positionals[0], out, {
         ifClean: values["if-clean"] === true,
         ifPushed: values["if-pushed"] === true,
+        discard: values.discard === true,
       });
     else await (verb === "stop" ? workspaces.stop : workspaces.start)(positionals[0], out);
     return EXIT.ok;

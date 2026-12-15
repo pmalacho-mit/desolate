@@ -130,6 +130,11 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   cloned yet: `desolate repos` says so, with the command that finishes it, and no domain or
   workspace takes it until a `desolate clone` of it finishes. That one decides anew from its
   own flags (`--anonymous`, `--no-push`).
+- A push GitHub refuses ("denied to deploy key", "read only")? `desolate keys you/app --check`
+  asks GitHub, with your `gh`, for the repository's deploy keys and says of each key the root
+  holds whether it is there (the write key with write access), and names any old desolate key
+  on the repository the root no longer holds, each with what to do. It needs admin rights on
+  the repository; without them it says so, and nothing is wrong with the stack.
 - A **domain** is a trust boundary: its repositories, its network rules, its secrets.
   Workspaces in one domain can see each other's branches; workspaces in different domains
   see none of each other's checkouts, branches or secrets (what domains do share is in the
@@ -137,6 +142,9 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   `owner--repo` (`you--app`): the repository's **home domain**, for it alone (the dashboard marks it). Repositories that work
   together go in a domain of their own: **New domain** on the dashboard, ticking them, or
   `desolate domain create you--work --repo you/app --repo you/lib`. `--no-domain` makes none.
+  `desolate domain you--work add --repo you/api` adds one later: a workspace made before gets
+  its checkout of it at its next start (`desolate stop you--work/w1 && desolate start
+  you--work/w1`), and `start` says what it added.
 
 ## 4. Start a workspace
 
@@ -510,7 +518,8 @@ next `up`.
 
 ```bash
 desolate rm you--app/greet            # a workspace's VM (its branches stay); or Delete on the dashboard
-desolate rm you--app                   # a domain and its clones
+desolate rm you--app                   # a domain and its clones, if nothing in them would be lost (--discard: lose it)
+desolate domain you--app remove --repo you/lib   # one repository out of a domain (its workspaces stopped)
 desolate destroy                  # every VM; your clones, keys and secrets stay (the next bootstrap puts them back)
 desolate destroy --all            # and ~/.desolate: mirrors, clones, the root's keys
 ```

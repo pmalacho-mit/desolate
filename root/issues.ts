@@ -259,6 +259,44 @@ declare namespace edit {
 }
 
 /** Publish: frozen as it is now, for the person to approve on the Mac. */
+/** A removed domain's issues that wait on the person (offered, or being approved) go with it
+ *  (domains.ts remove): nothing could answer the workspace that offered one, and a domain
+ *  made later with its name starts with none. Published and rejected ones stay, as a record. */
+export const forgetWaiting = (domain: string) => {
+  for (const issue of list())
+    if (issue.domain === domain && (issue.state === "offered" || issue.state === "approving"))
+      fs.rmSync(fileOf(issue.id), { force: true });
+};
+
+declare namespace forgetWaiting {
+  /** the removed domain's waiting issue goes; the control: another domain's stays */
+  export type Forgets = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<
+        typeof offer,
+        [
+          domain: "acme",
+          repos: ["acme/app"],
+          workspaces: ["w1"],
+          request: { repo: "acme/app"; title: "Waiting" },
+        ]
+      >,
+      Invoke<
+        typeof offer,
+        [
+          domain: "beta",
+          repos: ["acme/app"],
+          workspaces: ["w1"],
+          request: { repo: "acme/app"; title: "Other" },
+        ]
+      >,
+      Invoke<typeof forgetWaiting, [domain: "acme"]>,
+    ],
+    Expect<Invoke<typeof list>, "matches", [{ domain: "beta"; title: "Other" }]>
+  >;
+}
+
 export const toApprove = (id: unknown): Issue | { error: string } => {
   const issue = get(id);
   if (!issue) return { error: "there is no such issue" };

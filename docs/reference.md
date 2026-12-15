@@ -193,6 +193,25 @@ button.
   and hovering it says why. It runs `desolate rm <d>/<w> --if-clean --if-pushed`, which checks
   again. A workspace stopped before this existed was not looked at as it stopped: start and
   stop it once.
+- **Removing a domain** (`desolate rm <domain>`, once its workspaces are removed) applies the
+  same check to everything the domain holds, and is refused when anything would be lost: for
+  each repository, commits on any of its branches or checkouts that the remote does not have
+  (counted in the root, after the domain's branches are brought in), offers waiting, branches
+  written out that the root has not taken, and each checkout folder's uncommitted changes,
+  untracked files or stashes as last seen. Nothing looks in a checkout once its workspace is
+  gone (git does not run on your Mac or in the root on a domain's files), so each one is
+  judged by the last look at it: as its workspace stopped, or by `--if-clean` as it was
+  removed. A checkout seen clean says nothing; one that had something, or was never looked at,
+  is named. `desolate rm <domain> --discard` removes it all the same, and loses what was named.
+- **Removing a repository from a domain** (`desolate domain <d> remove --repo <owner/repo>`,
+  the inverse of `desolate domain <d> add --repo`) is refused while any workspace of the
+  domain runs (each sees the clone that goes: `desolate stop` them first), and makes the same
+  check for that repository alone (`--discard` to lose it). The domain stops listing it (and
+  naming it as its environment, if it did), then its clone and worktrees in the domain go,
+  with the domain's branches of it in the root clone, its offers, and its issues not yet
+  published. The repository itself, its mirror and its keys are kept: another domain may
+  list it, and the answer says how many do. A stopped workspace drops it at its next start.
+  A removal cut short is finished by running it again.
 - **A domain with no workspaces** offers one on its default branch, named after it (`main`;
   `main-master` when its repositories' default branches differ, which the card says).
 - **New domain** makes a domain with the repositories you tick, of those cloned: one whose
