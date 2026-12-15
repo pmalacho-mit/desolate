@@ -81,7 +81,7 @@ _desolate() {
             exec) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--checkout --vm --"; fi ;;
             clone) if [ "$COMP_CWORD" -gt 2 ]; then words="--no-push --anonymous --domain --no-domain --keys-by-hand"; fi ;;
             fetch) words="$(_desolate_repos)" ;;
-            keys) words="$(_desolate_repos) --json" ;;
+            keys) words="$(_desolate_repos) --check --json" ;;
             upstream) if [ "$COMP_CWORD" -eq 2 ] || [ "$COMP_CWORD" -eq 4 ]; then words="$(_desolate_repos)"; else words="--from --no-wait --remote"; fi ;;
             review)
                 if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"

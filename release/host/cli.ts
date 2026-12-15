@@ -65,6 +65,7 @@ Your repositories and domains:
   desolate fetch <owner/repo>                                    remote -> mirror
   desolate repos [--json]
   desolate keys [<owner/repo>] [--json]                          which keys the root holds; a key's public half
+                [--check]                                        ask GitHub (your gh) whether the repository has them
   desolate domain create <slug> [--title "..."] [--repo <owner/repo>]...
                                                                  a trust boundary: repositories and secrets
   desolate domain <slug> add --repo <owner/repo>                 give the domain a repository
@@ -390,8 +391,10 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "keys") {
-    const { values, positionals } = parse(rest, {});
-    const { keys } = await import("./repos.ts");
+    const { values, positionals } = parse(rest, { check: { type: "boolean" } });
+    const { checkKeys, keys } = await import("./repos.ts");
+    if (values.check === true)
+      return (await checkKeys(positionals[0], out, values.json === true)) ? EXIT.ok : EXIT.failed;
     await keys(positionals[0], out, values.json === true);
     return EXIT.ok;
   }

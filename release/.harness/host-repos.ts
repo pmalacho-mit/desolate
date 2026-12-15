@@ -46,14 +46,18 @@ export const standInStack = {
   }),
 };
 
-/** The stand-in forge's admin, for this test: it takes every call and writes it down.
+/** The stand-in forge's admin, for this test: it takes every call and writes it down, and
+ *  answers `list-keys` with `listed` (the repository's deploy keys, as gh lists them).
  *  @standsIn the forge's admin (deploy keys, through gh)
  *  @realIn by hand against github.com (`desolate clone --keys-by-hand`, AGENTS.md "What has been tested") */
-export const forgeAdmin = () => {
+export const forgeAdmin = (listed: unknown[] = []) => {
   fs.writeFileSync(file("forge-calls"), "");
-  fs.writeFileSync(file("forge"), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${file("forge-calls")}'\n`, {
-    mode: 0o755,
-  });
+  fs.writeFileSync(file("forge-listed"), JSON.stringify(listed));
+  fs.writeFileSync(
+    file("forge"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>'${file("forge-calls")}'\n[ "$1" != list-keys ] || cat '${file("forge-listed")}'\n`,
+    { mode: 0o755 },
+  );
   const before = process.env.DESOLATE_FORGE_ADMIN;
   process.env.DESOLATE_FORGE_ADMIN = file("forge");
   onTestFinished(() => {

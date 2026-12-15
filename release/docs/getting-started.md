@@ -130,6 +130,11 @@ next: desolate up you--app   (a workspace: a VM with its checkout, its devcontai
   cloned yet: `desolate repos` says so, with the command that finishes it, and no domain or
   workspace takes it until a `desolate clone` of it finishes. That one decides anew from its
   own flags (`--anonymous`, `--no-push`).
+- A push GitHub refuses ("denied to deploy key", "read only")? `desolate keys you/app --check`
+  asks GitHub, with your `gh`, for the repository's deploy keys and says of each key the root
+  holds whether it is there (the write key with write access), and names any old desolate key
+  on the repository the root no longer holds, each with what to do. It needs admin rights on
+  the repository; without them it says so, and nothing is wrong with the stack.
 - A **domain** is a trust boundary: its repositories, its network rules, its secrets.
   Workspaces in one domain can see each other's branches; workspaces in different domains
   see none of each other's checkouts, branches or secrets (what domains do share is in the

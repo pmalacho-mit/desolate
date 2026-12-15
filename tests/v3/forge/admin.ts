@@ -1,6 +1,7 @@
 // The forge's admin: what a person does on GitHub's website, for the tests.
 //   admin.ts create-repo <owner/repo> [<seed git dir>]   a repository, optionally from a local one (LFS objects too)
 //   admin.ts add-key <owner/repo> <read|write> <pubkey>  a deploy key
+//   admin.ts list-keys <owner/repo>                      its deploy keys, as gh lists them
 //   admin.ts commit <owner/repo> <branch> <file> <text> a commit by someone else, pushed to the forge
 //   admin.ts pulls [<owner/repo>]                        what the stand-in Action opened
 //   admin.ts pushes                                      every push the forge accepted
@@ -101,6 +102,19 @@ done
   writeJson("keys.json", keys);
   rewriteAuthorizedKeys(keys);
   console.log(`added a ${role} key to ${repo}`);
+} else if (verb === "list-keys") {
+  // A repository's deploy keys as `gh repo deploy-key list --json key,title,readOnly` gives them.
+  const repo = need(args[0]);
+  const keys = readJson<Key[]>("keys.json", []).filter((key) => key.repo === repo);
+  console.log(
+    JSON.stringify(
+      keys.map((key) => ({
+        key: key.pubkey.split(" ").slice(0, 2).join(" "),
+        title: `desolate ${key.role} (stand-in)`,
+        readOnly: key.role === "read",
+      })),
+    ),
+  );
 } else if (verb === "commit") {
   // Someone else pushed: a new commit on a branch of the repository, made on the forge.
   const repo = need(args[0]);
@@ -202,7 +216,7 @@ done
   else fs.rmSync(hook, { force: true });
 } else {
   console.error(
-    "usage: admin.ts create-repo|add-key|pulls|pushes|access|refs|lfs-has|has|quarantine|hold ...",
+    "usage: admin.ts create-repo|add-key|list-keys|pulls|pushes|access|refs|lfs-has|has|quarantine|hold ...",
   );
   process.exit(64);
 }
