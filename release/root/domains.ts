@@ -38,6 +38,7 @@ import type {
   aRegistry,
   aWorkspace,
   emptyRoot,
+  linkIn,
   mirrorsAndClonesHere,
   namesIn,
   readJsonIn,
@@ -1647,6 +1648,147 @@ export const removeWorkspace = (slug: string, name: string) => {
  *  remove` in each root clone deletes the domain's branches there too. */
 const KEPT =
   "its branches went with it; the repositories' mirrors, the root's clones and their deploy keys are kept";
+
+/** Remove one repository from a domain: the domain stops listing it (and naming it as its
+ *  environment), its remote goes from the root clone (and with it the domain's branches
+ *  there), then its clone in the domain, with its worktrees. The repository itself (mirror,
+ *  root clone, registry, keys) is kept: another domain may list it. Listed first, as in
+ *  remove: a fetch meanwhile made the remote again from the list. Each step is done again
+ *  by the next, so a removal cut short is finished by running it again. The Mac asks only
+ *  while no workspace of the domain runs: nothing else writes in its folder then, and each
+ *  part of the clone's path is looked at as it is before it is removed. Its offers,
+ *  refusals and issues are ops.ts's to clear, after this. */
+export const removeRepo = async (slugArg: unknown, repoArg: unknown) => {
+  const d = domain(slugOf(slugArg, "domain"));
+  const repo =
+    parseRepo(repoArg) ??
+    refuse(`'${String(repoArg)}' is not a repository`, "name it as <owner>/<repo>", EXIT.usage);
+  const id = repoId(repo);
+  const listed = d.repos.includes(id);
+  const env = d.env === id;
+  if (listed || env) {
+    const kept: Domain = { ...d, repos: d.repos.filter((r) => r !== id) };
+    if (env) delete kept.env;
+    writeJson(file(d.slug), kept);
+  }
+  if (fs.existsSync(clonePath(repo))) await git(clonePath(repo), ["remote", "remove", d.slug]);
+  // Each part of the way is a directory of its own, never a link: what is removed is the
+  // domain's, wherever a link would lead.
+  const parts = ["repos", repo.owner, repo.name];
+  let at = domainPath(d.slug);
+  let there = true;
+  for (const part of parts) {
+    at = path.join(at, part);
+    const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!stat) {
+      there = false;
+      break;
+    }
+    if (!stat.isDirectory())
+      refuse(
+        `${id} was taken out of the domain ${d.slug}, but its clone was not removed: ${path.relative(domainPath(d.slug), at)} is not a plain directory`,
+        `look at it on the Mac, in ~/.desolate/domains/${d.slug}, then: desolate domain ${d.slug} remove --repo ${id}`,
+      );
+  }
+  if (there) {
+    fs.rmSync(at, { recursive: true, force: true });
+    try {
+      fs.rmdirSync(path.dirname(at));
+    } catch {
+      /* the owner's other repositories are there */
+    }
+  }
+  return {
+    domain: d.slug,
+    repo: id,
+    removed: listed || there,
+    env,
+    others: domains().filter((o) => o.slug !== d.slug && o.repos.includes(id)).length,
+  };
+};
+
+declare namespace removeRepo {
+  type App = { owner: "acme"; name: "app" };
+  /** the domain stops listing it and naming it as its environment, its remote goes from the
+   *  root clone and its clone from the domain; another domain that lists it is counted, and
+   *  keeps its own remote (the control) */
+  export type Removes = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<
+        typeof aDomain,
+        [slug: "acme", repos: ["acme/app", "acme/web"], extra: { env: "acme/app" }]
+      >,
+      Invoke<typeof aDomain, [slug: "beta", repos: ["acme/app"]]>,
+      Invoke<typeof domainRemote, [slug: "acme", repo: App]>,
+      Invoke<typeof domainRemote, [slug: "beta", repo: App]>,
+      Invoke<
+        typeof writeJsonIn,
+        [where: "domains", name: "acme/repos/acme/app/.git/x.json", value: {}]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<typeof removeRepo, [slugArg: "acme", repoArg: "acme/app"]>,
+        "=",
+        { domain: "acme"; repo: "acme/app"; removed: true; env: true; others: 1 }
+      >,
+      Expect<
+        Invoke<typeof setEnv, [slugArg: "acme", repoArg: undefined]>,
+        "=",
+        { domain: "acme"; env: null; repos: ["acme/web"] }
+      >,
+      Expect<Invoke<typeof remotesOfAcmeApp>, "=", ["remote.beta.url desolate::beta"]>,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "acme/repos/acme/app/.git/x.json"]>,
+        "=",
+        null
+      >,
+    ]
+  >;
+  /** run again, it finds nothing left to do, and says so */
+  export type Again = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof removeRepo, [slugArg: "acme", repoArg: "acme/app"]>,
+    ],
+    Expect<
+      Invoke<typeof removeRepo, [slugArg: "acme", repoArg: "acme/app"]>,
+      "=",
+      { domain: "acme"; repo: "acme/app"; removed: false; env: false; others: 0 }
+    >
+  >;
+  /** a link in the clone's way is not followed: refused, after the domain stopped listing it */
+  export type Link = Given<
+    [
+      Mock<"./layout.ts", typeof mirrorsAndClonesHere>,
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof aCloneOfAcmeApp>,
+      Invoke<typeof aDomain, [slug: "acme", repos: ["acme/app"]]>,
+      Invoke<typeof writeJsonIn, [where: "domains", name: "elsewhere/app/kept.json", value: {}]>,
+      Invoke<typeof linkIn, [where: "domains", name: "acme/repos/acme", to: "../../elsewhere"]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof refusalOf, [f: typeof removeRepo, args: ["acme", "acme/app"]]>,
+        "matches",
+        {
+          message: "acme/app was taken out of the domain acme, but its clone was not removed: repos/acme is not a plain directory";
+        }
+      >,
+      Expect<
+        Invoke<typeof readJsonIn, [where: "domains", name: "elsewhere/app/kept.json"]>,
+        "=",
+        {}
+      >,
+    ]
+  >;
+}
 
 /** Remove a domain: its clones and caches, never the root's (section 8). */
 export const remove = async (slugArg: unknown) => {

@@ -1322,6 +1322,9 @@ const REPLIES = {
     ),
   ),
   "domain.lost": of(list(shape({ repo, lost: list(line(SAID.sentence)) }))),
+  "domain.remove-repo": of(
+    shape({ domain: slug, repo, removed: yes, env: yes, others: count, issues: count }),
+  ),
   "domain.remove": removedDomain,
   "domain.projectSize": of(
     orNull(

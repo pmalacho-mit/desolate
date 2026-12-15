@@ -1712,18 +1712,29 @@ const looksOf = (domain: string): Record<string, CheckoutLook> => {
     return {};
   }
 };
+/** One look at a workspace, by checkout: a reason names its checkout at its end; one that
+ *  names none is every checkout's. With no look, each is not looked at (undefined). */
+const byCheckout = (
+  checkouts: readonly string[],
+  look: { at: string; lost: readonly string[] } | null,
+): Record<string, CheckoutLook | undefined> => {
+  const named = (l: string) => checkouts.find((c) => l.endsWith(` ${c}`));
+  return Object.fromEntries(
+    checkouts.map((p) => [
+      p,
+      look ? { at: look.at, lost: look.lost.filter((l) => (named(l) ?? p) === p) } : undefined,
+    ]),
+  );
+};
 export const keepLooks = (
   domain: string,
   checkouts: readonly string[],
   look: { at: string; lost: readonly string[] } | null,
 ) => {
-  const looks = looksOf(domain);
-  for (const p of checkouts) {
-    // A reason names its checkout at its end; one that names none is every checkout's.
-    const named = (l: string) => checkouts.find((c) => l.endsWith(` ${c}`));
-    if (look) looks[p] = { at: look.at, lost: look.lost.filter((l) => (named(l) ?? p) === p) };
-    else delete looks[p];
-  }
+  const looks: Record<string, CheckoutLook | undefined> = {
+    ...looksOf(domain),
+    ...byCheckout(checkouts, look),
+  };
   fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
   fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
 };
@@ -1781,19 +1792,32 @@ declare namespace keepLooks {
         [domain: "acme", checkouts: ["/workspaces/acme/web", "/workspaces/acme/api"]]
       >,
       "=",
-      ["/workspaces/acme/api was not looked at before its workspace was removed"]
+      ["/workspaces/acme/api was not looked at as its workspace stopped or was removed"]
     >
   >;
 }
 
+/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo). */
+export const forgetLooks = (domain: string, repo: string) => {
+  const looks = looksOf(domain);
+  const own = `${guest.workspaces}/${repo}`;
+  for (const p of Object.keys(looks)) if (p === own || p.startsWith(`${own}/`)) delete looks[p];
+  fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
+};
+
 /** What each checkout folder of a domain held when last seen (keepLooks), for its removal:
  *  one seen clean says nothing; one that had something, or was never looked at, is named. */
-export const lostOnMac = (domain: string, checkouts = checkoutsOnMac(domain)): string[] => {
-  const looks = looksOf(domain);
+export const lostOnMac = (
+  domain: string,
+  checkouts = checkoutsOnMac(domain),
+  newer: Record<string, CheckoutLook | undefined> = {},
+): string[] => {
+  const looks = { ...looksOf(domain), ...newer };
   return checkouts.flatMap((p) => {
     const look = looks[p];
     if (!look || !Array.isArray(look.lost))
-      return [`${p} was not looked at before its workspace was removed`];
+      return [`${p} was not looked at as its workspace stopped or was removed`];
     return look.lost.length ? [`${look.lost.join(", ")} (when last seen, ${look.at})`] : [];
   });
 };
@@ -1801,7 +1825,20 @@ export const lostOnMac = (domain: string, checkouts = checkoutsOnMac(domain)): s
 /** What removing a domain, or one repository of it, would lose: the root's word on its
  *  commits, offers and outbox, and the Mac's last look at each checkout folder; per
  *  repository, in words. */
-export const lostInDomain = async (domain: string, repo?: string): Promise<string[]> => {
+export const lostInDomain = async (
+  domain: string,
+  repo?: string,
+  stopped: readonly { vm: string; domain: string; checkouts: readonly { path?: string }[] }[] = [],
+): Promise<string[]> => {
+  // A stopped workspace's checkouts as it stopped (its own look, kept until it starts), over
+  // what an earlier one saw.
+  const newer = Object.assign(
+    {},
+    ...stopped.map((w) => {
+      const kept = lookedAt(w.vm);
+      return byCheckout(lookedCheckouts(w), kept?.atStop ? kept : null);
+    }),
+  ) as Record<string, CheckoutLook | undefined>;
   const byRepo = new Map<string, string[]>();
   for (const r of await rootctl("domain.lost", { slug: domain, repo }, { quiet: true }))
     byRepo.set(r.repo, [...r.lost]);
@@ -1811,7 +1848,8 @@ export const lostInDomain = async (domain: string, repo?: string): Promise<strin
   );
   for (const p of checkouts) {
     const id = p.slice(prefix.length).split("/").slice(0, 2).join("/");
-    for (const why of lostOnMac(domain, [p])) byRepo.set(id, [...(byRepo.get(id) ?? []), why]);
+    for (const why of lostOnMac(domain, [p], newer))
+      byRepo.set(id, [...(byRepo.get(id) ?? []), why]);
   }
   return [...byRepo].map(([id, lost]) => `${id}: ${lost.join("; ")}`);
 };
@@ -2086,7 +2124,7 @@ declare namespace remove {
         Invoke<typeof refusalOf, [f: typeof remove, args: ["acme", typeof collect]]>,
         "=",
         {
-          message: "the domain acme was not removed: it holds what would be lost: acme/web: 1 commit(s) on fix that the remote does not have; /workspaces/acme/web was not looked at before its workspace was removed";
+          message: "the domain acme was not removed: it holds what would be lost: acme/web: 1 commit(s) on fix that the remote does not have; /workspaces/acme/web was not looked at as its workspace stopped or was removed";
           fix: "push it or discard it first (desolate up acme/<name> to work on it), or remove it and lose it: desolate rm acme --discard";
           code: 75;
         }

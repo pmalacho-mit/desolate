@@ -54,6 +54,7 @@ describe("T1 tab completion", () => {
       "add",
       "env",
       "net",
+      "remove",
       "secret",
       "show",
       "size",

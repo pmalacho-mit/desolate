@@ -297,11 +297,15 @@ export const unpushedOf = async (
   const reposDir = path.join(domainPath(domain), "repos");
   const fetched = new Set<string>();
   const out: Unpushed[] = [];
+  // A stopped workspace's plan can name a repository the domain no longer lists (removed
+  // from it, its clone gone: domains.ts removeRepo); its next start drops it. Nothing of it
+  // is left to count.
+  const listed = domainOf(domain).repos;
   for (const c of w.checkouts) {
     const head = readHead(reposDir, c);
     const repo = parseRepo(c.repo);
     const branch = head?.branch ?? null;
-    if (!repo) continue;
+    if (!repo || !listed.includes(c.repo)) continue;
     if (!head?.commit) {
       out.push({
         repo: c.repo,
