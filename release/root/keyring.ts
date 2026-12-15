@@ -39,7 +39,14 @@ import type { Repo } from "../shared/names.ts";
 import { KEYRING, PUSHER } from "./layout.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { aKeysDir, emptyRoot, myUid, readIn, writeIn } from "../.harness/root-state.ts";
+import type {
+  aKeysDir,
+  emptyRoot,
+  myUid,
+  namesIn,
+  readIn,
+  writeIn,
+} from "../.harness/root-state.ts";
 
 export type Role = "read" | "write";
 const isRole = (value: unknown): value is Role => value === "read" || value === "write";
@@ -1552,6 +1559,72 @@ export const renew = (
     return { role, next: read(`${f.next}.pub`), old: read(f.old) };
   });
 };
+
+declare namespace renew {
+  type Web = { owner: "acme"; name: "web" };
+  /** make: a new pair beside the old, for each role held; nothing else changes */
+  export type Makes = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/read", text: "private"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.pub",
+          text: "ssh-ed25519 AAAAold desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<typeof renew, [step: "make", repo: Web]>,
+    ],
+    [
+      Expect<
+        Invoke<typeof namesIn, [where: "sys", dir: "keyring/acme/web"]>,
+        "=",
+        ["read", "read.next", "read.next.pub", "read.pub"]
+      >,
+      Expect<
+        Invoke<typeof readIn, [where: "sys", name: "keyring/acme/web/read.pub"]>,
+        "=",
+        "ssh-ed25519 AAAAold desolate-read:acme/web\n"
+      >,
+    ]
+  >;
+  /** done: once the switch is over, the old public half goes and the keys stay */
+  export type Done = Given<
+    [
+      Invoke<typeof emptyRoot>,
+      Invoke<typeof writeIn, [where: "sys", name: "keyring/acme/web/read", text: "private"]>,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.pub",
+          text: "ssh-ed25519 AAAAold desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<
+        typeof writeIn,
+        [
+          where: "sys",
+          name: "keyring/acme/web/read.old.pub",
+          text: "ssh-ed25519 AAAAolder desolate-read:acme/web\n",
+        ]
+      >,
+      Invoke<typeof renew, [step: "done", repo: Web]>,
+    ],
+    Expect<
+      Invoke<typeof namesIn, [where: "sys", dir: "keyring/acme/web"]>,
+      "=",
+      ["read", "read.pub"]
+    >
+  >;
+  /** a repository the keyring holds no key for is refused */
+  export type NoKey = Given<
+    Invoke<typeof emptyRoot>,
+    Expect<Invoke<typeof renew, [step: "make", repo: Web]>, "throws", "no key for acme/web">
+  >;
+}
 
 const renewMain = (args: string[]) => {
   const [step, name] = args;
