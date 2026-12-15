@@ -229,7 +229,9 @@ export const clone = async (
             : `  ${key.role} key: ${how}${key.role === "write" ? " (it asks you before every push)" : ""}`,
         );
     }
-    if (elsewhere.length > 0) await replaceKeys(repo, elsewhere, json ? () => {} : out);
+    // The command that finishes a replacement that stopped is this one, with what it asked.
+    const again = `desolate clone ${repo}${options.push ? "" : " --no-push"}${options.domain === false ? " --no-domain" : typeof options.domain === "string" ? ` --domain ${options.domain}` : ""}`;
+    if (elsewhere.length > 0) await replaceKeys(repo, elsewhere, json ? () => {} : out, again);
   }
   const fetched = await rootctl("repo.fetch", { repo });
   const placed = options.domain === false ? null : await domainFor(repo, options.domain);
@@ -603,6 +605,46 @@ declare namespace clone {
       >,
       Expect<Invoke<typeof ghAdded>, "=", ["acme/web ssh-ed25519 AAAAnewread read-only"]>,
     ]
+  >;
+  /** a replacement that stops at the switch is finished by the same clone, with what it was
+   *  asked: not by a renewal, which replaces only keys that are on the repository */
+  export type ReplacementStopped = Given<
+    [
+      Mock<"./stack.ts", typeof githubStack>,
+      Invoke<
+        typeof rootAnswers,
+        [answers: Prepared<[{ role: "read"; pubkey: "ssh-ed25519 AAAAread" }]>]
+      >,
+      Invoke<typeof keyringHolds, [files: Keyring]>,
+      Invoke<
+        typeof keyringRenews,
+        [
+          steps: {
+            make: {
+              code: 0;
+              stdout: '[{"role":"read","next":"ssh-ed25519 AAAAnewread desolate-read:acme/web","old":null}]';
+            };
+            switch: { code: 1; stdout: ""; stderr: "keyring: its agent did not take the key" };
+          },
+        ]
+      >,
+      Invoke<typeof ghHoldsElsewhere, [taken: "AAAAread"]>,
+    ],
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          run: typeof clone,
+          args: [name: "acme/web", options: ReadOnly, out: typeof collect, json: false],
+        ]
+      >,
+      "=",
+      {
+        message: "the root VM's keyring did not switch to the new keys for acme/web: keyring: its agent did not take the key";
+        fix: "desolate clone acme/web --no-push --no-domain (it finishes from where it stopped); if it says the same: desolate doctor";
+        code: 1;
+      }
+    >
   >;
   /** a keyring file of two lines is not a key: refused, and the forge is given nothing */
   export type NotAKey = Given<
@@ -1164,8 +1206,14 @@ declare namespace checkKeys {
 /** One step of a renewal (root/keyring-renew.ts) for the roles named, through the host's own
  *  way in as root in the root VM, which hands it to the keyring's user; never through the
  *  root's ordinary user. The keyring's own files decide what is left. For each role, the new
- *  public half not yet switched to and the old one not yet removed from the forge. */
-const renewStep = async (repo: string, step: "make" | "switch" | "done", asked: Role[]) => {
+ *  public half not yet switched to and the old one not yet removed from the forge. `again` is
+ *  the command that finishes a step that stopped. */
+const renewStep = async (
+  repo: string,
+  step: "make" | "switch" | "done",
+  asked: Role[],
+  again: string,
+) => {
   const result = await backend().exec(
     ROOT_VM,
     [
@@ -1211,13 +1259,13 @@ const renewStep = async (repo: string, step: "make" | "switch" | "done", asked: 
   )
     refuse(
       `the root VM's keyring did not ${step === "make" ? "make the new keys" : step === "switch" ? "switch to the new keys" : "finish the renewal"} for ${repo}: ${result.stderr.trim().split("\n").pop() ?? ""}`,
-      `desolate keys ${repo} --renew (it finishes from where it stopped); if it says the same: desolate doctor`,
+      `${again} (it finishes from where it stopped); if it says the same: desolate doctor`,
     );
   return roles as { role: Role; next: { key: string } | null; old: { key: string } | null }[];
 };
 
 /** Remove one deploy key from the repository, by the forge's id for it. */
-const unregister = async (repo: string, role: Role, id: number) => {
+const unregister = async (repo: string, role: Role, id: number, again: string) => {
   const result =
     config()!.forge.kind === "stand-in"
       ? await run(process.env.DESOLATE_FORGE_ADMIN ?? "false", ["delete-key", repo, String(id)])
@@ -1225,7 +1273,7 @@ const unregister = async (repo: string, role: Role, id: number) => {
   if (result.code !== 0)
     refuse(
       `GitHub did not remove the old ${role} key from ${repo}: ${result.stderr.trim().split("\n").pop() ?? ""}`,
-      `desolate keys ${repo} --renew (it finishes from here), or remove it on ${repo}'s Settings > Deploy keys page (https://github.com/${repo}/settings/keys)`,
+      `${again} (it finishes from here), or remove it on ${repo}'s Settings > Deploy keys page (https://github.com/${repo}/settings/keys)`,
     );
 };
 
@@ -1263,6 +1311,7 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
     repo,
     roles,
     out,
+    `desolate keys ${repo} --renew`,
     `renewing needs a gh login that administers ${repo} (gh auth login), then: desolate keys ${repo} --renew. Nothing was switched: the present keys still work`,
   );
   const domains = (await rootctl("domain.list", {}, { quiet: true })).domains
@@ -1275,19 +1324,26 @@ export const renewKeys = async (name: string | undefined, out: Out) => {
 
 /** A new key pair in place of the one the root holds, for each role named: the new public
  *  half registered on the forge, the keyring switched to the new keys, then the old ones
- *  removed from the forge where they are on it. `refused` is register's. */
-const replaceKeys = async (repo: string, roles: Role[], out: Out, refused?: string) => {
-  for (const made of await renewStep(repo, "make", roles))
+ *  removed from the forge where they are on it. `again` is the command that finishes a run
+ *  that stopped; `refused` is register's. */
+const replaceKeys = async (
+  repo: string,
+  roles: Role[],
+  out: Out,
+  again: string,
+  refused?: string,
+) => {
+  for (const made of await renewStep(repo, "make", roles, again))
     if (made.next) {
       const how = await register(repo, { role: made.role, pubkey: made.next.key }, refused);
       if (how === "elsewhere")
         refuse(
           `GitHub holds the new ${made.role} key for another repository or account, so ${repo} cannot take it`,
-          `remove it there, then: desolate keys ${repo} --renew`,
+          `remove it where it is (GitHub does not say where), then: ${again}`,
         );
       out(`  new ${made.role} key: ${how}`);
     }
-  const switched = await renewStep(repo, "switch", roles);
+  const switched = await renewStep(repo, "switch", roles, again);
   out("  the keyring holds the new keys, and no longer the old");
   const old = switched.filter((entry) => entry.old);
   const now = old.length > 0 ? await forgeKeys(repo) : [];
@@ -1299,11 +1355,11 @@ const replaceKeys = async (repo: string, roles: Role[], out: Out, refused?: stri
           `GitHub's list of ${repo}'s deploy keys gave no id for the old ${entry.role} key`,
           "desolate doctor",
         );
-      await unregister(repo, entry.role, key.id!);
+      await unregister(repo, entry.role, key.id!, again);
     }
     out(`  old ${entry.role} key: ${there.length > 0 ? `removed from ${repo}` : `not on ${repo}`}`);
   }
-  await renewStep(repo, "done", roles);
+  await renewStep(repo, "done", roles, again);
 };
 
 declare namespace renewKeys {
