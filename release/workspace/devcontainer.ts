@@ -59,7 +59,7 @@ import type {
   Table,
   TempDir,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { specWithSettingsOf } from "../.harness/workspace-files.ts";
+import type { specTrusted, specWithSettingsOf } from "../.harness/workspace-files.ts";
 
 export const STATE = "/run/desolate/devcontainer.json";
 export type State =
@@ -790,6 +790,274 @@ const DOCKER_WAIT_MS = 90_000;
  *  and one stuck on a prompt is the usual reason for silence. */
 const UP_QUIET_MS = 3_600_000;
 
+/** The domain's CA as the root left it in the inbox (root/proxy/secrets.ts, publish): one
+ *  certificate and nothing more, or null. It is copied into an image, so a file that holds
+ *  anything else (a key above all) is not taken. */
+export const caOf = (pem: string): string | null =>
+  /^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$/.test(pem)
+    ? pem
+    : null;
+
+declare namespace caOf {
+  /** a certificate is taken as it is */
+  export type Certificate = Expect<
+    Invoke<
+      typeof caOf,
+      [
+        pem: "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ0FfZXhhbXBsZQ==\n-----END CERTIFICATE-----\n",
+      ]
+    >,
+    "=",
+    "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ0FfZXhhbXBsZQ==\n-----END CERTIFICATE-----\n"
+  >;
+  /** a key, a certificate with a key after it, and anything else are not */
+  export type NotACertificate = Table<
+    typeof caOf,
+    [
+      [
+        args: [pem: "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"],
+        expected: null,
+      ],
+      [
+        args: [
+          pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
+        ],
+        expected: null,
+      ],
+      [args: [pem: ""], expected: null],
+    ]
+  >;
+}
+
+/** Which trust store an image has, as its own shell finds it: `debian` (Debian, Ubuntu and
+ *  Alpine take added certificates from /usr/local/share/ca-certificates), `rhel` (the RHEL
+ *  family's update-ca-trust), or nothing. */
+const TRUST_PROBE =
+  "if [ -f /etc/debian_version ] || [ -f /etc/alpine-release ]; then echo debian; elif command -v update-ca-trust >/dev/null 2>&1; then echo rhel; fi";
+
+/** The Dockerfile of an image made FROM the project's (build argument DESOLATE_BASE) that
+ *  trusts the domain's CA (`desolate-domain.crt` beside it), for the store TRUST_PROBE found,
+ *  or null for none. Root adds it, and the image's own user (DESOLATE_USER) is put back.
+ *  Debian or Ubuntu without the ca-certificates package has no store yet: the certificate
+ *  waits where that package's own install takes it from, as a feature's `apt-get install
+ *  ca-certificates` does first. Alpine without update-ca-certificates has its bundle alone,
+ *  which gets it appended. Node takes no roots from the system, so NODE_EXTRA_CA_CERTS names
+ *  it; curl, git, wget, apt, pip and python take the system's (measured in the build of
+ *  mcr.microsoft.com/devcontainers/base:ubuntu-24.04 behind a secret on github.com). */
+export const trustDockerfile = (store: string, user: string): string | null => {
+  const way =
+    store.trim() === "debian"
+      ? {
+          anchor: "/usr/local/share/ca-certificates/desolate-domain.crt",
+          update:
+            "if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates; elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cat /usr/local/share/ca-certificates/desolate-domain.crt >>/etc/ssl/certs/ca-certificates.crt; fi",
+        }
+      : store.trim() === "rhel"
+        ? {
+            anchor: "/etc/pki/ca-trust/source/anchors/desolate-domain.crt",
+            update: "update-ca-trust extract",
+          }
+        : null;
+  if (!way) return null;
+  return [
+    "ARG DESOLATE_BASE",
+    "FROM ${DESOLATE_BASE}",
+    ...(user ? ["USER root"] : []),
+    `COPY desolate-domain.crt ${way.anchor}`,
+    `RUN ${way.update}`,
+    `ENV NODE_EXTRA_CA_CERTS=${way.anchor}`,
+    ...(user ? ["ARG DESOLATE_USER", "USER ${DESOLATE_USER}"] : []),
+    "",
+  ].join("\n");
+};
+
+declare namespace trustDockerfile {
+  /** Debian, Ubuntu and Alpine: the certificate where their tool takes it from, and the
+   *  image's own user put back after root added it */
+  export type Debian = Expect<
+    Invoke<typeof trustDockerfile, [store: "debian\n", user: "vscode"]>,
+    "=",
+    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nUSER root\nCOPY desolate-domain.crt /usr/local/share/ca-certificates/desolate-domain.crt\nRUN if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates; elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cat /usr/local/share/ca-certificates/desolate-domain.crt >>/etc/ssl/certs/ca-certificates.crt; fi\nENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/desolate-domain.crt\nARG DESOLATE_USER\nUSER ${DESOLATE_USER}\n"
+  >;
+  /** the RHEL family's anchors; an image whose user is root already gets no USER at all */
+  export type Rhel = Expect<
+    Invoke<typeof trustDockerfile, [store: "rhel\n", user: ""]>,
+    "=",
+    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nCOPY desolate-domain.crt /etc/pki/ca-trust/source/anchors/desolate-domain.crt\nRUN update-ca-trust extract\nENV NODE_EXTRA_CA_CERTS=/etc/pki/ca-trust/source/anchors/desolate-domain.crt\n"
+  >;
+  /** a store the probe did not find (distroless, scratch, another family): none is guessed */
+  export type Unknown = Table<
+    typeof trustDockerfile,
+    [
+      [args: [store: "", user: ""], expected: null],
+      [args: [store: "arch", user: ""], expected: null],
+    ]
+  >;
+}
+
+/** The made image's name: everything it is made of, and the domain it is for. Another domain
+ *  (whose proxy signs with another CA), a CA made again (keys renewed, the domain made anew),
+ *  or another base image is another name, and so another image, never this one. */
+export const trustTag = (
+  domain: string,
+  ca: string,
+  base: string,
+  dockerfile: string,
+  user: string,
+): string =>
+  `desolate-trust:${createHash("sha256").update([domain, ca, base, dockerfile, user].join("\0")).digest("hex").slice(0, 16)}`;
+
+declare namespace trustTag {
+  /** one name for one domain, CA, base and user; any of them changed is another */
+  export type Keyed = Table<
+    typeof trustTag,
+    [
+      [
+        args: [domain: "acme", ca: "CA-1", base: "sha256:aa", dockerfile: "F", user: "vscode"],
+        expected: "desolate-trust:1ded79ac1b08f390",
+      ],
+      [
+        args: [domain: "other", ca: "CA-1", base: "sha256:aa", dockerfile: "F", user: "vscode"],
+        expected: "desolate-trust:64b809be676ebff2",
+      ],
+      [
+        args: [domain: "acme", ca: "CA-2", base: "sha256:aa", dockerfile: "F", user: "vscode"],
+        expected: "desolate-trust:eb2237327172a045",
+      ],
+      [
+        args: [domain: "acme", ca: "CA-1", base: "sha256:bb", dockerfile: "F", user: "vscode"],
+        expected: "desolate-trust:30347b3ede5bec04",
+      ],
+      [
+        args: [domain: "acme", ca: "CA-1", base: "sha256:aa", dockerfile: "F", user: "root"],
+        expected: "desolate-trust:88e62ac1b9226c86",
+      ],
+    ]
+  >;
+}
+
+/** The images a Dockerfile builds FROM, each once, as BuildKit names them when it looks for a
+ *  named build context of that name: Docker Hub's short form, without `:latest`. Not an
+ *  earlier stage, `scratch` (no files, so no store), or a name made of build arguments (what
+ *  they hold is the build's to say): those are built as they are. */
+export const basesOf = (dockerfile: string): string[] => {
+  const stages = new Set<string>();
+  const bases: string[] = [];
+  for (const line of dockerfile.split(/\r?\n/)) {
+    const from = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?\s*$/i.exec(line);
+    if (!from) continue;
+    const name = from[1]!.replace(
+      /^(?:docker\.io|index\.docker\.io)\/(?:library\/(?=[^/]+$))?/,
+      "",
+    );
+    const base = /@/.test(name) ? name : name.replace(/:latest$/, "");
+    if (!stages.has(from[1]!.toLowerCase()) && base !== "scratch" && !base.includes("$"))
+      if (!bases.includes(base)) bases.push(base);
+    if (from[2]) stages.add(from[2].toLowerCase());
+  }
+  return bases;
+};
+
+declare namespace basesOf {
+  /** each image a stage is built from, once, in BuildKit's short form */
+  export type Bases = Table<
+    typeof basesOf,
+    [
+      [args: [dockerfile: "FROM node:22\nRUN npm ci\n"], expected: ["node:22"]],
+      [
+        args: [
+          dockerfile: "FROM --platform=$BUILDPLATFORM golang:1.23 AS build\nRUN go build\nfrom docker.io/library/debian:latest as run\nCOPY --from=build /app /app\nFROM mcr.microsoft.com/devcontainers/base:ubuntu\nFROM golang:1.23\n",
+        ],
+        expected: ["golang:1.23", "debian", "mcr.microsoft.com/devcontainers/base:ubuntu"],
+      ],
+    ]
+  >;
+  /** an earlier stage, scratch, and a name of build arguments are not images to make trust */
+  export type NotImages = Table<
+    typeof basesOf,
+    [
+      [
+        args: [
+          dockerfile: "FROM node:22 AS deps\nFROM deps AS build\nFROM scratch\nFROM ${BASE}\nARG V\nFROM python:$V\n",
+        ],
+        expected: ["node:22"],
+      ],
+      [args: [dockerfile: "# FROM node:22\nRUN echo FROM x\n"], expected: []],
+    ]
+  >;
+}
+
+/** The image a build starts from, in a domain with secrets: the project's `image`, made into
+ *  one that trusts the domain's CA (trustDockerfile), since the secrets proxy signs every
+ *  connection to a secret's host with it and a build's own steps (a feature's install, a
+ *  Dockerfile's RUN) trusted nothing of the domain's: the docker-outside-of-docker feature
+ *  failed "SSL certificate problem: unable to get local issuer certificate" on github.com.
+ *  Nothing is passed around the proxy: the build is inspected like everything else.
+ *  Made once and kept by name (trustTag). The base is pulled by the VM's docker daemon, which
+ *  trusts the CA already (net/trust-ca.sh runs before it starts). When the image cannot be
+ *  made to trust it, the build goes as it always went, from the project's own image, and the
+ *  note says why: only a step that fetches from a secret's host fails, as it did. */
+const trustedBase = async (
+  image: string,
+  domain: string,
+  ca: string,
+  dir: string,
+  signal: AbortSignal,
+): Promise<{ image: string; note?: string }> => {
+  const docker = (args: string[]) => run("docker", args, { idleMs: UP_QUIET_MS, signal });
+  const inspect = () => docker(["image", "inspect", "-f", "{{.Id}} {{.Config.User}}", image]);
+  let seen = await inspect();
+  // Not here yet: pulled now, as `up` would. One that cannot be is up's to say why.
+  if (seen.code !== 0 && (await docker(["pull", image])).code === 0) seen = await inspect();
+  if (seen.code !== 0) return { image };
+  const [id = "", user = ""] = seen.stdout.trim().split(" ");
+  const probed = await docker([
+    "run",
+    "--rm",
+    "--network=none",
+    "--user=0:0",
+    "--entrypoint=/bin/sh",
+    image,
+    "-c",
+    TRUST_PROBE,
+  ]);
+  const shown = printable(image, 200);
+  const dockerfile = probed.code === 0 ? trustDockerfile(probed.stdout, user) : null;
+  if (!dockerfile)
+    return {
+      image,
+      note: `its image ${shown} has no trust store desolate can add the domain's CA to (Debian's, Ubuntu's, Alpine's or the RHEL family's), so a build step that fetches from a secret's host fails its certificate check: base it on one of those, or remove that secret`,
+    };
+  const tag = trustTag(domain, ca, id, dockerfile, user);
+  if ((await docker(["image", "inspect", "-f", "{{.Id}}", tag])).code === 0) return { image: tag };
+  // Only the certificate and the Dockerfile are in the build's context: nothing else of the
+  // VM's is sent to docker.
+  const context = path.join(dir, "trust");
+  fs.rmSync(context, { recursive: true, force: true });
+  fs.mkdirSync(context, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(context, "Dockerfile"), dockerfile);
+  fs.writeFileSync(path.join(context, "desolate-domain.crt"), ca, { mode: 0o644 });
+  const built = await run(
+    "docker",
+    [
+      "build",
+      "--tag",
+      tag,
+      "--build-arg",
+      `DESOLATE_BASE=${image}`,
+      ...(user ? ["--build-arg", `DESOLATE_USER=${user}`] : []),
+      context,
+    ],
+    { idleMs: UP_QUIET_MS, signal, env: { ...process.env, DOCKER_BUILDKIT: "1" } },
+  );
+  if (built.code !== 0)
+    return {
+      image,
+      note: `the domain's CA could not be added to its image ${shown} (${printable(lastWords(`${built.stderr}\n${built.stdout}`) ?? "docker build failed", 500)}), so a build step that fetches from a secret's host fails its certificate check`,
+    };
+  return { image: tag };
+};
+
 /** The last words of a `devcontainer up` that failed, from its log (the CLI's stderr, then its
  *  stdout), as one line, or undefined. The CLI's own error quotes the command that failed
  *  (`docker buildx build ...`), which says nothing; the reason is what that command printed.
@@ -1015,6 +1283,113 @@ declare namespace upFailed {
   >;
 }
 
+/** The spec as the CLI is given it in a domain with secrets: each image its build starts from
+ *  made to trust the domain's CA by `trusted` (trustedBase). An `image` is replaced by the one
+ *  made from it. A Dockerfile's bases are swapped in BuildKit's own way, a named build context
+ *  for each (`build.options`, which the CLI passes to its build, features or not): the
+ *  project's Dockerfile is built as it is written, only from images that trust the CA. A base
+ *  that cannot be made to (trustedBase's note) is built from as it is. Compose is built as it
+ *  is, and the note says so. */
+export const trustingSpec = async (
+  spec: Record<string, unknown>,
+  folder: string,
+  trusted: (image: string) => Promise<{ image: string; note?: string }>,
+): Promise<{ spec: Record<string, unknown>; notes: string[] }> => {
+  if (spec.dockerComposeFile !== undefined)
+    return {
+      spec,
+      notes: [
+        "a compose spec's images are built as they are, without the domain's CA, so a build step that fetches from a secret's host fails its certificate check",
+      ],
+    };
+  const build =
+    typeof spec.build === "object" && spec.build !== null && !Array.isArray(spec.build)
+      ? (spec.build as Record<string, unknown>)
+      : {};
+  const file =
+    typeof build.dockerfile === "string"
+      ? build.dockerfile
+      : typeof spec.dockerFile === "string"
+        ? spec.dockerFile
+        : undefined;
+  if (file === undefined) {
+    if (typeof spec.image !== "string") return { spec, notes: [] };
+    const made = await trusted(spec.image);
+    return { spec: { ...spec, image: made.image }, notes: made.note ? [made.note] : [] };
+  }
+  let text: string;
+  try {
+    text = fs.readFileSync(path.resolve(folder, file), "utf8");
+  } catch {
+    return { spec, notes: [] }; // `up` says that it is missing
+  }
+  const options: string[] = [];
+  const notes: string[] = [];
+  for (const base of basesOf(text)) {
+    const made = await trusted(base);
+    if (made.image !== base)
+      options.push("--build-context", `${base}=docker-image://${made.image}`);
+    if (made.note) notes.push(made.note);
+  }
+  if (!options.length) return { spec, notes };
+  const theirs = Array.isArray(build.options) ? build.options : [];
+  return { spec: { ...spec, build: { ...build, options: [...theirs, ...options] } }, notes };
+};
+
+declare namespace trustingSpec {
+  /** an image is replaced by the one made from it; a Dockerfile's bases are swapped by named
+   *  build contexts after the project's own options; a base that cannot be made to trust the CA
+   *  is built from as it is, and said */
+  export type Swaps = Table<
+    typeof specTrusted,
+    [
+      [
+        args: [spec: { image: "node:22"; remoteUser: "node" }],
+        expected: { spec: { image: "desolate-trust:node:22"; remoteUser: "node" }; notes: [] },
+      ],
+      [
+        args: [
+          spec: { build: { dockerfile: "Dockerfile"; options: ["--network=host"] } },
+          dockerfile: "FROM node:22 AS deps\nFROM busybox\nFROM deps\n",
+        ],
+        expected: {
+          spec: {
+            build: {
+              dockerfile: "Dockerfile";
+              options: [
+                "--network=host",
+                "--build-context",
+                "node:22=docker-image://desolate-trust:node:22",
+              ];
+            };
+          };
+          notes: ["busybox has no trust store"];
+        },
+      ],
+    ]
+  >;
+  /** compose is built as it is, and said; a spec with nothing to build is left as it is */
+  export type AsItIs = Table<
+    typeof specTrusted,
+    [
+      [
+        args: [spec: { dockerComposeFile: "compose.yml"; service: "app" }],
+        expected: {
+          spec: { dockerComposeFile: "compose.yml"; service: "app" };
+          notes: [
+            "a compose spec's images are built as they are, without the domain's CA, so a build step that fetches from a secret's host fails its certificate check",
+          ];
+        },
+      ],
+      [args: [spec: { name: "nothing" }], expected: { spec: { name: "nothing" }; notes: [] }],
+      [
+        args: [spec: { build: { dockerfile: "Dockerfile" } }, dockerfile: "FROM scratch\n"],
+        expected: { spec: { build: { dockerfile: "Dockerfile" } }; notes: [] },
+      ],
+    ]
+  >;
+}
+
 const main = async () => {
   const gone = requester();
   const name = process.argv[2] ?? "";
@@ -1071,15 +1446,28 @@ const main = async () => {
     });
   const home = os.homedir();
   fs.mkdirSync(`${home}/.desolate-editor`, { recursive: true, mode: 0o700 });
+  const dir = `${home}/.desolate-devcontainer`;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // A domain with secrets: its proxy signs their hosts with the domain's CA, which an image's
+  // build must trust (trustedBase). A domain with none: the build is as it always was.
+  const pem = "/desolate/inbox/ca.pem";
+  const ca = caOf(fs.existsSync(pem) ? fs.readFileSync(pem, "utf8") : "");
+  const secrets = readJson<unknown>("/desolate/inbox/secrets.json", []);
+  const trust =
+    ca && Array.isArray(secrets) && secrets.length > 0
+      ? await saying("making its images trust the domain's CA, for its secrets' hosts", () =>
+          trustingSpec(spec, path.dirname(config), (image) =>
+            trustedBase(image, plan.domain, ca, dir, gone),
+          ),
+        )
+      : { spec, notes: [] };
   const instance = /^dsl-([a-z0-9]{1,12})-/.exec(plan.vm)?.[1];
-  const merged = overrideOf(spec, checkout.path, home, {
+  const merged = overrideOf(trust.spec, checkout.path, home, {
     domain: plan.domain,
     workspace: plan.workspace,
     ...(instance ? { devHostname: devHostname(instance, plan.domain, plan.workspace) } : {}),
   });
   const text = JSON.stringify(merged, null, 2);
-  const dir = `${home}/.desolate-devcontainer`;
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const override = path.join(dir, "devcontainer.json");
   // A spec that changed since the container was made gets a new container.
   const digest = createHash("sha256").update(text).digest("hex");
@@ -1242,6 +1630,7 @@ const main = async () => {
   const settingsNote = settingsLeftOut(spec);
   const forwardsNote = forwardsLeftOut(spec);
   const notes = [
+    ...trust.notes,
     ...(settingsNote ? [settingsNote] : []),
     ...(compose && forwardsNote.length
       ? [`forwardPorts entries that are not forwarded: ${forwardsNote.join(", ")}`]
