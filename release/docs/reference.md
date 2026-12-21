@@ -434,9 +434,11 @@ and a service on the Mac you name for its domain (below).
   install or a `RUN` that fetches from a secret's host then goes through the secrets proxy
   like everything else, substituted and audited. The made image is named by the domain, its
   CA, the base and the recipe, so a new CA (or another base) makes a new one, and the next
-  start a new container. A base with none of those stores (distroless, `scratch`), or a
-  `FROM` named by a build argument, is built from as it is, and the devcontainer's note says
-  so for the first.
+  start a new container. What it cannot be sure of is built as it is, and the
+  devcontainer's note says so: a base with none of those stores (distroless), a `FROM` with a
+  platform or of build arguments with no value, a base a stage is named after, a primary
+  service whose `pull_policy` would pull. A base's own `NODE_EXTRA_CA_CERTS` or
+  `REQUESTS_CA_BUNDLE` is kept.
 
 **Git in a workspace.** Ordinary git, with what a workspace cannot do handled for it. Each
 clone's `origin` is two small git remote helpers (`workspace/git-remote-desolate-mirror` and
