@@ -1,0 +1,15 @@
+/* The monitor's tables, on the dashboard's look (ui.css): its tokens, its grid. */
+table.grid { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); font-size: 12.5px; }
+table.grid th { text-align: left; font-weight: 600; color: var(--soft); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.grid th[data-sort] { cursor: pointer; }
+table.grid th.sorted { color: var(--ink); }
+table.grid td { padding: 6px var(--s3); border-top: 1px solid var(--line); vertical-align: top; }
+table.grid .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.grid tr.opens { cursor: pointer; }
+table.grid tr.opens:hover, table.grid tr.open { background: var(--hover); }
+table.grid tr.marked { background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+table.grid td.inner { padding: 0 0 var(--s2) var(--s6); background: var(--hover); }
+table.grid td.inner table.grid { box-shadow: none; border-radius: 8px; }
+table.grid .command { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+table.grid .pick { cursor: pointer; }
+table.grid .pick:hover { text-decoration: underline; }

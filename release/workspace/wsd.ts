@@ -21,6 +21,8 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { PORTS } from "../shared/limits.ts";
+import { busiest, procOf } from "../shared/monitor.ts";
+import type { Proc } from "../shared/monitor.ts";
 import { LOOK_EACH } from "../shared/plan.ts";
 import { paced, run, sleep } from "../shared/run.ts";
 import { MIRRORS, tick as bridgeTick, unmirrored } from "./bridge.ts";
@@ -446,17 +448,70 @@ const WATCHERS_MOST = 4;
  *  growing in this daemon's memory. */
 const REQUEST_MOST = 65536;
 
-/** The socket's requests, each a line. `watch`: one answer at once, and another whenever
- *  `look` finds it would differ, for as long as the connection lasts; a `reserve` line on it
- *  changes what this VM holds, and is looked at the same way. `hold` takes the ports a
- *  request asks to hold, `answer` makes the answer, `ask` is given each watch line's `look`
- *  (the checkouts the host asks about: lookAt). A watcher that has not taken its last line
- *  by the time another is due is let go (it is asked to reconnect, not waited for). */
+/** The most of a `processes` answer, in bytes: the host reads no longer line from this daemon
+ *  (host/daemon.ts, WSD_MOST is 64 KiB). The busiest processes are kept, the rest counted. */
+const PROCESSES_BYTES = 60 * 1024;
+/** Each pid's CPU ticks at the last `processes`, and when: a process's CPU is what it used
+ *  since. A last look over 30 s ago (a monitor page opened again) is no last look. */
+let lastLook = { at: 0, ticks: {} as Record<number, number> };
+
+/** The monitor page's view of this VM (shared/monitor.ts): its busiest processes, here and in
+ *  its containers, from /proc, and its memory and disk. Each read as it is (a process that ended
+ *  meanwhile is left out), its environment never. Nothing is started, nothing is signalled:
+ *  the question takes no argument. */
+const processesReply = async (): Promise<unknown> => {
+  const now = Date.now();
+  const read = (pid: string, file: string) => fs.promises.readFile(`/proc/${pid}/${file}`, "utf8");
+  const procs = (
+    await Promise.all(
+      fs
+        .readdirSync("/proc")
+        .filter((name) => /^\d+$/.test(name))
+        .map(async (pid) => {
+          try {
+            const [stat, status, cmdline, cgroup] = await Promise.all(
+              ["stat", "status", "cmdline", "cgroup"].map((file) => read(pid, file)),
+            );
+            return procOf(stat!, status!, cmdline!, cgroup!);
+          } catch {
+            return null;
+          }
+        }),
+    )
+  ).filter((proc): proc is Proc => proc !== null);
+  const seconds = now - lastLook.at < 30_000 ? (now - lastLook.at) / 1000 : 0;
+  const { processes, more } = busiest(procs, lastLook.ticks, seconds);
+  lastLook = { at: now, ticks: Object.fromEntries(procs.map((p) => [p.pid, p.ticks])) };
+  const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+  const kib = (key: string) => Number(new RegExp(`^${key}:\\s*(\\d+) kB$`, "m").exec(meminfo)?.[1]);
+  const { blocks, bfree, bsize } = fs.statfsSync("/");
+  const reply = {
+    ok: true,
+    memory: { usedKiB: kib("MemTotal") - kib("MemAvailable"), totalKiB: kib("MemTotal") },
+    disk: { usedKiB: ((blocks - bfree) * bsize) / 1024, totalKiB: (blocks * bsize) / 1024 },
+    processes,
+    more,
+  };
+  while (Buffer.byteLength(JSON.stringify(reply)) > PROCESSES_BYTES && reply.processes.length > 0) {
+    reply.processes.pop();
+    reply.more++;
+  }
+  return reply;
+};
+
+/** The socket's requests, each a line. `processes`: one answer (processesReply), and the
+ *  connection ended. `watch`: one answer at once, and another whenever `look` finds it would
+ *  differ, for as long as the connection lasts; a `reserve` line on it changes what this VM
+ *  holds, and is looked at the same way. `hold` takes the ports a request asks to hold,
+ *  `answer` makes the answer, `ask` is given each watch line's `look` (the checkouts the host
+ *  asks about: lookAt). A watcher that has not taken its last line by the time another is due
+ *  is let go (it is asked to reconnect, not waited for). */
 export const portsService = (
   hold: (wanted: number[]) => void,
   answer: () => Promise<unknown>,
   most = WATCHERS_MOST,
   ask: (look: unknown) => void = () => {},
+  processes: () => Promise<unknown> = async () => ({ ok: false }),
 ) => {
   const watchers = new Map<Socket, string | null>();
   let looked: Promise<void> = Promise.resolve();
@@ -487,6 +542,9 @@ export const portsService = (
     }
     const watching = watchers.has(connection);
     const op = asked?.op;
+    // The monitor page's one question (processesReply): answered once, the connection ended.
+    if (op === "processes" && !watching)
+      return void connection.end(`${JSON.stringify(await processes())}\n`);
     if (op !== "watch" && !(op === "reserve" && watching))
       return void connection.end(`${JSON.stringify({ ok: false, error: "unknown op" })}\n`);
     if (Array.isArray(asked.reserve)) hold(asked.reserve.map(Number));
@@ -815,7 +873,7 @@ const serve = () => {
   fs.mkdirSync("/run/desolate", { recursive: true });
   fs.rmSync(SOCKET, { force: true });
   const checkouts = lookAt(() => void ports.look());
-  const ports = portsService(reserve, portsReply, undefined, checkouts.ask);
+  const ports = portsService(reserve, portsReply, undefined, checkouts.ask, processesReply);
   createServer(ports.connection).listen(SOCKET, () => fs.chmodSync(SOCKET, 0o600));
   void (async () => {
     for (;;) {

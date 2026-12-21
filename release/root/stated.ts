@@ -75,6 +75,7 @@ import { forge, git } from "./git.ts";
 import { APPROVALS, clonePath, domainPath, HOST_QUEUE, ROOT } from "./layout.ts";
 import * as issues from "./issues.ts";
 import * as offers from "./offers.ts";
+import { fromHost, monitorPages, monitorStream } from "./monitor.ts";
 import * as proxy from "./proxy/manage.ts";
 import { proxyDomainDir } from "./proxy/as-proxy.ts";
 import { SECRETS_DIR } from "./proxy/secret-store.ts";
@@ -960,6 +961,8 @@ const snapshot = () => {
     approvals: pendingApprovals(),
     actions: actions.slice(-12),
     lookAsked,
+    // How many monitor pages are open: the host samples its VMs only while one is.
+    monitors: monitorPages(),
     bounds: bounds(),
   };
 };
@@ -1706,6 +1709,10 @@ const STATIC: Record<string, [string, string]> = {
   "/": ["dashboard.html", "text/html; charset=utf-8"],
   "/ui.js": ["dashboard.js", "text/javascript; charset=utf-8"],
   "/ui.css": ["dashboard.css", "text/css; charset=utf-8"],
+  // The monitor (root/monitor.ts): the running workspaces, their processes, their proxies' log.
+  "/monitor": ["monitor.html", "text/html; charset=utf-8"],
+  "/monitor.js": ["monitor.js", "text/javascript; charset=utf-8"],
+  "/monitor.css": ["monitor.css", "text/css; charset=utf-8"],
   // Syntax colour for the diff (shared/ui/highlight.js says how it is kept to colour).
   "/highlight.js": ["../../shared/ui/highlight.js", "text/javascript; charset=utf-8"],
   "/highlight-worker.js": ["../../shared/ui/highlight-worker.js", "text/javascript; charset=utf-8"],
@@ -1823,8 +1830,8 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
       fs.readFileSync(path.join(HERE, "..", "shared", "ui", "page-key.js"), "utf8"),
     );
   // The page itself and its scripts, by the cookie: they hold no data. Everything else, by
-  // the cookie and the page's key (shared/page-key.ts); the event stream, an EventSource,
-  // which sends no header, carries the key in its address.
+  // the cookie and the page's key (shared/page-key.ts); the event streams, EventSources,
+  // which send no header, carry the key in their address.
   const cookie = cookieIn(req.headers, name);
   if (!cookie || !sameSecret(cookie, cookieValue(ui)))
     return send(
@@ -1842,7 +1849,9 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
       req.headers,
       name,
       ui,
-      req.method === "GET" && url.pathname === "/events" ? url.searchParams : undefined,
+      req.method === "GET" && (url.pathname === "/events" || url.pathname === "/monitor/events")
+        ? url.searchParams
+        : undefined,
     )
   )
     return send(
@@ -1872,6 +1881,8 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     });
     return;
   }
+  if (req.method === "GET" && url.pathname === "/monitor/events")
+    return monitorStream(req, res, SECURITY, changed);
   // More of a domain's branches than the snapshot's first page: the page from `from` on.
   if (req.method === "GET" && url.pathname === "/branches") {
     const slug = url.searchParams.get("domain");
@@ -2013,6 +2024,10 @@ const hostAnswer = (op: unknown, args: Record<string, unknown>, late: boolean): 
   if (op === "facts") {
     facts = args as HostFacts;
     changed();
+    return ok();
+  }
+  if (op === "monitor") {
+    fromHost(args);
     return ok();
   }
   if (op === "nudge") {

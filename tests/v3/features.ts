@@ -25,7 +25,7 @@ export type Feature = {
 export const FEATURES: Feature[] = [
   {
     id: "dashboard",
-    what: "the dashboard: domains, workspaces and their states, Needs you, filters, actions, Resize, Delete",
+    what: "the dashboard: domains, workspaces and their states, Needs you, filters, actions, Resize, Delete, and its monitor",
     code: [
       "release/root/ui/",
       "release/root/stated.ts",
@@ -35,6 +35,9 @@ export const FEATURES: Feature[] = [
       "release/shared/stats.ts",
       "release/shared/ui/",
       "release/host/forward.ts",
+      "release/shared/monitor.ts",
+      "release/host/monitor.ts",
+      "release/root/monitor.ts",
     ],
     tests: ["t2/09-ui", "t2/19-journeys"],
     docs: [
