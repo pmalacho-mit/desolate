@@ -9,6 +9,9 @@
 // at all: that is the backend's doing, outside the VM (P5).
 //
 //   node egress.ts <link>      link: unix:/path  or  tcp:host:port[#token]  (shared/link.ts)
+//
+// While anything holds END_TO_END (devcontainer.ts, building an image), it asks the proxy to
+// leave every connection end to end, a secret's host too (root/proxy/proxy.ts, endToEndAsked).
 import * as fs from "node:fs";
 import { connect, createServer } from "node:net";
 import type { Socket } from "node:net";
@@ -20,7 +23,13 @@ import type { Sniffed } from "../../shared/sniff.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Repeat, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type { bytes } from "../../.harness/shared-bytes.ts";
-import type { repeatedReason, throughEgress, utf8 } from "../../.harness/workspace-egress.ts";
+import type {
+  repeatedReason,
+  throughEgress,
+  utf8,
+  windowHeld,
+  holdSilent,
+} from "../../.harness/workspace-egress.ts";
 
 type Link = NonNullable<ReturnType<typeof parseLink>>;
 
@@ -248,7 +257,64 @@ declare namespace proxyAnswer {
   >;
 }
 
-export const serve = (link: Link, port: number, scheme: "http" | "https", host = "0.0.0.0") =>
+/** The window in which this VM's connections go end to end (devcontainer.ts, building). */
+export const END_TO_END = "/run/desolate/end-to-end.sock";
+
+/** The window at `socket`: open while anything holds a connection to it, each told when it is
+ *  counted. A holder that ends, by a crash too, has its connection closed by the kernel: the
+ *  window cannot be left open. Anything in the VM may hold it: the most that costs is that
+ *  nothing is put in. */
+export const windowAt = (socket: string) => {
+  let holders = 0;
+  fs.rmSync(socket, { force: true });
+  const server = createServer((holder) => {
+    holders++;
+    holder.on("error", () => holder.destroy());
+    holder.on("close", () => holders--);
+    holder.resume();
+    holder.write("open\n");
+  }).listen(socket, () => fs.chmodSync(socket, 0o666));
+  return { open: () => holders > 0, server };
+};
+
+/** The window at `socket` held, once counted, until the answer is destroyed; null if nothing
+ *  counts it within `ms` (a relay not yet listening, or something else listening there). */
+export const holdWindow = (socket: string, ms = 10_000) =>
+  new Promise<Socket | null>((resolve) => {
+    const held = connect(socket);
+    held.setTimeout(ms, () => held.destroy());
+    held.once("data", () => (held.setTimeout(0), resolve(held)));
+    held.on("error", () => resolve(null));
+    held.on("close", () => resolve(null));
+  });
+
+declare namespace holdWindow {
+  /** what listens there and never counts it is let go within the bound */
+  export type Silent = Expect<
+    Invoke<typeof holdSilent, [holdWindow: typeof holdWindow]>,
+    "=",
+    null
+  >;
+}
+
+declare namespace windowAt {
+  /** shut until held, open as soon as a hold is answered, and still open while a second holder
+   *  remains; shut again once that one is killed (no code of its own runs to close it); anyone
+   *  in the VM may hold it */
+  export type Held = Expect<
+    Invoke<typeof windowHeld, [windowAt: typeof windowAt, holdWindow: typeof holdWindow]>,
+    "=",
+    { before: false; held: true; oneLetGo: true; killed: false; mode: "666" }
+  >;
+}
+
+export const serve = (
+  link: Link,
+  port: number,
+  scheme: "http" | "https",
+  host = "0.0.0.0",
+  endToEnd = () => false,
+) =>
   createServer(async (client) => {
     client.on("error", () => client.destroy());
     const { sniffed, head } = await sniffSocket(client, 5000);
@@ -287,7 +353,8 @@ export const serve = (link: Link, port: number, scheme: "http" | "https", host =
     );
     upstream.on("close", close);
     client.on("close", close);
-    upstream.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+    const ask = endToEnd() ? "X-Desolate-End-To-End: yes\r\n" : "";
+    upstream.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${ask}\r\n`);
     const onAnswer = (chunk: Buffer) => {
       answer = Buffer.concat([answer, chunk]);
       const read = proxyAnswer(answer);
@@ -349,6 +416,24 @@ declare namespace serve {
     "matches",
     {
       proxyAsked: "CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n";
+      client: "the destination's answer";
+    }
+  >;
+  /** while the window is open, the proxy is asked to leave the connection end to end */
+  export type EndToEnd = Expect<
+    Invoke<
+      typeof throughEgress,
+      [
+        serve: typeof serve,
+        scheme: "https",
+        sent: { tls: "github.com" },
+        proxy: "HTTP/1.1 200 Connection established\r\n\r\n",
+        endToEnd: true,
+      ]
+    >,
+    "matches",
+    {
+      proxyAsked: "CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\nX-Desolate-End-To-End: yes\r\n\r\n";
       client: "the destination's answer";
     }
   >;
@@ -437,8 +522,9 @@ declare namespace serve {
 const main = (address: string) => {
   const link = parseLink(address);
   if (!link) throw new Error(`egress: '${address}' is not a link address`);
-  serve(link, 15080, "http");
-  serve(link, 15443, "https");
+  const window = windowAt(END_TO_END);
+  serve(link, 15080, "http", "0.0.0.0", window.open);
+  serve(link, 15443, "https", "0.0.0.0", window.open);
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))

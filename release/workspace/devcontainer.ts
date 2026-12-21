@@ -48,8 +48,10 @@ import { over, PORTS } from "../shared/limits.ts";
 import { devHostname } from "../shared/names.ts";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, sleep } from "../shared/run.ts";
+import type { RunResult } from "../shared/run.ts";
 import { printable } from "../shared/text.ts";
 import { urlRules } from "./git-urls.ts";
+import { END_TO_END, holdWindow } from "./net/egress.ts";
 import { requester, saying } from "../shared/step.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type {
@@ -59,7 +61,7 @@ import type {
   Table,
   TempDir,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
-import type { specWithSettingsOf } from "../.harness/workspace-files.ts";
+import type { specWithSettingsOf, upRecorded } from "../.harness/workspace-files.ts";
 
 export const STATE = "/run/desolate/devcontainer.json";
 export type State =
@@ -790,6 +792,94 @@ const DOCKER_WAIT_MS = 90_000;
  *  and one stuck on a prompt is the usual reason for silence. */
 const UP_QUIET_MS = 3_600_000;
 
+type UpResult = {
+  outcome?: string;
+  containerId?: string;
+  remoteUser?: string;
+  remoteWorkspaceFolder?: string;
+  message?: string;
+  description?: string;
+};
+
+/** The CLI's result: the last line of its stdout, as JSON; {} when there is none. */
+const resultOf = (stdout: string): UpResult => {
+  try {
+    return JSON.parse(stdout.trim().split("\n").pop() ?? "{}");
+  } catch {
+    return {};
+  }
+};
+
+/** `devcontainer up` inside the window `hold` gives (net/egress.ts), in which the VM's
+ *  connections go end to end to a host whose secrets are all header-confined (proxy.ts,
+ *  routeOf): a build trusts no CA of the domain's (docker-outside-of-docker's feature failed
+ *  "SSL certificate problem" on github.com, a secret's host). Inside it run all of `up` but
+ *  the project's later commands: initializeCommand (on the VM: `up` runs it whatever
+ *  --skip-post-create says), each image's pull and build (features, Dockerfile steps; for
+ *  compose, every service's), and the container's start, compose's services and their
+ *  entrypoints with it. A connection opened then stays end to end until it ends. (Only `up`
+ *  takes --override-config, and it builds the features image again whatever `devcontainer
+ *  build` left, so a window around a build alone would not cover it.) onCreateCommand to
+ *  postAttachCommand run once the window has closed, however `up` ended. The result is up's,
+ *  the commands' outcome over it. */
+export const upThenCommands = async (
+  cli: (verb: "up" | "run-user-commands", more: string[]) => Promise<RunResult>,
+  hold: () => Promise<{ destroy: () => void } | null>,
+  more: string[],
+): Promise<{ code: number; log: string; result: UpResult }> => {
+  const window = await hold();
+  const unheld = window
+    ? ""
+    : "the build window could not be held: builds reach secrets' hosts through the proxy\n";
+  const made = await cli("up", [...more, "--skip-post-create"]).finally(() => window?.destroy());
+  const built = resultOf(made.stdout);
+  if (made.code !== 0 || built.outcome !== "success" || !built.containerId)
+    return { code: made.code, log: `${unheld}${made.stderr}\n${made.stdout}`, result: built };
+  const commands = await cli("run-user-commands", ["--container-id", built.containerId]);
+  return {
+    code: commands.code,
+    log: `${unheld}${made.stderr}\n${made.stdout}\n${commands.stderr}\n${commands.stdout}`,
+    result: { ...built, ...resultOf(commands.stdout) },
+  };
+};
+
+declare namespace upThenCommands {
+  /** the image is built with the window held, and the project's commands run once it is let
+   *  go; an up that throws lets it go too, and nothing more is run; a window that could not be
+   *  held is said first in the log */
+  export type InOrder = Table<
+    typeof upRecorded,
+    [
+      [
+        args: [upThenCommands: typeof upThenCommands, how: "held"],
+        expected: {
+          said: [
+            "hold",
+            "up --skip-post-create (held)",
+            "let go",
+            "run-user-commands --container-id c1",
+          ];
+          code: 0;
+          result: { outcome: "success"; containerId: "c1"; result: "done" };
+          log: "";
+        },
+      ],
+      [
+        args: [upThenCommands: typeof upThenCommands, how: "throws"],
+        expected: { said: ["hold", "up --skip-post-create (held)", "let go"]; code: "threw" },
+      ],
+      [
+        args: [upThenCommands: typeof upThenCommands, how: "unheld"],
+        cond: "matches",
+        expected: {
+          said: ["hold", "up --skip-post-create", "run-user-commands --container-id c1"];
+          log: "the build window could not be held: builds reach secrets' hosts through the proxy";
+        },
+      ],
+    ]
+  >;
+}
+
 /** The last words of a `devcontainer up` that failed, from its log (the CLI's stderr, then its
  *  stdout), as one line, or undefined. The CLI's own error quotes the command that failed
  *  (`docker buildx build ...`), which says nothing; the reason is what that command printed.
@@ -1095,41 +1185,31 @@ const main = async () => {
     path.basename(config).startsWith(".") ? ".devcontainer-lock.json" : "devcontainer-lock.json",
   );
   const noLockfile = fs.existsSync(lockfile) ? [] : ["--no-lockfile"];
-  const up = await saying(
+  const { code, log, result } = await saying(
     `bringing up the devcontainer of ${checkout.repo} (its image, its features, its own commands)`,
     () =>
-      run(
-        "devcontainer",
-        [
-          "up",
-          "--workspace-folder",
-          checkout.path,
-          "--config",
-          config,
-          "--override-config",
-          override,
-          ...noLockfile,
-          ...(changed ? ["--remove-existing-container"] : []),
-        ],
-        { idleMs: UP_QUIET_MS, signal: gone, env: { ...process.env, DOCKER_BUILDKIT: "1" } },
+      upThenCommands(
+        (verb, more) =>
+          run(
+            "devcontainer",
+            [
+              verb,
+              "--workspace-folder",
+              checkout.path,
+              "--config",
+              config,
+              "--override-config",
+              override,
+              ...more,
+            ],
+            { idleMs: UP_QUIET_MS, signal: gone, env: { ...process.env, DOCKER_BUILDKIT: "1" } },
+          ),
+        () => holdWindow(END_TO_END),
+        [...noLockfile, ...(changed ? ["--remove-existing-container"] : [])],
       ),
   );
-  const log = `${up.stderr}\n${up.stdout}`;
   fs.writeFileSync(path.join(dir, "up.log"), log);
-  let result: {
-    outcome?: string;
-    containerId?: string;
-    remoteUser?: string;
-    remoteWorkspaceFolder?: string;
-    message?: string;
-    description?: string;
-  } = {};
-  try {
-    result = JSON.parse(up.stdout.trim().split("\n").pop() ?? "{}");
-  } catch {
-    /* no result line */
-  }
-  if (up.code !== 0 || result.outcome !== "success" || !result.containerId) {
+  if (code !== 0 || result.outcome !== "success" || !result.containerId) {
     return done({
       state: "failed",
       why: upFailed(result, log, `${plan.domain}/${plan.workspace}`, `${dir}/up.log`),

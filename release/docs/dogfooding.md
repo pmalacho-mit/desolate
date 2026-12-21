@@ -85,9 +85,9 @@ workspace, the network rules, upgrading with `git pull` and `desolate bootstrap`
 - **Only ports 80 and 443 reach the network from a workspace.** A registry on another port
   (`:5000`), ssh to a forge, or a database outside cannot be reached at all.
 - **A private registry during an image build** (its token a desolate secret, used by a
-  Dockerfile's `npm install` or a devcontainer feature) fails TLS: the build container does
-  not trust the domain's certificate. Do that install in `postCreateCommand` instead. Public
-  registries need nothing: their TLS is never opened.
+  Dockerfile's `npm install` or a devcontainer feature) gets the token's name, not its value:
+  a build goes end to end, and nothing is put in (or fails TLS, for a secret set
+  `--anywhere`). Do that install in `postCreateCommand` instead.
 - **A repository whose devcontainer uses Docker Compose with a service that is not glibc**
   (Alpine) gets no port forwarding and no editor inside that service.
 - **One workspace can slow the whole stack.** The root VM and the Mac's daemon serve every

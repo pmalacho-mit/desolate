@@ -504,6 +504,8 @@ type Entry = {
   verdict: string;
   reason?: string;
   secrets?: string[];
+  /** a secret's host: through the secrets proxy, or end to end (root/proxy/proxy.ts, routeOf) */
+  via?: string;
 };
 
 /** `desolate net log [<domain>] [--last <n>] [--json]`: the last of what each workspace asked
@@ -531,7 +533,7 @@ export const netLog = async (
     );
   for (const e of log.items)
     out(
-      `${e.time}  domain=${e.domain} workspace=${e.workspace ?? "?"}  ${e.verdict}  ${String(e.host).replace(/[^\x21-\x7e]/g, "?")}:${e.port ?? "?"}${Array.isArray(e.secrets) ? `  [${e.secrets.join(", ").replace(/[^\x21-\x7e ]/g, "?")}]` : ""}${e.reason ? `  (${printable(e.reason)})` : ""}`,
+      `${e.time}  domain=${e.domain} workspace=${e.workspace ?? "?"}  ${e.verdict}  ${String(e.host).replace(/[^\x21-\x7e]/g, "?")}:${e.port ?? "?"}${e.via ? `  via ${printable(e.via, 20)}` : ""}${Array.isArray(e.secrets) ? `  [${e.secrets.join(", ").replace(/[^\x21-\x7e ]/g, "?")}]` : ""}${e.reason ? `  (${printable(e.reason)})` : ""}`,
     );
 };
 

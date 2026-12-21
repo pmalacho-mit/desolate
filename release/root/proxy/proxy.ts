@@ -18,7 +18,7 @@
 // secrets proxy (secrets.ts, secrets_addon.py), with the name and the ADDRESS checked here:
 // that proxy terminates TLS for that name only, substitutes placeholders, and connects to
 // that address, never resolving again. Every other connection stays end-to-end TLS between
-// the workspace and the real server.
+// the workspace and the real server, and so does one the workspace asks to that may (routeOf).
 import { lookup } from "node:dns/promises";
 import * as fs from "node:fs";
 import { connect, createServer, isIP } from "node:net";
@@ -210,6 +210,99 @@ export const addressRefusal = (rules: Policy, host: string, address: string): st
 export const viaSecretsProxy = (port: number, host: string, secrets: Running | null): boolean =>
   secrets !== null && port === 443 && hostAllowed(host, secrets.hosts);
 
+/** Whether the workspace asked for this connection end to end, a secret's host too: its relay
+ *  asks while the VM builds an image (workspace/net/egress.ts). Anything in the VM may ask
+ *  (routeOf says what is granted). */
+export const endToEndAsked = (head: string): boolean =>
+  /\r\nX-Desolate-End-To-End: yes\r\n/i.test(head.slice(0, head.indexOf("\r\n\r\n") + 2));
+
+declare namespace endToEndAsked {
+  /** asked by the header the relay writes; not with another answer, nor by the words only
+   *  after the head (the workspace's own bytes) */
+  export type Cases = Table<
+    typeof endToEndAsked,
+    [
+      [
+        args: [head: "CONNECT a.io:443 HTTP/1.1\r\nX-Desolate-End-To-End: yes\r\n\r\n"],
+        expected: true,
+      ],
+      [
+        args: [head: "CONNECT a.io:443 HTTP/1.1\r\nX-Desolate-End-To-End: no\r\n\r\n"],
+        expected: false,
+      ],
+      [
+        args: [head: "CONNECT a.io:443 HTTP/1.1\r\n\r\nX-Desolate-End-To-End: yes\r\n\r\n"],
+        expected: false,
+      ],
+    ]
+  >;
+}
+
+/** How a connection goes: through the secrets proxy to a host a secret names (viaSecretsProxy),
+ *  or end to end when the workspace asked (endToEndAsked) and every secret of that host is
+ *  put in only in its headers. End to end, nothing is put in and nothing taken out of what
+ *  comes back (SCRUB): a value a secret put anywhere in a request was stored by the host (a
+ *  gist) and could be read back whole, so such a host is never end to end. A host that keeps
+ *  a request's headers and shows them later hands a header-confined value back the same way,
+ *  in the window: that is what an ask costs, beside the substitution. */
+export const routeOf = (
+  port: number,
+  host: string,
+  secrets: Running | null,
+  head: string,
+): { via?: "secrets" | "end-to-end"; reason?: string } => {
+  if (!viaSecretsProxy(port, host, secrets)) return {};
+  if (!endToEndAsked(head)) return { via: "secrets" };
+  // A record without the list (written before it was kept) is read as the worst case.
+  const anywhere = (secrets!.anywhere ?? [{ name: "(unknown)", hosts: [host] }]).find((s) =>
+    hostAllowed(host, s.hosts),
+  );
+  return anywhere
+    ? {
+        via: "secrets",
+        reason: `end to end was asked, and ${anywhere.name} is put in anywhere in a request to ${host}: only through the secrets proxy is its value taken out of what comes back`,
+      }
+    : { via: "end-to-end" };
+};
+
+declare namespace routeOf {
+  type Running = {
+    port: 22000;
+    pid: 4242;
+    hosts: ["api.example.test", "gist.example.test"];
+    anywhere: [{ name: "MYAPP-GIST-KEY"; hosts: ["gist.example.test"] }];
+  };
+  type Asked = "CONNECT x:443 HTTP/1.1\r\nX-Desolate-End-To-End: yes\r\n\r\n";
+  /** asked, a host whose secrets are all header-confined goes end to end; one a secret is put
+   *  in anywhere for stays through the secrets proxy, and says why; not asked, through it */
+  export type Routes = Table<
+    typeof routeOf,
+    [
+      [
+        args: [port: 443, host: "api.example.test", secrets: Running, head: Asked],
+        expected: { via: "end-to-end" },
+      ],
+      [
+        args: [port: 443, host: "gist.example.test", secrets: Running, head: Asked],
+        expected: {
+          via: "secrets";
+          reason: "end to end was asked, and MYAPP-GIST-KEY is put in anywhere in a request to gist.example.test: only through the secrets proxy is its value taken out of what comes back";
+        },
+      ],
+      [
+        args: [
+          port: 443,
+          host: "api.example.test",
+          secrets: Running,
+          head: "CONNECT x:443 HTTP/1.1\r\n\r\n",
+        ],
+        expected: { via: "secrets" },
+      ],
+      [args: [port: 443, host: "other.example", secrets: Running, head: Asked], expected: {}],
+    ]
+  >;
+}
+
 /** What the secrets proxy is told, before the workspace's own bytes: the ADDRESS checked
  *  here (it connects there and never resolves again), and in headers the workspace cannot
  *  set, which workspace it is, the name it asked for, and the domain's token. */
@@ -299,7 +392,12 @@ declare namespace addressRefusal {
 
 declare namespace viaSecretsProxy {
   // The domain's secrets proxy, running, for the hosts its secrets name.
-  type Running = { port: 22000; pid: 4242; hosts: ["api.openai.com", "*.anthropic.com"] };
+  type Running = {
+    port: 22000;
+    pid: 4242;
+    hosts: ["api.openai.com", "*.anthropic.com"];
+    anywhere: [];
+  };
   /** to 443 of a host a secret names: through the secrets proxy, where the name is swapped
    *  for the value
    *  @principle P3
@@ -410,7 +508,8 @@ const handle = async (client: Socket, head: string) => {
   // placeholder must never reach such a host as if it were the value (P6).
   const secrets =
     port === 443 ? readPlainJson<Running | null>(`${DOMAIN_DIR}/secrets-proxy.json`, null) : null;
-  const viaSecrets = viaSecretsProxy(port, host, secrets);
+  const route = routeOf(port, host, secrets, head);
+  const viaSecrets = route.via === "secrets";
   // And only to a secrets proxy that is this domain's: the same user as this process is what
   // listens on that port (a port is anyone's to take first).
   const notOurs = viaSecrets
@@ -440,7 +539,7 @@ const handle = async (client: Socket, head: string) => {
       upstream.write(first);
       client.resume();
     }
-    audit({ host, port, address, verdict: "allowed", ...(viaSecrets ? { via: "secrets" } : {}) });
+    audit({ host, port, address, verdict: "allowed", ...route });
     client.pipe(upstream);
     upstream.pipe(client);
   };

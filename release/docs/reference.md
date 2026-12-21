@@ -417,13 +417,22 @@ and a service on the Mac you name for its domain (below).
   1/256 of the root VM's disk (`DESOLATE_PROXY_AUDIT_MIB`), the oldest let go first.
 - **That CA is trusted in the VM and in the devcontainer** (the VM's bundle, and
   `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and
-  `GIT_SSL_CAINFO` pointed at it), **not in a container building an image.** So a build step
-  that talks to a secret's host (a private registry whose token is a desolate secret, used by
-  `npm install` in a Dockerfile or by a devcontainer feature) fails TLS. Do that install in
-  the devcontainer's `postCreateCommand` instead, which runs in the container that trusts it.
-  Trusting the CA in image builds too is v2 code ([`release/proxy/container/`](https://github.com/pmalacho-mit/desolate/tree/4f32c77/release/proxy/container)
-  at `4f32c77`), worth porting when
-  someone needs a private registry during a build, and not before.
+  `GIT_SSL_CAINFO` pointed at it), not in a container building an image. So while a
+  workspace brings up its devcontainer, its connections stay end to end, under the domain's
+  network rules as ever, to a secret's host too when every secret of that host is
+  header-confined (`--headers`): a feature downloads from github.com whatever such secrets
+  the domain has there. That window is all of `devcontainer up` before the project's own
+  commands: `initializeCommand` (on the VM), each image's pull and build (features,
+  Dockerfile steps; with compose, every service's), and the containers' start with their
+  entrypoints; a connection opened then stays end to end until it ends. Nothing is put in
+  there, so a step that needs a secret's value (a private registry whose token is a desolate
+  secret) gets its name: do that in `postCreateCommand`, which runs after the window, with
+  names put in again. A host of a secret set `--anywhere` is never end to end: its values
+  are taken out of what comes back only through the secrets proxy, so a build step that
+  talks to it fails TLS. End to end, nothing is taken out either: a host that keeps a
+  request's headers and shows them later can hand a header-confined secret's value back to
+  anything that reads them in that window. `desolate net log` says `via end-to-end` for each
+  such connection.
 
 **Git in a workspace.** Ordinary git, with what a workspace cannot do handled for it. Each
 clone's `origin` is two small git remote helpers (`workspace/git-remote-desolate-mirror` and
@@ -544,8 +553,9 @@ workspace for three reasons, and the log tells them apart.
 - **The build could not reach a host.** Images, features and what their scripts download
   all leave through the domain's proxy: ports 80 and 443, by name. Under `net enforce` each
   host has to be on the list: `desolate net log <domain>` shows what was refused, and
-  `desolate domain <d> net recommend` prints the `net allow` lines. A build step that talks
-  to a secret's host fails TLS (above): do that install in `postCreateCommand`.
+  `desolate domain <d> net recommend` prints the `net allow` lines. A build step gets a
+  secret's name, never its value (above): an install that needs it goes in
+  `postCreateCommand`.
 
 **Secrets.** A workspace never holds a secret's value. It holds the name
 (`export OPENAI_API_KEY=MYAPP-OPENAI-KEY`), and the root puts the value in its place on the

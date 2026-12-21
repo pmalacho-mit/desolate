@@ -34,6 +34,9 @@ if (!fs.existsSync(cert))
     { stdio: "ignore" },
   );
 fs.chmodSync(cert, 0o644);
+/** What /remember was last sent as its Authorization, which /recall says back: a service that
+ *  stores what it is sent and shows it later (a gist). */
+let remembered = "";
 const handler =
   (scheme: string) => (request: http.IncomingMessage, response: http.ServerResponse) => {
     // A body is counted and hashed, not kept: a test sends some of hundreds of MiB. Its first
@@ -77,10 +80,14 @@ const handler =
         };
         return more();
       }
+      if (request.url?.startsWith("/remember"))
+        remembered = String(request.headers.authorization ?? "");
       // /echo says back what it was sent, as an API that reflects its input would.
       const echo = request.url?.startsWith("/echo")
         ? ` authorization=${request.headers.authorization ?? ""}`
-        : "";
+        : request.url?.startsWith("/recall")
+          ? ` recalled=${remembered}`
+          : "";
       if (echo) response.setHeader("x-echo", String(request.headers.authorization ?? ""));
       response.end(`upstream ${scheme} host=${request.headers.host} path=${request.url}${echo}\n`);
     });

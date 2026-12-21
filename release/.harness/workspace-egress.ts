@@ -4,6 +4,8 @@
 // 200, it is the destination too, which answers "the destination's answer" to what it is sent.
 // The relay listens on a loopback port of the test's own. `serve` is handed in, so the
 // module under test is the test's own copy. Nothing leaves the machine.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import type { AddressInfo } from "node:net";
@@ -15,13 +17,15 @@ type Serve = (
   port: number,
   scheme: "http" | "https",
   host?: string,
+  endToEnd?: () => boolean,
 ) => net.Server;
 export type Seen = { proxyAsked: string | null; destinationGot: string | null; client: string };
 
 let made = 0;
 
 /** `sent`: an HTTP request as text, or a TLS ClientHello naming that server (null: none).
- *  `proxy`: its answer to the CONNECT, or null for no proxy at all.
+ *  `proxy`: its answer to the CONNECT, or null for no proxy at all. `endToEnd`: the window
+ *  (egress.ts, windowAt) open.
  *  @standsIn release/root/proxy/proxy.ts (the workspace's proxy, at the link's other end)
  *  @realIn T2 05-egress, "the relay inside the workspace is not the boundary: without it, the proxy still decides" */
 export const throughEgress = async (
@@ -29,6 +33,7 @@ export const throughEgress = async (
   scheme: "http" | "https",
   sent: string | { tls: string | null },
   proxy: string | null,
+  endToEnd = false,
 ): Promise<Seen> => {
   const file = path.join(process.env.DESOLATE_HOME!, `egress-${process.pid}-${made++}.sock`);
   let proxyAsked: string | null = null;
@@ -55,7 +60,7 @@ export const throughEgress = async (
           conn.on("data", onData);
         });
   if (stand) await new Promise<void>((resolve) => stand.listen(file, resolve));
-  const relay = serve({ unix: file }, 0, scheme, "127.0.0.1");
+  const relay = serve({ unix: file }, 0, scheme, "127.0.0.1", () => endToEnd);
   await new Promise<void>((resolve) =>
     relay.listening ? resolve() : relay.once("listening", () => resolve()),
   );
@@ -86,3 +91,58 @@ export const repeatedReason = (length: number) =>
     `HTTP/1.1 403 Forbidden\r\nX-Desolate-Reason: ${"x".repeat(length)}\r\n\r\n`,
     "latin1",
   );
+
+type Window = (socket: string) => { open: () => boolean; server: net.Server };
+
+/** egress.ts's window: held by `holdWindow`, and by a program of its own that is then killed
+ *  (SIGKILL: no code of its own runs to close it, as a crashed devcontainer.ts would not).
+ *  Whether it is open before, as soon as `holdWindow` answers, once that hold is let go with
+ *  the program still holding, and once the program is killed; and its socket's mode. */
+export const windowHeld = async (
+  windowAt: Window,
+  holdWindow: (socket: string) => Promise<net.Socket | null>,
+) => {
+  const file = path.join(process.env.DESOLATE_HOME!, `window-${process.pid}-${made++}.sock`);
+  const window = windowAt(file);
+  await once(window.server, "listening"); // after windowAt's own listener, which sets the mode
+  const before = window.open();
+  const closes: Promise<void>[] = [];
+  window.server.on("connection", (socket) =>
+    closes.push(new Promise<void>((done) => socket.once("close", () => done()))),
+  );
+  const hold = await holdWindow(file);
+  const held = hold !== null && window.open();
+  const counted = new Promise<void>((resolve) => window.server.once("connection", () => resolve()));
+  const program = spawn(
+    process.execPath,
+    ["-e", `require("net").connect(${JSON.stringify(file)}); setInterval(() => {}, 1e6)`],
+    { stdio: "ignore" },
+  );
+  await counted;
+  hold?.destroy();
+  await closes[0];
+  const oneLetGo = window.open();
+  program.kill("SIGKILL");
+  await closes[1];
+  const killed = window.open();
+  const mode = (fs.statSync(file).mode & 0o777).toString(8);
+  window.server.close();
+  fs.rmSync(file, { force: true });
+  return { before, held, oneLetGo, killed, mode };
+};
+
+/** `holdWindow` against a listener that takes the connection and never says it is counted,
+ *  with a bound of 50 ms: what it answers. */
+export const holdSilent = async (
+  holdWindow: (socket: string, ms?: number) => Promise<net.Socket | null>,
+) => {
+  const file = path.join(process.env.DESOLATE_HOME!, `silent-${process.pid}-${made++}.sock`);
+  const server = net.createServer(() => {}).listen(file);
+  await once(server, "listening");
+  try {
+    return await holdWindow(file, 50);
+  } finally {
+    server.close();
+    fs.rmSync(file, { force: true });
+  }
+};

@@ -69,7 +69,37 @@ export const HELD_MIB = define({
   why: "How much of one request or response a domain's secrets proxy holds in the root VM's memory to put a secret in or take one out; past it a body streams, and a request past it that names a secret is refused. A domain may set its own: desolate domain <d> net hold <size>.",
 });
 type Store = { domain: string; secrets: Record<string, Omit<Indexed, "name">> };
-export type Running = { port: number; pid: number; hosts: string[] };
+export type Running = { port: number; pid: number } & ReturnType<typeof routed>;
+
+/** What proxy.ts routes a domain's connections by: every secret's hosts, and the secrets put
+ *  in anywhere in a request (no `headers`), whose hosts stay through the secrets proxy even
+ *  when a workspace asks for end to end (proxy.ts, routeOf). */
+export const routed = (secrets: Store["secrets"]) => ({
+  hosts: [...new Set(Object.values(secrets).flatMap((s) => s.hosts))].sort(),
+  anywhere: Object.entries(secrets)
+    .filter(([, s]) => !s.headers)
+    .map(([name, s]) => ({ name, hosts: s.hosts })),
+});
+
+declare namespace routed {
+  /** each host once; only the secret without headers works anywhere */
+  export type Hosts = Expect<
+    Invoke<
+      typeof routed,
+      [
+        secrets: {
+          "MYAPP-API-KEY": { hosts: ["b.example", "a.example"]; headers: ["authorization"] };
+          "MYAPP-GIST-KEY": { hosts: ["a.example"] };
+        },
+      ]
+    >,
+    "=",
+    {
+      hosts: ["a.example", "b.example"];
+      anywhere: [{ name: "MYAPP-GIST-KEY"; hosts: ["a.example"] }];
+    }
+  >;
+}
 
 // The values are root's (secret-store.ts); this user reads the index: names, hosts,
 // headers, switches.
@@ -286,9 +316,9 @@ const writeText = (file: string, text: string) => {
 
 /** The domain's secrets proxy: running if the domain has a secret, stopped if it has none. */
 export const ensure = async (domain: string): Promise<Running | null> => {
-  const hosts = [...new Set(Object.values(store(domain).secrets).flatMap((s) => s.hosts))].sort();
+  const route = routed(store(domain).secrets);
   const existing = readJson<Running | null>(runningFile(domain), null);
-  if (hosts.length === 0) {
+  if (route.hosts.length === 0) {
     if (existing && alive(existing.pid) && !(await free(existing.port)))
       stopProxy(domain, existing.pid);
     fs.rmSync(runningFile(domain), { force: true });
@@ -304,10 +334,11 @@ export const ensure = async (domain: string): Promise<Running | null> => {
     listenerUid(existing.port) === proxyUid(domain)
   ) {
     // The addon reloads the store by itself; the hosts are what proxy.ts routes by.
-    if (existing.hosts.join() !== hosts.join())
-      writeJson(runningFile(domain), { ...existing, hosts }, 0o640);
+    const running = { port: existing.port, pid: existing.pid, ...route };
+    if (JSON.stringify(running) !== JSON.stringify(existing))
+      writeJson(runningFile(domain), running, 0o640);
     publish(domain);
-    return { ...existing, hosts };
+    return running;
   }
   if (!fs.existsSync(MITMDUMP))
     refuse(
@@ -350,7 +381,7 @@ export const ensure = async (domain: string): Promise<Running | null> => {
       `the port chosen for ${domain}'s secrets proxy (${port}) was taken by another user first; nothing was recorded. Try again`,
     );
   }
-  const running = { port, pid: child.pid!, hosts };
+  const running = { port, pid: child.pid!, ...route };
   writeJson(runningFile(domain), running, 0o640);
   publish(domain);
   return running;

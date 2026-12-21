@@ -592,6 +592,82 @@ describe("T2 phase 4: a domain's secrets", () => {
     );
   });
 
+  /** `script` run in dev/w1 while a program there holds the build window (as devcontainer.ts
+   *  does: a connection, counted when the relay answers its first line), then `after` once that
+   *  program was killed. */
+  const inWindow = (script: string, after = "") =>
+    inWs(
+      "dev/w1",
+      [
+        "rm -f /tmp/held && mkfifo /tmp/held",
+        `node -e 'require("net").connect("/run/desolate/end-to-end.sock").once("data", () => console.log("held")); setInterval(() => {}, 1e6)' >/tmp/held & holder=$!`,
+        "read -r line </tmp/held",
+        script,
+        "kill -9 $holder; wait $holder 2>/dev/null; echo",
+        after,
+      ].join("\n"),
+    );
+
+  it("the build window leaves a host end to end only when its every secret is header-confined: a value a secret put anywhere, stored by its host, never comes back (control: header-confined, end to end; and the window closes when its holder is killed)", () => {
+    stack.step("the build window");
+    // MYAPP-TOKEN-TWO is put in anywhere on *.example.test: its value, stored there...
+    curl("dev/w1", "https://api.example.test/remember -H 'Authorization: Bearer MYAPP-TOKEN-TWO'");
+    assert.equal(last().authorization, `Bearer ${TOKEN}`);
+    const scrubbed = curl("dev/w1", "https://api.example.test/recall").stdout;
+    assert.match(scrubbed, /recalled=Bearer MYAPP-TOKEN-TWO$/m, "the control: read back, the name");
+    // ...is read back, with the window held, still as its name: the host stayed through the
+    // secrets proxy (whose certificate the system store trusts, and upstream.crt alone would not).
+    const recalled = inWindow("curl -sS -m 20 https://api.example.test/recall").stdout;
+    assert.match(recalled, /recalled=Bearer MYAPP-TOKEN-TWO$/m);
+    assert.doesNotMatch(recalled, new RegExp(TOKEN));
+    assert.ok(
+      log("dev").some(
+        (e) =>
+          e.via === "secrets" &&
+          /end to end was asked, and MYAPP-TOKEN-TWO is put in anywhere/.test(e.reason ?? ""),
+      ),
+      "the ask that was not granted is on record, with why",
+    );
+    // With only a header-confined secret on the host, the window is granted.
+    assert.equal(stack.quiet("domain", "dev", "secret", "rm", "MYAPP-TOKEN-TWO").code, 0);
+    const window = inWindow(
+      "curl -sS -m 20 --cacert /workspaces/upstream.crt https://api.example.test/window -H 'Authorization: Bearer MYAPP-API-KEY'",
+      "curl -sS -m 20 https://api.example.test/closed -H 'Authorization: Bearer MYAPP-API-KEY'",
+    );
+    assert.match(
+      window.stdout,
+      /^upstream https host=api\.example\.test path=\/window$/m,
+      "end to end, with the upstream's own certificate",
+    );
+    const [held, closed] = upstream().slice(-2);
+    assert.deepEqual(
+      [held?.path, held?.authorization, closed?.path, closed?.authorization],
+      ["/window", "Bearer MYAPP-API-KEY", "/closed", `Bearer ${VALUE}`],
+      "the name went as it is while the window was held, and the value once its holder was killed",
+    );
+    assert.ok(
+      log("dev").some(
+        (e) => e.verdict === "allowed" && e.via === "end-to-end" && e.host === "api.example.test",
+      ),
+      "the connection that went end to end is on record as such",
+    );
+    assert.equal(
+      withStdin(
+        `${TOKEN}\n`,
+        "domain",
+        "dev",
+        "secret",
+        "set",
+        "MYAPP-TOKEN-TWO",
+        "--hosts",
+        "*.example.test",
+        "--anywhere",
+      ).code,
+      0,
+      "as it was, for what follows",
+    );
+  });
+
   it("a .env imported: its API keys become secrets, what the app uses itself stays, its .env holds names, and no value is ever printed", () => {
     stack.step("import a .env");
     const file = path.join(stack.work, "project.env");
