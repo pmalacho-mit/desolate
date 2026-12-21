@@ -167,7 +167,7 @@ createServer((req, res) => {
     let text = "";
     req.on("data", (chunk: Buffer) => (text += chunk));
     req.on("end", () => {
-      const [status, answer] = lineAsked(JSON.parse(text || "null"));
+      const [status, answer] = lineAsked(text);
       send(res, status, TYPES[".json"]!, JSON.stringify(answer));
     });
     return;

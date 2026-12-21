@@ -1658,7 +1658,7 @@ declare namespace push {
  *  facts (every VM's state and ports, a few kilobytes each) or an issue's text (64 KiB,
  *  shared/issues.ts), and 256 KiB is four of the larger. */
 const BODY_BYTES = 256 * 1024;
-const body = (req: IncomingMessage): Promise<unknown> =>
+const body = (req: IncomingMessage, as: "json" | "text" = "json"): Promise<unknown> =>
   new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -1677,7 +1677,7 @@ const body = (req: IncomingMessage): Promise<unknown> =>
     req.on("end", () => {
       try {
         const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text ? JSON.parse(text) : {});
+        resolve(as === "text" ? text : text ? JSON.parse(text) : {});
       } catch (error) {
         reject(error as Error);
       }
@@ -1882,7 +1882,8 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
   }
   if (req.method === "POST" && url.pathname === "/commands/line") {
     const { lineAsked } = await import("../shared/commands.ts");
-    const [status, answer] = lineAsked(await body(req));
+    // Its text, read as lineAsked reads it: a body that is not JSON is a bad request.
+    const [status, answer] = lineAsked((await body(req, "text")) as string);
     return json(res, status, answer);
   }
   if (req.method === "GET" && url.pathname === "/events") {

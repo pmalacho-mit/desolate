@@ -95,7 +95,7 @@ describe("T1 every command has a schema", () => {
 describe("T1 the Commands page's script", () => {
   /** commands.js in a page of stand-ins: every element, event and request answers with another
    *  stand-in, and a request never ends, so the script loads and waits. */
-  const page = (hash: string) => {
+  const page = (hash: string, line: () => Promise<unknown> = () => new Promise(() => {})) => {
     const anything: unknown = new Proxy(function () {}, {
       get: (_, key) =>
         key === Symbol.iterator
@@ -111,7 +111,8 @@ describe("T1 the Commands page's script", () => {
       window: { desolateKey: { headers: {} }, addEventListener: () => {} },
       document: anything,
       location,
-      fetch: () => new Promise(() => {}),
+      // Only the line is answered: the schemas and the state never come.
+      fetch: (url: string) => (url === "/commands/line" ? line() : new Promise(() => {})),
       CSS: { escape: (s: string) => s },
       Node: function Node() {},
       AbortController,
@@ -130,5 +131,42 @@ describe("T1 the Commands page's script", () => {
     );
     asked("fromHash()");
     assert.equal(asked("chosen && chosen.$id"), "desolate:domain secret copy --all");
+  });
+
+  it("as the form changes, the line shown before is taken away until the new one comes; a failed request leaves nothing to copy", async () => {
+    const shown = `const output = { textContent: "desolate rm 'acme/w'", hidden: false };
+      const needs = { textContent: "" };
+      const copy = { disabled: false };
+      chosen = { $id: "desolate:rm workspace" };
+      const asked = showLine({ querySelectorAll: () => [] }, output, needs, copy);
+      ({ asked, output, needs, copy })`;
+    const waiting = page("")(shown);
+    assert.deepEqual(
+      [waiting.output.textContent, waiting.output.hidden, waiting.copy.disabled],
+      ["", true, true],
+    );
+    // A request that fails, and one answered with what is not JSON (a 500's page).
+    for (const fetch of [
+      () => Promise.reject(new Error("the dashboard did not answer")),
+      () =>
+        Promise.resolve({ status: 500, json: () => Promise.reject(new SyntaxError("not JSON")) }),
+    ]) {
+      const failed = page("", fetch)(shown);
+      await failed.asked;
+      assert.deepEqual([failed.output.textContent, failed.copy.disabled], ["", true]);
+      assert.notEqual(failed.needs.textContent, "");
+    }
+    // The control: an answer with a line shows it, to copy.
+    const answered = page("", () =>
+      Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({ line: "desolate rm 'acme/w'", missing: [] }),
+      }),
+    )(shown);
+    await answered.asked;
+    assert.deepEqual(
+      [answered.output.textContent, answered.copy.disabled],
+      ["desolate rm 'acme/w'", false],
+    );
   });
 });

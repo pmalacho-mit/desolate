@@ -131,22 +131,23 @@ let asking = null;
 const showLine = async (form, output, needs, copy) => {
   if (asking) asking.abort();
   asking = new AbortController();
+  // Until the new line comes, nothing to copy: the one shown was for what the form held before.
+  const none = (why) => {
+    output.textContent = "";
+    output.hidden = true;
+    copy.disabled = true;
+    needs.textContent = why;
+  };
+  none("");
   try {
     const made = await ask("/commands/line", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: idOf(chosen), fields: fieldsOf(form) }), signal: asking.signal });
-    if (made.error) {
-      output.textContent = "";
-      output.hidden = true;
-      needs.textContent = made.error;
-      copy.disabled = true;
-      return;
-    }
+    if (made.error || typeof made.line !== "string") return none(made.error || (made.missing && made.missing.length ? `still needed: ${made.missing.join(", ")}` : ""));
     // No line until it is whole: what is missing is said beside it, never put in it.
-    output.textContent = made.line || "";
-    output.hidden = !made.line;
-    needs.textContent = made.missing.length ? `still needed: ${made.missing.join(", ")}` : "";
-    copy.disabled = !made.line;
+    output.textContent = made.line;
+    output.hidden = false;
+    copy.disabled = false;
   } catch (error) {
-    if (error.name !== "AbortError") needs.textContent = error.message;
+    if (error.name !== "AbortError") none(error.message);
   }
 };
 

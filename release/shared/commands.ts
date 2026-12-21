@@ -13,7 +13,13 @@ import { parseArgs } from "node:util";
 import { EXIT, Refusal } from "./exit.ts";
 import { isRecord } from "./json.ts";
 // In-source tests (suede.nests). Types only: erased when node runs this.
-import type { Expect, Invoke, Table, Throws } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Invoke,
+  Repeat,
+  Table,
+  Throws,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
 
 /** What a value names, said to the person beside its field. The page offers the stack's own
@@ -248,7 +254,7 @@ editor defaults reset
   Puts every editor's default settings back to the ones desolate comes with.
   aka: vscode restore original
 
-exec <workspace> [--checkout <repo>] [--vm] [-- <command>]
+exec <workspace> [--checkout <repo>] [--vm] -- <command>
   = a command in its devcontainer (bash: a shell there)
   Runs a command in a workspace's devcontainer, in its checkout, and gives you its output; bash
   gives you a shell there. --vm runs it in the workspace's VM itself instead, as does a workspace
@@ -1025,38 +1031,52 @@ declare namespace parse {
 /** Control characters, C0, DEL and C1: a newline would end the command line, and an escape
  *  (a bracketed paste's end, ESC[201~) is read by the terminal, not the shell. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/** What makes the line shown another line than the one that runs: the bidi controls, which
+ *  reorder what is shown, and the line and paragraph separators. */
+const UNSEEN = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/;
 
-/** A word as a shell reads it back: bare when nothing in it is special to sh, bash or zsh, in
- *  single quotes otherwise (where `$`, a backquote and `!` are only themselves). A word with a
- *  control character has no line to copy: commandLine refuses it first. */
+/** A value as a shell reads it back, always quoted: in single quotes, where `$`, a backquote and
+ *  `!` are only themselves and a zsh global alias (`H='| head'`) is not expanded. A value with
+ *  any character past ASCII is written as $'...', each byte of its UTF-8 but letters and digits
+ *  as \xHH, which bash 3.2 and zsh read alike: bash 3.2's readline, in a locale that is not
+ *  UTF-8, reads a byte from 0x80 up as Meta and a key (a pound sign is M-#, which comments the line out
+ *  and runs it). So the line is ASCII. A control character, or one that reorders the line as
+ *  shown, has no line: commandLine refuses it first. */
 export const quote = (word: string): string => {
-  if (CONTROL.test(word)) throw new Error("a word to quote has a control character");
-  if (/^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(word)) return word;
-  return `'${word.replaceAll("'", `'\\''`)}'`;
+  if (CONTROL.test(word) || UNSEEN.test(word))
+    throw new Error("a word to quote has a control character");
+  if (/^[\x20-\x7e]*$/.test(word)) return `'${word.replaceAll("'", `'\\''`)}'`;
+  let escaped = "";
+  for (const byte of new TextEncoder().encode(word))
+    escaped += /[A-Za-z0-9]/.test(String.fromCharCode(byte))
+      ? String.fromCharCode(byte)
+      : `\\x${byte.toString(16).padStart(2, "0")}`;
+  return `$'${escaped}'`;
 };
 
 declare namespace quote {
-  /** what a shell would read as something else is quoted; the controls, plain words, are not */
+  /** every value quoted, so nothing in it is read as anything else; past ASCII, its bytes */
   export type Quotes = Table<
     typeof quote,
     [
-      [[word: "acme/w1"], "acme/w1"],
-      [[word: "KEY=secret:api.x.com@authorization"], "KEY=secret:api.x.com@authorization"],
+      [[word: "acme/w1"], "'acme/w1'"],
+      [[word: "H"], "'H'"],
       [[word: "two words"], "'two words'"],
       [[word: "it's"], "'it'\\''s'"],
       [[word: "$HOME"], "'$HOME'"],
       [[word: "a`b`"], "'a`b`'"],
       [[word: "!!"], "'!!'"],
-      [[word: "*.example.com"], "'*.example.com'"],
-      [[word: "~/x"], "'~/x'"],
       [[word: "=ls"], "'=ls'"],
       [[word: ""], "''"],
+      [[word: "Caf\u00e9 \u00a3"], "$'Caf\\xc3\\xa9\\x20\\xc2\\xa3'"],
+      [[word: "\u00c5's!"], "$'\\xc3\\x85\\x27s\\x21'"],
     ]
   >;
-  /** a control character is not quoted, NUL among them */
+  /** a control character, NUL among them, and a bidi control are not quoted */
   export type Refuses = [
     Throws<Invoke<typeof quote, [word: "a\u0000b"]>, "control character">,
     Throws<Invoke<typeof quote, [word: "a\u001b[201~b"]>, "control character">,
+    Throws<Invoke<typeof quote, [word: "a\u202eb"]>, "control character">,
   ];
 }
 
@@ -1065,11 +1085,25 @@ declare namespace quote {
  *  takes no value. */
 export type Fields = Record<string, string | string[] | boolean | undefined>;
 
+/** Words for which the command after `--` must be a shell's line: run as a program's name,
+ *  each is a shell's own word (cd, export, a loop) or nothing at all. */
+const SHELL_WORDS = new Set(
+  ". : alias bg builtin case cd command declare eval exec export fc fg for function getopts hash history if jobs let local popd pushd read readonly select set shift shopt source time times trap type typeset ulimit umask unalias unset until wait while { [[ !".split(
+    " ",
+  ),
+);
+/** What a value names, as the CLI tells them apart: `rm` removes a domain for a name without a
+ *  slash, and a workspace for one with. */
+const SHAPES: Partial<Record<Kind, [RegExp, string]>> = {
+  domain: [/^[^/]+$/, "names a domain, which has no '/' (a workspace is <domain>/<workspace>)"],
+  workspace: [/^[^/]+\/[^/]+$/, "names a workspace: <domain>/<workspace>, with one '/'"],
+};
+
 /** The command line a command's form makes, each value quoted for a shell, once it has every
  *  value it needs (null until then: what it still needs is listed, never put in the line); or
- *  why a value cannot be given. The command after `--` runs in the workspace: words a shell
- *  would read as written go as they are, anything else (`a; b`, `$(x)`) as one line for bash
- *  there, never for the Mac's shell. */
+ *  why a value cannot be given. The command after `--` runs in the workspace: plain words go
+ *  as its words, and anything a shell would read (`a; b`, `$(x)`, `FOO=1 npm test`, `cd x`)
+ *  as one line for bash there, never for the Mac's shell. */
 export const commandLine = (
   id: string,
   fields: Fields,
@@ -1085,10 +1119,11 @@ export const commandLine = (
     );
   };
   for (const [key, value] of Object.entries(fields))
-    if ([value].flat().some((v) => typeof v === "string" && CONTROL.test(v)))
-      return {
-        error: `${key === "--" ? "the command after --" : key} has a control character (a line break, a tab, an escape): give it as plain text on one line`,
-      };
+    for (const v of Array.isArray(value) ? value : [value])
+      if (typeof v === "string" && (CONTROL.test(v) || UNSEEN.test(v)))
+        return {
+          error: `${key === "--" ? "the command after --" : key} has a character that is not text (a line break, a tab, an escape, a bidi control): give it as plain text on one line`,
+        };
   // The words after the verb, as the CLI will read them, and which field gave each.
   const read: [word: string, key: string | null][] = [];
   for (const p of c.parts) {
@@ -1098,10 +1133,16 @@ export const commandLine = (
     } else if ("rest" in p) {
       const command = typeof fields["--"] === "string" ? fields["--"].trim() : "";
       const split = command.split(/\s+/);
+      const plain = split.every((w) => /^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(w));
       if (!command) {
         if (!p.optional) missing.push("the command after --");
-      } else if (split.every((w) => quote(w) === w)) words.push("--", ...split);
-      else words.push("--", "bash", "-lc", quote(command));
+      } else if (!plain || SHELL_WORDS.has(split[0]!) || /^[A-Za-z_]\w*=/.test(split[0]!))
+        words.push("--", "bash", "-lc", quote(command));
+      else {
+        // One at a time: a long command is many words, more than a call's arguments may be.
+        words.push("--");
+        for (const word of split) words.push(quote(word));
+      }
     } else if ("flag" in p && !p.value) {
       if (fields[`--${p.flag}`] === true || (!p.optional && !p.hidden)) words.push(`--${p.flag}`);
     } else {
@@ -1110,10 +1151,14 @@ export const commandLine = (
       const bad = given.find((v) => v.startsWith("-"));
       if (bad !== undefined)
         return { error: `${key} cannot start with '-': desolate would read '${bad}' as a flag` };
+      const shape = SHAPES["flag" in p ? p.value!.kind : p.kind];
+      if (shape && given.some((v) => !shape[0].test(v))) return { error: `${key} ${shape[1]}` };
       if ("arg" in p) for (const value of given) read.push([value, key]);
       if (!given.length && !p.optional) missing.push(key);
-      for (const value of p.repeat ? given : given.slice(0, 1))
-        words.push(...("flag" in p ? [`--${p.flag}`, quote(value)] : [quote(value)]));
+      for (const value of p.repeat ? given : given.slice(0, 1)) {
+        if ("flag" in p) words.push(`--${p.flag}`);
+        words.push(quote(value));
+      }
     }
   }
   // A value where another command of the verb has a word (a domain named `create`), which fits
@@ -1131,8 +1176,13 @@ export const commandLine = (
           error: `${taken[1]} cannot be '${taken[0]}': desolate would read it as the command word '${taken[0]}'`,
         };
     }
-  // One of these flags, and only one (`secret set`: --headers or --anywhere).
-  const said = c.oneOf.filter((flag) => fields[flag] === true || values(flag).length > 0);
+  // One of these flags, and only one (`secret set`: --headers or --anywhere), each given as
+  // what it takes: a value, or for a flag that takes none, true.
+  const said = c.oneOf.filter((flag) =>
+    c.parts.some((p) => "flag" in p && `--${p.flag}` === flag && !p.value)
+      ? fields[flag] === true
+      : values(flag).length > 0,
+  );
   if (said.length > 1) return { error: `${c.oneOf.join(" or ")}, not both` };
   if (c.oneOf.length && !said.length) missing.push(c.oneOf.join(" or "));
   if (c.json && fields["--json"] === true) words.push("--json");
@@ -1158,7 +1208,7 @@ declare namespace commandLine {
       >,
       "=",
       {
-        line: "desolate domain acme secret copy --all --from 'old one' --exclude KEY --exclude 'it'\\''s' --json";
+        line: "desolate domain 'acme' secret copy --all --from 'old one' --exclude 'KEY' --exclude 'it'\\''s' --json";
         missing: [];
       }
     >,
@@ -1172,10 +1222,16 @@ declare namespace commandLine {
       "=",
       { line: "desolate approve --web"; missing: [] }
     >,
+    Expect<
+      Invoke<typeof commandLine, [id: "exec", fields: { workspace: "acme/w1"; "--": "  " }]>,
+      "=",
+      { line: null; missing: ["the command after --"] }
+    >,
   ];
-  /** the command after `--` runs in the workspace: plain words as they are, a line with
-   *  anything a shell reads (`;`, `&&`, `$(...)`) as one argument to bash there, so nothing
-   *  of it runs on the Mac */
+  /** the command after `--` runs in the workspace: plain words as its words, each quoted; a
+   *  line with anything a shell reads (`;`, `&&`, `$(...)`), an assignment first or a shell's
+   *  own word (cd) as one argument to bash there, so nothing of it runs on the Mac. A command
+   *  of many words is still one line */
   export type InTheWorkspace = [
     Expect<
       Invoke<
@@ -1183,7 +1239,10 @@ declare namespace commandLine {
         [id: "agent start", fields: { workspace: "acme/w1"; "--": "npm run dev -- --port 3000" }]
       >,
       "=",
-      { line: "desolate agent start acme/w1 -- npm run dev -- --port 3000"; missing: [] }
+      {
+        line: "desolate agent start 'acme/w1' -- 'npm' 'run' 'dev' '--' '--port' '3000'";
+        missing: [];
+      }
     >,
     Expect<
       Invoke<
@@ -1191,10 +1250,32 @@ declare namespace commandLine {
         [id: "exec", fields: { workspace: "acme/w1"; "--": "make && echo $(id); rm x" }]
       >,
       "=",
-      { line: "desolate exec acme/w1 -- bash -lc 'make && echo $(id); rm x'"; missing: [] }
+      { line: "desolate exec 'acme/w1' -- bash -lc 'make && echo $(id); rm x'"; missing: [] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [id: "exec", fields: { workspace: "a/b"; "--": "FOO=1 npm test" }]
+      >,
+      "=",
+      { line: "desolate exec 'a/b' -- bash -lc 'FOO=1 npm test'"; missing: [] }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "exec", fields: { workspace: "a/b"; "--": "cd web" }]>,
+      "=",
+      { line: "desolate exec 'a/b' -- bash -lc 'cd web'"; missing: [] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [id: "exec", fields: { workspace: "a/b"; "--": `${Repeat<"a ", 150000>}a` }]
+      >,
+      "matches",
+      { missing: [] }
     >,
   ];
-  /** secret set needs --headers or --anywhere, and not both, as the command does */
+  /** secret set needs --headers or --anywhere, and not both, as the command does; a flag given
+   *  as what it does not take (--anywhere as text) is not given */
   export type OneOf = [
     Expect<
       Invoke<
@@ -1209,11 +1290,25 @@ declare namespace commandLine {
         typeof commandLine,
         [
           id: "domain secret set",
+          fields: { domain: "acme"; NAME: "KEY"; "--hosts": "api.x.com"; "--anywhere": "yes" },
+        ]
+      >,
+      "=",
+      { line: null; missing: ["--headers or --anywhere"] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [
+          id: "domain secret set",
           fields: { domain: "acme"; NAME: "KEY"; "--hosts": "api.x.com"; "--anywhere": true },
         ]
       >,
       "=",
-      { line: "desolate domain acme secret set KEY --hosts api.x.com --anywhere"; missing: [] }
+      {
+        line: "desolate domain 'acme' secret set 'KEY' --hosts 'api.x.com' --anywhere";
+        missing: [];
+      }
     >,
     Expect<
       Invoke<
@@ -1233,10 +1328,11 @@ declare namespace commandLine {
       { error: "--headers or --anywhere, not both" }
     >,
   ];
-  /** what the command would read otherwise is refused: a value that starts with `-`, a control
-   *  character in any field (a line break, a bracketed paste's escape), and a value that is
-   *  another command's word where it stands; the control, a word that is not one, is taken.
-   *  An unknown command is said */
+  /** what the command would read otherwise is refused: a value that starts with `-`; a control
+   *  character or a bidi control in any field (a line break, a bracketed paste's escape); a
+   *  domain with a '/' or a workspace without one (`rm` tells them apart by it); and a value
+   *  that is another command's word where it stands. The controls, a word that is not one and
+   *  a workspace with its '/', are taken. An unknown command is said */
   export type Refuses = [
     Expect<
       Invoke<typeof commandLine, [id: "fetch", fields: { repo: "--all" }]>,
@@ -1247,15 +1343,37 @@ declare namespace commandLine {
       Invoke<typeof commandLine, [id: "exec", fields: { workspace: "a/b"; "--": "ls\nrm -rf ~" }]>,
       "=",
       {
-        error: "the command after -- has a control character (a line break, a tab, an escape): give it as plain text on one line";
+        error: "the command after -- has a character that is not text (a line break, a tab, an escape, a bidi control): give it as plain text on one line";
       }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "domain show", fields: { domain: "a\u001b[201~b" }]>,
-      "matches",
+      "=",
       {
-        error: "domain has a control character (a line break, a tab, an escape): give it as plain text on one line";
+        error: "domain has a character that is not text (a line break, a tab, an escape, a bidi control): give it as plain text on one line";
       }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "domain create", fields: { slug: "a"; "--title": "x‮y" }]>,
+      "=",
+      {
+        error: "--title has a character that is not text (a line break, a tab, an escape, a bidi control): give it as plain text on one line";
+      }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "rm workspace", fields: { workspace: "acme" }]>,
+      "=",
+      { error: "workspace names a workspace: <domain>/<workspace>, with one '/'" }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "rm domain", fields: { domain: "acme/w" }]>,
+      "=",
+      { error: "domain names a domain, which has no '/' (a workspace is <domain>/<workspace>)" }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "rm workspace", fields: { workspace: "acme/w" }]>,
+      "=",
+      { line: "desolate rm 'acme/w'"; missing: [] }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "domain show", fields: { domain: "create" }]>,
@@ -1264,13 +1382,13 @@ declare namespace commandLine {
     >,
     Expect<
       Invoke<typeof commandLine, [id: "offers", fields: { domain: "dismiss" }]>,
-      "matches",
+      "=",
       { error: "domain cannot be 'dismiss': desolate would read it as the command word 'dismiss'" }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "domain show", fields: { domain: "created" }]>,
       "=",
-      { line: "desolate domain created show"; missing: [] }
+      { line: "desolate domain 'created' show"; missing: [] }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "frob", fields: {}]>,
@@ -1280,31 +1398,39 @@ declare namespace commandLine {
   ];
 }
 
-/** What the Commands page asks the state service for (POST /commands/line), which may be any
- *  JSON: an object with a command's id and its fields is answered with its line, anything else
- *  with a 400. */
+/** What the Commands page asks the state service for (POST /commands/line), as the request's
+ *  text: JSON of an object with a command's id and its fields is answered with its line, and
+ *  anything else (not JSON, `null`, a list) with a 400. */
 export const lineAsked = (
-  asked: unknown,
-): [status: 200 | 400, answer: ReturnType<typeof commandLine>] =>
-  isRecord(asked) && typeof asked.id === "string" && isRecord(asked.fields)
+  text: string,
+): [status: 200 | 400, answer: ReturnType<typeof commandLine>] => {
+  let asked: unknown;
+  try {
+    asked = JSON.parse(text);
+  } catch {
+    asked = null;
+  }
+  return isRecord(asked) && typeof asked.id === "string" && isRecord(asked.fields)
     ? [200, commandLine(asked.id, asked.fields as Fields)]
-    : [400, { error: "a command's id and its fields" }];
+    : [400, { error: "a command's id and its fields, as JSON" }];
+};
 
 declare namespace lineAsked {
-  /** null, a list or a string is a bad request, not a failure; the control, a whole one, is
-   *  answered */
+  /** what is not JSON, null, a list or a string is a bad request, not a failure; the control,
+   *  a whole one, is answered */
   export type Answers = Table<
     typeof lineAsked,
     [
-      [[asked: null], [400, { error: "a command's id and its fields" }]],
-      [[asked: []], [400, { error: "a command's id and its fields" }]],
-      [[asked: "approve"], [400, { error: "a command's id and its fields" }]],
+      [[text: "{"], [400, { error: "a command's id and its fields, as JSON" }]],
+      [[text: "null"], [400, { error: "a command's id and its fields, as JSON" }]],
+      [[text: "[]"], [400, { error: "a command's id and its fields, as JSON" }]],
+      [[text: '"approve"'], [400, { error: "a command's id and its fields, as JSON" }]],
       [
-        [asked: { id: "approve --web"; fields: null }],
-        [400, { error: "a command's id and its fields" }],
+        [text: '{"id": "approve --web", "fields": null}'],
+        [400, { error: "a command's id and its fields, as JSON" }],
       ],
       [
-        [asked: { id: "approve --web"; fields: {} }],
+        [text: '{"id": "approve --web", "fields": {}}'],
         [200, { line: "desolate approve --web"; missing: [] }],
       ],
     ]
