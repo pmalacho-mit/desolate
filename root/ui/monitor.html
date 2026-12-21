@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- desolate's monitor (root/monitor.ts), on the dashboard's address and its sign-in. The
+     dashboard's rules: its own code only, no remote resource, no inline script, and nothing
+     from a workspace is ever put on this page as HTML. It only reads: nothing here acts. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>desolate monitor</title>
+<link rel="stylesheet" href="/ui.css">
+<link rel="stylesheet" href="/monitor.css">
+</head>
+<body>
+<header>
+  <h1>desolate</h1>
+  <span class="chip">Monitor</span>
+  <span id="mac" class="chip"></span>
+  <span class="grow"></span>
+  <span id="said" class="sub"></span>
+  <a class="button quiet small" href="/">Dashboard</a>
+</header>
+<main>
+  <section>
+    <div class="section-head">
+      <h2>Running VMs</h2>
+      <span class="grow"></span>
+      <span class="sub">Click a workspace for its processes, a column to sort.</span>
+    </div>
+    <table id="vms" class="grid">
+      <thead><tr>
+        <th data-sort="name">VM</th>
+        <th data-sort="cpu" class="num" title="This Mac's ps of the process that runs the VM: the time it used in the last round, as a share of one core">CPU</th>
+        <th data-sort="mac" class="num" title="This Mac's ps of the process that runs the VM: what the VM holds of the Mac's memory, its caches included">On the Mac</th>
+        <th data-sort="memory" class="num" title="The workspace's own /proc/meminfo: memory in use (not its caches), of its size">Memory inside</th>
+        <th data-sort="disk" class="num" title="The workspace's own root file system: used, of its size">Disk inside</th>
+        <th data-sort="processes" class="num" title="The workspace's own /proc: its processes, in the VM and in its containers">Processes</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="sub">CPU and "On the Mac" are this Mac's own numbers. What is inside a workspace (its memory, disk and processes) is what the workspace says, and command lines show credentials masked.</p>
+  </section>
+  <section>
+    <div class="section-head">
+      <h2>Proxy activity</h2>
+      <span id="log-count" class="pill gray"></span>
+      <span class="grow"></span>
+      <input type="search" id="log-filter" class="filter" placeholder="Filter: a domain or workspace" aria-label="filter the proxy activity by domain or workspace">
+      <select id="log-mode" aria-label="show only what the filter matches, or highlight it">
+        <option value="only">Show only</option>
+        <option value="mark">Highlight</option>
+      </select>
+      <select id="log-verdict" aria-label="filter the proxy activity by verdict">
+        <option value="">Every verdict</option>
+        <option value="allowed">allowed</option>
+        <option value="refused">refused</option>
+        <option value="substituted">substituted</option>
+        <option value="leak-suspect">leak-suspect</option>
+      </select>
+    </div>
+    <table id="log" class="grid">
+      <thead><tr><th>Time</th><th>Workspace</th><th>Verdict</th><th>Host</th><th>Secrets (names)</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+<script src="/page-key.js"></script>
+<script src="/monitor.js"></script>
+</body>
+</html>
