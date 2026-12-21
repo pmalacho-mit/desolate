@@ -645,6 +645,18 @@ If the `.env` was in a workspace's checkout (`~/.desolate/domains/...`), its val
 been readable in that domain's workspaces: the import says so. Rotate the keys that became
 secrets.
 
+**A domain's secrets, copied to another.** `desolate domain <new> secret copy --all --from
+<old>` copies every secret of `<old>`, each with its hosts, its headers, and whether it is off
+or on for a while, as it is there; values are copied inside the root and go nowhere else. It
+copies the `.env` import's remembered choices too (keys and hosts, on the Mac). It is applied
+whole or refused whole: a name `<new>` has already is refused, never replaced, as is a
+remembered choice that differs, and so is the same domain twice. `--exclude <NAME>` (as many
+as needed) leaves one out; a name `<old>` does not have is refused, as a likely typo. A
+secret's name comes from its `.env` key, not from the domain, so the `.env` an import wrote
+for `<old>`'s workspaces works in `<new>`'s as it is: copy the file into the new checkout.
+`desolate domain <new> secret copy <NAME> --from <old>` copies one, and replaces one of that
+name.
+
 ## On a Mac: if macOS asks about `limactl` and incoming connections
 
 With the macOS firewall on, you may see this dialog (the wording on macOS 14.5, from the

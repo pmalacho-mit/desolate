@@ -606,7 +606,7 @@ export const forgetSecrets = async (domain: string): Promise<string | null> => {
 
 export const changeSecrets = async (
   domain: string,
-  op: "set" | "switch" | "remove" | "copy",
+  op: "set" | "switch" | "remove" | "copy" | "copy-all",
   input: Record<string, unknown>,
 ) => {
   await ensureProxyUser(domain);

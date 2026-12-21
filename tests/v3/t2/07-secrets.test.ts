@@ -798,6 +798,110 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.equal(stack.quiet("rm", "gone").code, 0);
   });
 
+  it("a domain's secrets copied to another whole: refused whole on a name it has, then every one but those excluded, values never leaving the root", () => {
+    stack.step("copying every secret of a domain to another");
+    const COPIED = "c0pied-value-7a6b5c4d";
+    const set = (domain: string, name: string, value: string, host: string) =>
+      withStdin(
+        `${value}\n`,
+        "domain",
+        domain,
+        "secret",
+        "set",
+        name,
+        "--hosts",
+        host,
+        "--headers",
+        "authorization",
+      );
+    assert.equal(stack.quiet("domain", "create", "src").code, 0);
+    assert.equal(set("src", "MYAPP-COPY-KEY", COPIED, "api.example.test").code, 0);
+    assert.equal(set("src", "MYAPP-COPY-OFF", COPIED, "other.example.test").code, 0);
+    assert.equal(stack.quiet("domain", "src", "secret", "off", "MYAPP-COPY-OFF").code, 0);
+    assert.equal(set("src", "MYAPP-COPY-HELD", COPIED, "api.example.test").code, 0);
+    assert.equal(set("two", "MYAPP-COPY-HELD", VALUE, "api.example.test").code, 0);
+    const names = (domain: string) =>
+      (
+        JSON.parse(stack.quiet("domain", domain, "secret", "list", "--json").stdout) as {
+          name: string;
+        }[]
+      )
+        .map((secret) => secret.name)
+        .join(" ");
+    // Refused whole: a name the domain holds, an excluded name the other does not have, the
+    // same domain. Each leaves its secrets as they were.
+    const held = stack.desolate("domain", "two", "secret", "copy", "--all", "--from", "src");
+    assert.equal(held.code, 1, held.stdout);
+    assert.match(held.stderr, /has a secret named MYAPP-COPY-HELD already, so nothing was copied/);
+    const typo = stack.desolate(
+      "domain",
+      "two",
+      "secret",
+      "copy",
+      "--all",
+      "--from",
+      "src",
+      "--exclude",
+      "MYAPP-COPY-HELT",
+    );
+    assert.equal(typo.code, 1, typo.stdout);
+    assert.match(
+      typo.stderr,
+      /the domain src has no secret named MYAPP-COPY-HELT, so nothing was copied/,
+    );
+    const same = stack.desolate("domain", "two", "secret", "copy", "--all", "--from", "two");
+    assert.equal(same.code, 64, same.stdout);
+    assert.match(same.stderr, /'two' is not another domain/);
+    assert.equal(names("two"), "MYAPP-COPY-HELD", "nothing was copied by a refusal");
+    // Every one but the one excluded: its own value stays, the others carry theirs, and an
+    // off one stays off.
+    const copied = stack.desolate(
+      "domain",
+      "two",
+      "secret",
+      "copy",
+      "--all",
+      "--from",
+      "src",
+      "--exclude",
+      "MYAPP-COPY-HELD",
+    );
+    assert.equal(copied.code, 0, copied.stderr);
+    assert.ok(
+      !copied.stdout.includes(COPIED) && !copied.stderr.includes(COPIED),
+      "no value printed",
+    );
+    assert.equal(names("two"), "MYAPP-COPY-HELD MYAPP-COPY-KEY MYAPP-COPY-OFF");
+    assert.equal(
+      stack.quiet("domain", "two", "secret", "show", "MYAPP-COPY-HELD").stdout.trim(),
+      VALUE,
+    );
+    assert.equal(
+      stack.quiet("domain", "two", "secret", "show", "MYAPP-COPY-KEY").stdout.trim(),
+      COPIED,
+    );
+    assert.match(
+      stack.quiet("domain", "two", "secret", "list").stdout,
+      /^MYAPP-COPY-OFF {2}-> {2}other\.example\.test {2}\(headers: authorization\) {2}\[OFF\]$/m,
+    );
+    // The copy is the domain's own: its running workspace sends the name and the host gets the value.
+    const sent = curl(
+      "two/w1",
+      "https://api.example.test/copied -H 'Authorization: Bearer MYAPP-COPY-KEY'",
+    );
+    assert.equal(
+      sent.stdout.trim(),
+      "upstream https host=api.example.test path=/copied",
+      sent.stdout,
+    );
+    assert.equal(
+      last().authorization,
+      `Bearer ${COPIED}`,
+      "the upstream received the copied value",
+    );
+    assert.equal(stack.quiet("rm", "src").code, 0);
+  });
+
   it("the transcript reads as reviewed", () => {
     stack.checkTranscript("t2-07-secrets");
   });

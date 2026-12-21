@@ -504,6 +504,196 @@ declare namespace change {
   ];
 }
 
+/** Every secret of another domain (`source`, `from`'s store) into this one, but the names
+ *  `exclude` names: values and all, as `change` sets each, with each one's on, off and time
+ *  left as it is there, so the copy is configured as the original is. Applied whole or
+ *  refused whole: a name this domain holds already is refused, never replaced, and so is an
+ *  excluded name `from` does not have (it was meant to be another). */
+export const copyAll = (
+  store: Store,
+  domain: string,
+  from: string,
+  source: Store | null,
+  exclude: string[],
+): { next: Store; copied: string[] } => {
+  const usage = `desolate domain ${domain} secret copy --all --from <domain> [--exclude <NAME>]...`;
+  if (!isSlug(from) || from === domain) refuse(`'${from}' is not another domain`, usage);
+  const names = Object.keys(source?.secrets ?? {});
+  const unknown = [...new Set(exclude)].filter((name) => !names.includes(name)).sort();
+  if (unknown.length > 0)
+    refuse(
+      `the domain ${from} has no secret named ${unknown.join(", ")}, so nothing was copied`,
+      `desolate domain ${from} secret list`,
+    );
+  const copied = names.filter((name) => !exclude.includes(name)).sort();
+  if (copied.length === 0)
+    refuse(
+      `the domain ${from} has no secret to copy${exclude.length > 0 ? " but those excluded" : ""}`,
+      `desolate domain ${from} secret list`,
+    );
+  const held = copied.filter((name) => name in store.secrets);
+  if (held.length > 0)
+    refuse(
+      `the domain ${domain} has a secret named ${held.join(", ")} already, so nothing was copied`,
+      `desolate domain ${domain} secret copy --all --from ${from} ${held.map((name) => `--exclude ${name}`).join(" ")}   (keeps ${domain}'s own), or first: desolate domain ${domain} secret rm <NAME>`,
+    );
+  let next = store;
+  for (const name of copied) {
+    const secret = source!.secrets[name]!;
+    next = change(next, domain, "set", {
+      name,
+      value: secret.value,
+      hosts: secret.hosts,
+      headers: secret.headers,
+    });
+    next.secrets[name] = {
+      ...next.secrets[name]!,
+      ...(secret.off ? { off: true } : {}),
+      ...(secret.until !== undefined ? { until: secret.until } : {}),
+    };
+  }
+  return { next, copied };
+};
+
+declare namespace copyAll {
+  type Beta = {
+    domain: "beta";
+    secrets: {
+      "APP-OPENAI-KEY": { value: "sk-one"; hosts: ["api.openai.com"]; headers: ["authorization"] };
+      "APP-MAPS-KEY": { value: "maps-two"; hosts: ["maps.example.com"]; off: true };
+      "APP-SLACK-TOKEN": { value: "xoxb-three"; hosts: ["slack.com"]; until: 1900000000 };
+    };
+  };
+  type Empty = { domain: "acme"; secrets: {} };
+  /** every secret but the one excluded, with its value, hosts and headers, and whether it is
+   *  off or on for a time, as it is in the other domain */
+  export type Copies = Expect<
+    Invoke<
+      typeof copyAll,
+      [store: Empty, domain: "acme", from: "beta", source: Beta, exclude: ["APP-OPENAI-KEY"]]
+    >,
+    "=",
+    {
+      next: {
+        domain: "acme";
+        secrets: {
+          "APP-MAPS-KEY": { value: "maps-two"; hosts: ["maps.example.com"]; off: true };
+          "APP-SLACK-TOKEN": { value: "xoxb-three"; hosts: ["slack.com"]; until: 1900000000 };
+        };
+      };
+      copied: ["APP-MAPS-KEY", "APP-SLACK-TOKEN"];
+    }
+  >;
+  /** a name the domain holds already is refused, never replaced, and every such name is said */
+  export type Held = Expect<
+    Invoke<
+      typeof refusalOf,
+      [
+        f: typeof copyAll,
+        args: [
+          store: {
+            domain: "acme";
+            secrets: {
+              "APP-MAPS-KEY": { value: "mine"; hosts: ["maps.example.com"] };
+              "APP-SLACK-TOKEN": { value: "mine-too"; hosts: ["slack.com"] };
+            };
+          },
+          domain: "acme",
+          from: "beta",
+          source: Beta,
+          exclude: [],
+        ],
+      ]
+    >,
+    "=",
+    {
+      message: "the domain acme has a secret named APP-MAPS-KEY, APP-SLACK-TOKEN already, so nothing was copied";
+      fix: "desolate domain acme secret copy --all --from beta --exclude APP-MAPS-KEY --exclude APP-SLACK-TOKEN   (keeps acme's own), or first: desolate domain acme secret rm <NAME>";
+      code: 1;
+    }
+  >;
+  /** a name that overlaps one the domain holds (one contains the other) is refused, as a set is */
+  export type Overlaps = Expect<
+    Invoke<
+      typeof refusalOf,
+      [
+        f: typeof copyAll,
+        args: [
+          store: {
+            domain: "acme";
+            secrets: { "APP-OPENAI-KEY-2": { value: "v"; hosts: ["a.com"] } };
+          },
+          domain: "acme",
+          from: "beta",
+          source: Beta,
+          exclude: [],
+        ],
+      ]
+    >,
+    "=",
+    {
+      message: "APP-OPENAI-KEY and APP-OPENAI-KEY-2 overlap (one contains the other), so neither could be substituted unambiguously";
+      fix: "choose a name that does not contain, and is not contained in, another secret's";
+      code: 1;
+    }
+  >;
+  /** an excluded name the other domain does not have is a mistake: refused, before anything */
+  export type UnknownExclude = Expect<
+    Invoke<
+      typeof refusalOf,
+      [
+        f: typeof copyAll,
+        args: [
+          store: Empty,
+          domain: "acme",
+          from: "beta",
+          source: Beta,
+          exclude: ["APP-OPENAI-KY"],
+        ],
+      ]
+    >,
+    "=",
+    {
+      message: "the domain beta has no secret named APP-OPENAI-KY, so nothing was copied";
+      fix: "desolate domain beta secret list";
+      code: 1;
+    }
+  >;
+  /** the same domain, or a domain with nothing left to copy, is refused */
+  export type Nothing = [
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          f: typeof copyAll,
+          args: [store: Empty, domain: "acme", from: "acme", source: Empty, exclude: []],
+        ]
+      >,
+      "=",
+      {
+        message: "'acme' is not another domain";
+        fix: "desolate domain acme secret copy --all --from <domain> [--exclude <NAME>]...";
+        code: 1;
+      }
+    >,
+    Expect<
+      Invoke<
+        typeof refusalOf,
+        [
+          f: typeof copyAll,
+          args: [store: Empty, domain: "acme", from: "beta", source: null, exclude: []],
+        ]
+      >,
+      "=",
+      {
+        message: "the domain beta has no secret to copy";
+        fix: "desolate domain beta secret list";
+        code: 1;
+      }
+    >,
+  ];
+}
+
 export const indexOf = (store: Store): Indexed[] =>
   Object.entries(store.secrets)
     .map(([name, { value: _value, ...rest }]) => ({ name, ...rest }))
@@ -573,6 +763,15 @@ declare namespace forget {
   >;
 }
 
+/** A domain's store as root keeps it, or null when it has none (or none that reads). */
+const storeOf = (domain: string): Store | null => {
+  try {
+    return JSON.parse(fs.readFileSync(storeFile(domain), "utf8")) as Store;
+  } catch {
+    return null;
+  }
+};
+
 const writeRoot = (file: string, text: string, gid: number, mode: number) => {
   const temp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(temp, text, { mode });
@@ -609,12 +808,7 @@ const main = async () => {
   fs.mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o755 });
   fs.chownSync(SECRETS_DIR, 0, 0);
   fs.chmodSync(SECRETS_DIR, 0o755);
-  let current: Store = { domain: domain!, secrets: {} };
-  try {
-    current = JSON.parse(fs.readFileSync(storeFile(domain!), "utf8")) as Store;
-  } catch {
-    /* none yet */
-  }
+  const current: Store = storeOf(domain!) ?? { domain: domain!, secrets: {} };
   // `reveal`: one value, to the person on the Mac (`desolate domain <d> secret show <NAME>`).
   // Only the host's own way in runs this file, as root: the root's ordinary user, the
   // dashboard it serves, and every workspace cannot; and the Mac's user, who can, already
@@ -638,13 +832,7 @@ const main = async () => {
         `'${from}' is not another domain`,
         `desolate domain ${domain} secret copy <NAME> --from <domain>`,
       );
-    let source: Store | null = null;
-    try {
-      source = JSON.parse(fs.readFileSync(storeFile(from), "utf8")) as Store;
-    } catch {
-      source = null;
-    }
-    const secret = source?.secrets[String(input.name ?? "")];
+    const secret = storeOf(from)?.secrets[String(input.name ?? "")];
     if (!secret)
       refuse(
         `the domain ${from} has no secret named ${String(input.name ?? "")}`,
@@ -659,6 +847,22 @@ const main = async () => {
     writeRoot(storeFile(domain!), JSON.stringify(copied, null, 2) + "\n", gid, 0o640);
     writeRoot(indexFile(domain!), JSON.stringify(indexOf(copied), null, 2) + "\n", userGid, 0o640);
     process.stdout.write(JSON.stringify({ ok: true, result: indexOf(copied) }) + "\n");
+    return;
+  }
+  // `copy-all`: every secret of another domain but those excluded, in one write (copyAll).
+  if (op === "copy-all") {
+    const from = String(input.from ?? "");
+    const exclude = Array.isArray(input.exclude) ? input.exclude.map(String) : [];
+    const { next, copied } = copyAll(
+      current,
+      domain!,
+      from,
+      isSlug(from) ? storeOf(from) : null,
+      exclude,
+    );
+    writeRoot(storeFile(domain!), JSON.stringify(next, null, 2) + "\n", gid, 0o640);
+    writeRoot(indexFile(domain!), JSON.stringify(indexOf(next), null, 2) + "\n", userGid, 0o640);
+    process.stdout.write(JSON.stringify({ ok: true, result: indexOf(next), copied }) + "\n");
     return;
   }
   const next = change(current, domain!, op!, input);
