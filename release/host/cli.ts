@@ -68,12 +68,19 @@ const main = async (argv: string[]): Promise<number> => {
   const verb = first === "--version" ? "version" : first;
   // The command line, read by the verb's commands (shared/commands.ts).
   const read = () => parse([verb ?? "", ...rest]);
-  if (verb === "help" && rest.length) {
-    // `desolate help <words>`: the commands those words find (shared/command-search.ts).
-    const { search } = await import("../shared/command-search.ts");
-    const found = search(rest.join(" "), 3);
+  // `desolate help <words>`: the commands those words find (shared/command-search.ts). With no
+  // word to search by (`help -h`, `help the`), all of the help.
+  const asked = verb === "help" ? rest.filter((word) => !word.startsWith("-")).join(" ") : "";
+  const finding = asked ? await import("../shared/command-search.ts") : null;
+  if (finding && finding.terms(asked).length) {
+    const { search } = finding;
+    const found = search(asked, 3);
     if (!found.length)
-      refuse(`no command matches '${rest.join(" ")}'`, "desolate help   (every command)");
+      refuse(
+        `no command matches '${asked}'`,
+        "desolate help   (every command, with what each is for)",
+        EXIT.usage,
+      );
     for (const id of found)
       for (const line of helpLines(COMMANDS.find((c) => c.id === id)!)) out(line);
     return EXIT.ok;
@@ -648,6 +655,36 @@ declare namespace main {
       "desolate: develop in VMs of their own."
     >,
     Expect<Invoke<typeof printed, [run: typeof main, args: [argv: []]]>["value"], "=", 64>,
+    Expect<
+      Invoke<typeof printed, [run: typeof main, args: [argv: ["help", "--help"]]]>["stdout"],
+      "startsWith",
+      "desolate: develop in VMs of their own."
+    >,
+    Expect<
+      Invoke<typeof printed, [run: typeof main, args: [argv: ["help", "the"]]]>["stdout"],
+      "startsWith",
+      "desolate: develop in VMs of their own."
+    >,
+  ];
+  /** `help <words>`: the commands they find, or a usage error that says how to see them all */
+  export type HelpFinds = [
+    Expect<
+      Invoke<
+        typeof printed,
+        [run: typeof main, args: [argv: ["help", "import", "my", ".env"]]]
+      >["stdout"],
+      "startsWith",
+      "  desolate domain <domain> secret import"
+    >,
+    Expect<
+      Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["help", "zebra", "quartz"]]]>,
+      "=",
+      {
+        message: "no command matches 'zebra quartz'";
+        fix: "desolate help   (every command, with what each is for)";
+        code: 64;
+      }
+    >,
   ];
   /** what is refused before anything is asked of a VM or the root, on a stack bootstrapped
    *  once: each a usage error (exit 64) that names the spelling that works */

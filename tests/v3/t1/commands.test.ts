@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import * as vm from "node:vm";
 import { COMMANDS, helpText, jsonSchema } from "../../../release/shared/commands.ts";
 
 const HOST = path.resolve(import.meta.dirname, "../../../release/host");
@@ -88,5 +89,46 @@ describe("T1 every command has a schema", () => {
 
   it("the help fits 100 columns", () => {
     for (const line of helpText().split("\n")) assert.ok(line.length <= 100, line);
+  });
+});
+
+describe("T1 the Commands page's script", () => {
+  /** commands.js in a page of stand-ins: every element, event and request answers with another
+   *  stand-in, and a request never ends, so the script loads and waits. */
+  const page = (hash: string) => {
+    const anything: unknown = new Proxy(function () {}, {
+      get: (_, key) =>
+        key === Symbol.iterator
+          ? [][Symbol.iterator]
+          : key === Symbol.toPrimitive
+            ? () => ""
+            : anything,
+      apply: () => anything,
+      construct: () => anything as object,
+    });
+    const location = { hash };
+    const context = vm.createContext({
+      window: { desolateKey: { headers: {} }, addEventListener: () => {} },
+      document: anything,
+      location,
+      fetch: () => new Promise(() => {}),
+      CSS: { escape: (s: string) => s },
+      Node: function Node() {},
+      AbortController,
+    });
+    vm.runInContext(fs.readFileSync(path.join(HOST, "../root/ui/commands.js"), "utf8"), context);
+    return (code: string) => vm.runInContext(code, context);
+  };
+
+  it("an address edited by hand opens nothing and throws nothing; the control, a command's, opens it", () => {
+    const run = page("#%");
+    assert.equal(run("fromHash(); chosen"), null);
+    // The control: with the schemas loaded, a command's address opens its form.
+    const asked = page(`#${encodeURIComponent("domain secret copy --all")}`);
+    asked(
+      `schemas = [{ $id: "desolate:domain secret copy --all", "x-order": [], required: [], properties: {} }]`,
+    );
+    asked("fromHash()");
+    assert.equal(asked("chosen && chosen.$id"), "desolate:domain secret copy --all");
   });
 });

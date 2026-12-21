@@ -11,6 +11,7 @@
 // that takes a value. A kind is what the value names (KINDS); `a|b` is one of those words.
 import { parseArgs } from "node:util";
 import { EXIT, Refusal } from "./exit.ts";
+import { isRecord } from "./json.ts";
 // In-source tests (suede.nests). Types only: erased when node runs this.
 import type { Expect, Invoke, Table, Throws } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { refusalOf } from "../.harness/refusal.ts";
@@ -67,6 +68,8 @@ export type Command = {
   aka: string;
   /** Takes --json. */
   json: boolean;
+  /** Flags of which it needs one, and only one. */
+  oneOf: string[];
 };
 const WORD = /^[a-z][a-z0-9-]*$/;
 
@@ -190,7 +193,7 @@ declare namespace read {
 // four spaces), then `= ` its summary, the help's line; what it does and when to use it, in the
 // person's words; `aka:` other words a person might look for it by. `id:` names one whose words
 // another has too, `also:` another spelling of its verb, `hidden:` flags it takes that its help
-// line leaves out. `[--json]`: it answers as JSON.
+// line leaves out, `one of:` flags of which it needs exactly one. `[--json]`: it answers as JSON.
 const SPECS = `
 # Every day: a workspace, your work in it, and its push:
 
@@ -507,6 +510,7 @@ net log [<domain>] [--last <n:number>] [--json]
 
 domain <domain> secret set <NAME:secret> --hosts <hosts:text> [--headers <headers:text>]
     [--anywhere] [--json]
+  one of: --headers --anywhere
   = a secret: the value on stdin, the name in workspaces
   Gives a domain a secret, such as an API key or a token: you paste the value, its workspaces use
   the name, and the proxy puts the value in place on the way to the hosts named (comma-separated),
@@ -531,8 +535,9 @@ domain <domain> secret list [--json]
   aka: secrets api keys tokens show
 
 domain <domain> secret off <NAME:secret>
-  = switch a secret off: its value goes nowhere
-  Switches a secret off: its value goes nowhere until it is on again.
+  = switch a secret off: its name is sent as it is, nothing put in its place
+  Switches a secret off: its name is sent as it is, and nothing is put in its place, until it is
+  on again.
   aka: disable pause stop secret temporarily
 
 domain <domain> secret on <NAME:secret> [--ttl <30m:duration>]
@@ -721,11 +726,14 @@ export const COMMANDS: Command[] = (() => {
       parts,
       summary: said("=") ?? "",
       about: lines
-        .filter((line) => /^  [^ ]/.test(line) && !/^  (= |(?:id|also|hidden|aka): )/.test(line))
+        .filter(
+          (line) => /^  [^ ]/.test(line) && !/^  (= |(?:id|also|hidden|aka|one of): )/.test(line),
+        )
         .map((line) => line.trim())
         .join(" "),
       aka: said("aka:") ?? "",
       json: use.includes(" [--json]"),
+      oneOf: said("one of:")?.split(" ") ?? [],
     });
   }
   return all;
@@ -822,8 +830,9 @@ declare namespace helpFor {
 }
 
 /** Whether the words a command line gave fit a command: each of its words where the command
- *  has one, an argument anywhere it takes one, and no more than it takes. Fewer are a fit: the
- *  command says itself what is missing. How many of its words were matched, or -1. */
+ *  has one, and an argument anywhere it takes one. Fewer are a fit, and more: the command says
+ *  itself what is missing or left over, and its flags are still its own. How many of its words
+ *  were matched, or -1. */
 const fit = (c: Command, given: string[]): number => {
   const slots = c.parts.filter((p) => "word" in p || "arg" in p).slice(1);
   let matched = 0;
@@ -836,7 +845,7 @@ const fit = (c: Command, given: string[]): number => {
       at += 1;
     } else at = slot.repeat ? given.length : at + 1;
   }
-  return at >= given.length ? matched : -1;
+  return matched;
 };
 
 /** The flags of a verb's commands, for node's parseArgs: every command takes --json and
@@ -869,8 +878,10 @@ export type Parsed = {
 
 /** A command line (`argv`, its verb first), read by its verb's commands: their flags, refused
  *  as a usage error (exit 64) that points at the verb's help when one is not theirs. The words
- *  it gives narrow it to the commands they fit, whose flags alone it may give; words that fit
- *  none are left for the verb to refuse in its own words. */
+ *  it gives narrow it to the commands whose words they fit, whose flags alone it may give;
+ *  words that fit none (`agent frob`) are left for the verb to refuse in its own words. The
+ *  words are found by a first reading that refuses nothing, so a flag the command does not
+ *  take is refused as unknown, not read as another command's. */
 export const parse = (argv: string[]): Parsed => {
   const [verb = "", ...words] = argv;
   const all = COMMANDS.filter((c) => c.verbs.includes(verb));
@@ -898,12 +909,16 @@ export const parse = (argv: string[]): Parsed => {
       );
     }
   };
-  let read = flags(all);
-  const scored = all.map((c) => [c, fit(c, read.positionals)] as const);
+  const { positionals } = parseArgs({
+    args: own,
+    options: every,
+    allowPositionals: true,
+    strict: false,
+  });
+  const scored = all.map((c) => [c, fit(c, positionals)] as const);
   const best = Math.max(...scored.map(([, n]) => n));
   const fits = scored.filter(([, n]) => n >= 0 && n === best).map(([c]) => c);
-  if (fits.length && fits.length < all.length) read = flags(fits);
-  return { ...read, rest: dash >= 0 ? words.slice(dash + 1) : null };
+  return { ...flags(fits.length ? fits : all), rest: dash >= 0 ? words.slice(dash + 1) : null };
 };
 
 declare namespace parse {
@@ -960,9 +975,10 @@ declare namespace parse {
     >,
     Throws<Invoke<typeof parse, [argv: ["up", "acme", "--name"]]>, "argument missing">,
   ];
-  /** the words narrow it: --ttl is a secret's, not a domain's show; the control, the same flag
-   *  on `secret on`, is read. Words that fit no command (one it has not, or more than it
-   *  takes) keep every flag of the verb, for the verb to refuse the words in its own way */
+  /** the words narrow it: --ttl is a secret's, not a domain's show, with words after it or
+   *  not; the control, the same flag on `secret on`, is read. A flag another command takes is
+   *  unknown here, and its value no word of this one's. A word no command has (`frob`) keeps
+   *  every flag of the verb, for the verb to refuse the word in its own way */
   export type Narrows = [
     Expect<
       Invoke<
@@ -981,11 +997,23 @@ declare namespace parse {
       "=",
       { values: { ttl: "30m" }; positionals: ["acme", "secret", "on", "KEY"]; rest: null }
     >,
-    Expect<
+    Throws<
       Invoke<typeof parse, [argv: ["domain", "acme", "show", "extra", "--ttl", "30m"]]>,
-      "=",
-      { values: { ttl: "30m" }; positionals: ["acme", "show", "extra"]; rest: null }
+      "Unknown option '--ttl'"
     >,
+    Throws<
+      Invoke<typeof parse, [argv: ["agent", "attach", "acme/w", "--all", "v"]]>,
+      "Unknown option '--all'"
+    >,
+    Throws<
+      Invoke<typeof parse, [argv: ["editor", "defaults", "set", "k", "v", "--open", "x"]]>,
+      "Unknown option '--open'"
+    >,
+    Throws<
+      Invoke<typeof parse, [argv: ["agent", "start", "acme/w", "--kill", "extra", "--", "cmd"]]>,
+      "Unknown option '--kill'"
+    >,
+    Throws<Invoke<typeof parse, [argv: ["agent", "list", "--name"]]>, "Unknown option '--name'">,
     Expect<
       Invoke<typeof parse, [argv: ["domain", "acme", "frob", "--ttl", "30m"]]>,
       "=",
@@ -994,26 +1022,17 @@ declare namespace parse {
   ];
 }
 
-/** A word as a shell reads it back: bare when nothing in it is special to sh, bash or zsh;
- *  in single quotes otherwise; and as $'...' when it holds a newline or another control
- *  character, so the command stays one line to copy. A word may not start with `-`: desolate
- *  would take it for a flag. */
+/** Control characters, C0, DEL and C1: a newline would end the command line, and an escape
+ *  (a bracketed paste's end, ESC[201~) is read by the terminal, not the shell. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** A word as a shell reads it back: bare when nothing in it is special to sh, bash or zsh, in
+ *  single quotes otherwise (where `$`, a backquote and `!` are only themselves). A word with a
+ *  control character has no line to copy: commandLine refuses it first. */
 export const quote = (word: string): string => {
+  if (CONTROL.test(word)) throw new Error("a word to quote has a control character");
   if (/^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(word)) return word;
-  if (!/[\u0000-\u001f\u007f]/.test(word)) return `'${word.replaceAll("'", `'\\''`)}'`;
-  return `$'${[...word]
-    .map((ch) =>
-      ch === "\\" || ch === "'"
-        ? `\\${ch}`
-        : ch === "\n"
-          ? "\\n"
-          : ch === "\t"
-            ? "\\t"
-            : /[\u0000-\u001f\u007f]/.test(ch)
-              ? `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`
-              : ch,
-    )
-    .join("")}'`;
+  return `'${word.replaceAll("'", `'\\''`)}'`;
 };
 
 declare namespace quote {
@@ -1027,14 +1046,18 @@ declare namespace quote {
       [[word: "it's"], "'it'\\''s'"],
       [[word: "$HOME"], "'$HOME'"],
       [[word: "a`b`"], "'a`b`'"],
+      [[word: "!!"], "'!!'"],
       [[word: "*.example.com"], "'*.example.com'"],
       [[word: "~/x"], "'~/x'"],
       [[word: "=ls"], "'=ls'"],
       [[word: ""], "''"],
-      [[word: "one\ntwo's"], "$'one\\ntwo\\'s'"],
-      [[word: "a\tb\u0007"], "$'a\\tb\\x07'"],
     ]
   >;
+  /** a control character is not quoted, NUL among them */
+  export type Refuses = [
+    Throws<Invoke<typeof quote, [word: "a\u0000b"]>, "control character">,
+    Throws<Invoke<typeof quote, [word: "a\u001b[201~b"]>, "control character">,
+  ];
 }
 
 /** A command's fields, as the page's form gives them: an argument by its name, a flag by
@@ -1042,13 +1065,15 @@ declare namespace quote {
  *  takes no value. */
 export type Fields = Record<string, string | string[] | boolean | undefined>;
 
-/** The command line a command's form makes, each value quoted for a shell, and what it still
- *  needs (shown in the line as the help shows it); or why a value cannot be given. The command after `--` is the person's own, as they
- *  would type it at a terminal, on one line. */
+/** The command line a command's form makes, each value quoted for a shell, once it has every
+ *  value it needs (null until then: what it still needs is listed, never put in the line); or
+ *  why a value cannot be given. The command after `--` runs in the workspace: words a shell
+ *  would read as written go as they are, anything else (`a; b`, `$(x)`) as one line for bash
+ *  there, never for the Mac's shell. */
 export const commandLine = (
   id: string,
   fields: Fields,
-): { line: string; missing: string[] } | { error: string } => {
+): { line: string | null; missing: string[] } | { error: string } => {
   const c = COMMANDS.find((each) => each.id === id);
   if (!c) return { error: `desolate has no command '${id}'` };
   const words: string[] = ["desolate"];
@@ -1059,16 +1084,24 @@ export const commandLine = (
       (v): v is string => typeof v === "string" && v !== "",
     );
   };
+  for (const [key, value] of Object.entries(fields))
+    if ([value].flat().some((v) => typeof v === "string" && CONTROL.test(v)))
+      return {
+        error: `${key === "--" ? "the command after --" : key} has a control character (a line break, a tab, an escape): give it as plain text on one line`,
+      };
+  // The words after the verb, as the CLI will read them, and which field gave each.
+  const read: [word: string, key: string | null][] = [];
   for (const p of c.parts) {
-    if ("word" in p) words.push(p.word);
-    else if ("rest" in p) {
+    if ("word" in p) {
+      words.push(p.word);
+      if (words.length > 2) read.push([p.word, null]);
+    } else if ("rest" in p) {
       const command = typeof fields["--"] === "string" ? fields["--"].trim() : "";
-      if (/[\r\n]/.test(command)) return { error: "the command after -- is one line" };
-      if (command) words.push("--", command);
-      else if (!p.optional) {
-        missing.push("the command after --");
-        words.push("--", "<command...>");
-      }
+      const split = command.split(/\s+/);
+      if (!command) {
+        if (!p.optional) missing.push("the command after --");
+      } else if (split.every((w) => quote(w) === w)) words.push("--", ...split);
+      else words.push("--", "bash", "-lc", quote(command));
     } else if ("flag" in p && !p.value) {
       if (fields[`--${p.flag}`] === true || (!p.optional && !p.hidden)) words.push(`--${p.flag}`);
     } else {
@@ -1077,21 +1110,38 @@ export const commandLine = (
       const bad = given.find((v) => v.startsWith("-"));
       if (bad !== undefined)
         return { error: `${key} cannot start with '-': desolate would read '${bad}' as a flag` };
-      // What is still needed stands in the line as the help shows it.
-      if (!given.length && !p.optional) {
-        missing.push(key);
-        words.push(...("flag" in p ? [`--${p.flag}`, shown(p.value!)] : [shown(p)]));
-      }
+      if ("arg" in p) for (const value of given) read.push([value, key]);
+      if (!given.length && !p.optional) missing.push(key);
       for (const value of p.repeat ? given : given.slice(0, 1))
         words.push(...("flag" in p ? [`--${p.flag}`, quote(value)] : [quote(value)]));
     }
   }
+  // A value where another command of the verb has a word (a domain named `create`), which fits
+  // the line as well as this one: the CLI would read it as that command.
+  const words_ = read.map(([word]) => word);
+  for (const other of COMMANDS)
+    if (other !== c && other.verbs[0] === c.verbs[0] && fit(other, words_) >= fit(c, words_)) {
+      const theirs = other.parts.filter((p) => "word" in p || "arg" in p).slice(1);
+      const taken = read.find(
+        ([word, key], i) =>
+          key !== null && (theirs[i] as { word?: string } | undefined)?.word === word,
+      );
+      if (taken)
+        return {
+          error: `${taken[1]} cannot be '${taken[0]}': desolate would read it as the command word '${taken[0]}'`,
+        };
+    }
+  // One of these flags, and only one (`secret set`: --headers or --anywhere).
+  const said = c.oneOf.filter((flag) => fields[flag] === true || values(flag).length > 0);
+  if (said.length > 1) return { error: `${c.oneOf.join(" or ")}, not both` };
+  if (c.oneOf.length && !said.length) missing.push(c.oneOf.join(" or "));
   if (c.json && fields["--json"] === true) words.push("--json");
-  return { line: words.join(" "), missing };
+  return { line: missing.length ? null : words.join(" "), missing };
 };
 
 declare namespace commandLine {
-  /** in the command's order, each value quoted; what is still needed is said, not guessed */
+  /** in the command's order, each value quoted; with a value missing, no line, and what is
+   *  missing said */
   export type Makes = [
     Expect<
       Invoke<
@@ -1113,20 +1163,9 @@ declare namespace commandLine {
       }
     >,
     Expect<
-      Invoke<
-        typeof commandLine,
-        [id: "agent start", fields: { workspace: "acme/w1"; "--": "npm run dev" }]
-      >,
-      "=",
-      { line: "desolate agent start acme/w1 -- npm run dev"; missing: [] }
-    >,
-    Expect<
       Invoke<typeof commandLine, [id: "push", fields: { domain: "acme"; "--squash": true }]>,
       "=",
-      {
-        line: "desolate push acme <owner/repo> <branch> --expect <commit> --squash";
-        missing: ["repo", "branch", "--expect"];
-      }
+      { line: null; missing: ["repo", "branch", "--expect"] }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "approve --web", fields: {}]>,
@@ -1134,8 +1173,70 @@ declare namespace commandLine {
       { line: "desolate approve --web"; missing: [] }
     >,
   ];
-  /** a value desolate would read as a flag, and a second line after `--`, are refused; an
-   *  unknown command is said */
+  /** the command after `--` runs in the workspace: plain words as they are, a line with
+   *  anything a shell reads (`;`, `&&`, `$(...)`) as one argument to bash there, so nothing
+   *  of it runs on the Mac */
+  export type InTheWorkspace = [
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [id: "agent start", fields: { workspace: "acme/w1"; "--": "npm run dev -- --port 3000" }]
+      >,
+      "=",
+      { line: "desolate agent start acme/w1 -- npm run dev -- --port 3000"; missing: [] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [id: "exec", fields: { workspace: "acme/w1"; "--": "make && echo $(id); rm x" }]
+      >,
+      "=",
+      { line: "desolate exec acme/w1 -- bash -lc 'make && echo $(id); rm x'"; missing: [] }
+    >,
+  ];
+  /** secret set needs --headers or --anywhere, and not both, as the command does */
+  export type OneOf = [
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [id: "domain secret set", fields: { domain: "acme"; NAME: "KEY"; "--hosts": "api.x.com" }]
+      >,
+      "=",
+      { line: null; missing: ["--headers or --anywhere"] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [
+          id: "domain secret set",
+          fields: { domain: "acme"; NAME: "KEY"; "--hosts": "api.x.com"; "--anywhere": true },
+        ]
+      >,
+      "=",
+      { line: "desolate domain acme secret set KEY --hosts api.x.com --anywhere"; missing: [] }
+    >,
+    Expect<
+      Invoke<
+        typeof commandLine,
+        [
+          id: "domain secret set",
+          fields: {
+            domain: "acme";
+            NAME: "KEY";
+            "--hosts": "a";
+            "--headers": "authorization";
+            "--anywhere": true;
+          },
+        ]
+      >,
+      "=",
+      { error: "--headers or --anywhere, not both" }
+    >,
+  ];
+  /** what the command would read otherwise is refused: a value that starts with `-`, a control
+   *  character in any field (a line break, a bracketed paste's escape), and a value that is
+   *  another command's word where it stands; the control, a word that is not one, is taken.
+   *  An unknown command is said */
   export type Refuses = [
     Expect<
       Invoke<typeof commandLine, [id: "fetch", fields: { repo: "--all" }]>,
@@ -1145,7 +1246,31 @@ declare namespace commandLine {
     Expect<
       Invoke<typeof commandLine, [id: "exec", fields: { workspace: "a/b"; "--": "ls\nrm -rf ~" }]>,
       "=",
-      { error: "the command after -- is one line" }
+      {
+        error: "the command after -- has a control character (a line break, a tab, an escape): give it as plain text on one line";
+      }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "domain show", fields: { domain: "a\u001b[201~b" }]>,
+      "matches",
+      {
+        error: "domain has a control character (a line break, a tab, an escape): give it as plain text on one line";
+      }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "domain show", fields: { domain: "create" }]>,
+      "=",
+      { error: "domain cannot be 'create': desolate would read it as the command word 'create'" }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "offers", fields: { domain: "dismiss" }]>,
+      "matches",
+      { error: "domain cannot be 'dismiss': desolate would read it as the command word 'dismiss'" }
+    >,
+    Expect<
+      Invoke<typeof commandLine, [id: "domain show", fields: { domain: "created" }]>,
+      "=",
+      { line: "desolate domain created show"; missing: [] }
     >,
     Expect<
       Invoke<typeof commandLine, [id: "frob", fields: {}]>,
@@ -1153,6 +1278,37 @@ declare namespace commandLine {
       { error: "desolate has no command 'frob'" }
     >,
   ];
+}
+
+/** What the Commands page asks the state service for (POST /commands/line), which may be any
+ *  JSON: an object with a command's id and its fields is answered with its line, anything else
+ *  with a 400. */
+export const lineAsked = (
+  asked: unknown,
+): [status: 200 | 400, answer: ReturnType<typeof commandLine>] =>
+  isRecord(asked) && typeof asked.id === "string" && isRecord(asked.fields)
+    ? [200, commandLine(asked.id, asked.fields as Fields)]
+    : [400, { error: "a command's id and its fields" }];
+
+declare namespace lineAsked {
+  /** null, a list or a string is a bad request, not a failure; the control, a whole one, is
+   *  answered */
+  export type Answers = Table<
+    typeof lineAsked,
+    [
+      [[asked: null], [400, { error: "a command's id and its fields" }]],
+      [[asked: []], [400, { error: "a command's id and its fields" }]],
+      [[asked: "approve"], [400, { error: "a command's id and its fields" }]],
+      [
+        [asked: { id: "approve --web"; fields: null }],
+        [400, { error: "a command's id and its fields" }],
+      ],
+      [
+        [asked: { id: "approve --web"; fields: {} }],
+        [200, { line: "desolate approve --web"; missing: [] }],
+      ],
+    ]
+  >;
 }
 
 /** A command as JSON Schema (2020-12): an object whose properties are its arguments (by
@@ -1186,7 +1342,7 @@ export const jsonSchema = (id: string) => {
         ? {
             type: "string",
             title: "command",
-            description: "the command, as you would type it at a terminal",
+            description: "what to run in the workspace, as you would type it in its terminal",
             "x-kind": "text",
           }
         : "flag" in p && !p.value
@@ -1210,6 +1366,7 @@ export const jsonSchema = (id: string) => {
     "x-usage": `desolate ${usage(c)}`,
     "x-order": order,
     "x-group": c.group.replace(/:$/, ""),
+    ...(c.oneOf.length ? { oneOf: c.oneOf.map((flag) => ({ required: [flag] })) } : {}),
   };
 };
 

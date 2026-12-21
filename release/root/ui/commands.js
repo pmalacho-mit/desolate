@@ -135,13 +135,16 @@ const showLine = async (form, output, needs, copy) => {
     const made = await ask("/commands/line", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: idOf(chosen), fields: fieldsOf(form) }), signal: asking.signal });
     if (made.error) {
       output.textContent = "";
+      output.hidden = true;
       needs.textContent = made.error;
       copy.disabled = true;
       return;
     }
-    output.textContent = made.line;
+    // No line until it is whole: what is missing is said beside it, never put in it.
+    output.textContent = made.line || "";
+    output.hidden = !made.line;
     needs.textContent = made.missing.length ? `still needed: ${made.missing.join(", ")}` : "";
-    copy.disabled = made.missing.length > 0;
+    copy.disabled = !made.line;
   } catch (error) {
     if (error.name !== "AbortError") needs.textContent = error.message;
   }
@@ -221,7 +224,12 @@ const find = async (query) => {
   }
 };
 const fromHash = () => {
-  const id = decodeURIComponent(location.hash.slice(1));
+  let id = "";
+  try {
+    id = decodeURIComponent(location.hash.slice(1));
+  } catch {
+    return; // an address edited by hand (#%): no command
+  }
   const schema = schemas.find((s) => idOf(s) === id);
   if (schema) choose(schema);
 };

@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import * as path from "node:path";
-import { COMMANDS, commandLine, jsonSchema } from "../../../release/shared/commands.ts";
+import { COMMANDS, jsonSchema, lineAsked } from "../../../release/shared/commands.ts";
 import { search } from "../../../release/shared/command-search.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -167,8 +167,8 @@ createServer((req, res) => {
     let text = "";
     req.on("data", (chunk: Buffer) => (text += chunk));
     req.on("end", () => {
-      const asked = JSON.parse(text || "{}");
-      json(res, commandLine(asked.id, asked.fields ?? {}));
+      const [status, answer] = lineAsked(JSON.parse(text || "null"));
+      send(res, status, TYPES[".json"]!, JSON.stringify(answer));
     });
     return;
   }

@@ -1881,12 +1881,9 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     return json(res, 200, search(url.searchParams.get("q") ?? ""));
   }
   if (req.method === "POST" && url.pathname === "/commands/line") {
-    const { commandLine } = await import("../shared/commands.ts");
-    const asked = (await body(req)) as { id?: unknown; fields?: unknown };
-    const fields = asked.fields;
-    if (typeof asked.id !== "string" || !fields || typeof fields !== "object")
-      return json(res, 400, { error: "a command's id and its fields" });
-    return json(res, 200, commandLine(asked.id, fields as Record<string, never>));
+    const { lineAsked } = await import("../shared/commands.ts");
+    const [status, answer] = lineAsked(await body(req));
+    return json(res, status, answer);
   }
   if (req.method === "GET" && url.pathname === "/events") {
     res.writeHead(200, {
