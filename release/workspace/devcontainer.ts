@@ -1520,9 +1520,9 @@ const readOr = (file: string): string => {
  *  container is made again, and with it every service's image: the CLI runs `docker compose
  *  build` for all of them each time it makes the container (measured with CLI 0.88.0: a
  *  second service's changed build was built again). Whatever cannot be made to trust the CA
- *  with certainty is built as main builds it, and a note says so: a platform asked for (the made image is
- *  this VM's), a pull policy that would pull the made image, a value only the CLI fills in,
- *  compose files that cannot be read (`services` answers null). */
+ *  with certainty is built as main builds it, and a note says so: a platform asked for (the
+ *  made image is this VM's), a pull policy that would pull the made image, a value only the
+ *  CLI fills in, compose files that cannot be read (`services` answers null). */
 export const trustingSpec = async (
   spec: Record<string, unknown>,
   folder: string,
