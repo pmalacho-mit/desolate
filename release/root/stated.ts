@@ -1720,6 +1720,10 @@ const STATIC: Record<string, [string, string]> = {
   "/shown-text.js": ["../../shared/ui/shown-text.js", "text/javascript; charset=utf-8"],
   // An offered issue's preview: Markdown built as elements, never as HTML.
   "/markdown.js": ["../../shared/ui/markdown.js", "text/javascript; charset=utf-8"],
+  // Every desolate command, a form for each, and the command line it makes (shared/commands.ts).
+  "/commands": ["commands.html", "text/html; charset=utf-8"],
+  "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
+  "/commands.css": ["commands.css", "text/css; charset=utf-8"],
 };
 
 // The dashboard's sign-in codes, the last page of `desolate ui --open`'s chain
@@ -1862,6 +1866,28 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     );
   if (req.method === "GET" && url.pathname === "/state")
     return send(res, 200, "application/json; charset=utf-8", last || JSON.stringify(snapshot()));
+  // The Commands page: each command's JSON Schema, the search over them, and the command line a
+  // form makes. Text to copy only: none of these runs anything or reads the stack.
+  if (req.method === "GET" && url.pathname === "/commands.json") {
+    const { COMMANDS, jsonSchema } = await import("../shared/commands.ts");
+    return json(
+      res,
+      200,
+      COMMANDS.map((c) => jsonSchema(c.id)),
+    );
+  }
+  if (req.method === "GET" && url.pathname === "/commands/search") {
+    const { search } = await import("../shared/command-search.ts");
+    return json(res, 200, search(url.searchParams.get("q") ?? ""));
+  }
+  if (req.method === "POST" && url.pathname === "/commands/line") {
+    const { commandLine } = await import("../shared/commands.ts");
+    const asked = (await body(req)) as { id?: unknown; fields?: unknown };
+    const fields = asked.fields;
+    if (typeof asked.id !== "string" || !fields || typeof fields !== "object")
+      return json(res, 400, { error: "a command's id and its fields" });
+    return json(res, 200, commandLine(asked.id, fields as Record<string, never>));
+  }
   if (req.method === "GET" && url.pathname === "/events") {
     res.writeHead(200, {
       "content-type": "text/event-stream",

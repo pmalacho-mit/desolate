@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- desolate's Commands page: every command, found by what it is for, a form for each, and the
+     command line it makes, to copy. It runs nothing. The dashboard's rules: its own code only,
+     no remote resource, no inline script, nothing from the stack put on the page as HTML. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>desolate: commands</title>
+<link rel="stylesheet" href="/ui.css">
+<link rel="stylesheet" href="/commands.css">
+</head>
+<body>
+<header>
+  <h1>desolate</h1>
+  <span class="chip">Commands</span>
+  <span class="grow"></span>
+  <a class="button quiet small" href="/">Dashboard</a>
+</header>
+<main class="commands">
+  <section class="finder">
+    <input type="search" id="find" class="filter" placeholder="What do you want to do?" aria-label="find a command by what it does" autocomplete="off">
+    <ul id="found" class="found" aria-label="commands"></ul>
+  </section>
+  <section id="chosen" class="card chosen" aria-live="polite">
+    <p class="sub">Choose a command: its form makes the command line, for you to copy and run in a terminal on this Mac.</p>
+  </section>
+</main>
+<script src="/page-key.js"></script>
+<script src="/commands.js"></script>
+</body>
+</html>

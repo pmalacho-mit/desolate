@@ -7,6 +7,7 @@
 //   http://desolate.localhost:4790/?review           with the first offer's review open
 //   http://desolate.localhost:4790/?review&pick      and one of its commits picked
 //   http://desolate-approve.localhost:4790/          the approval page, a push waiting
+//   http://desolate.localhost:4790/commands          the Commands page
 //
 // Nothing here is the product: it never runs anything, and every action answers "ok" without
 // doing it. It listens on 127.0.0.1 only.
@@ -14,6 +15,8 @@ import * as fs from "node:fs";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import * as path from "node:path";
+import { COMMANDS, commandLine, jsonSchema } from "../../../release/shared/commands.ts";
+import { search } from "../../../release/shared/command-search.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const RELEASE = path.resolve(HERE, "../../../release");
@@ -55,6 +58,18 @@ const dashboard = (res: ServerResponse, url: URL) => {
       return file(res, path.join(ui, "dashboard.css"));
     case "/ui.js":
       return file(res, path.join(ui, "dashboard.js"));
+    case "/commands":
+      return page(res, url, path.join(ui, "commands.html"));
+    case "/commands.js":
+    case "/commands.css":
+      return file(res, path.join(ui, url.pathname.slice(1)));
+    case "/commands.json":
+      return json(
+        res,
+        COMMANDS.map((c) => jsonSchema(c.id)),
+      );
+    case "/commands/search":
+      return json(res, search(url.searchParams.get("q") ?? ""));
     case "/highlight.js":
     case "/highlight-worker.js":
     case "/markdown.js":
@@ -147,6 +162,16 @@ createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://preview");
   const host = String(req.headers.host ?? "").replace(/:\d+$/, "");
   if (host === "desolate-approve.localhost") return approvals(res, url);
+  // The command line a form makes, as the state service makes it (root/stated.ts).
+  if (url.pathname === "/commands/line") {
+    let text = "";
+    req.on("data", (chunk: Buffer) => (text += chunk));
+    req.on("end", () => {
+      const asked = JSON.parse(text || "{}");
+      json(res, commandLine(asked.id, asked.fields ?? {}));
+    });
+    return;
+  }
   return dashboard(res, url);
 }).listen(PORT, "127.0.0.1", () =>
   process.stderr.write(

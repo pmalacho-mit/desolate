@@ -1,0 +1,29 @@
+/* The Commands page (commands.html), on the dashboard's look (dashboard.css, /ui.css): a list
+   of commands on the left, the chosen one's form on the right. */
+main.commands { max-width: 1180px; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); align-items: start; gap: var(--s6); }
+.finder { display: grid; gap: var(--s3); position: sticky; top: 68px; }
+.finder input.filter { width: 100%; }
+ul.found { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 150px); overflow: auto; display: grid; gap: 2px; }
+ul.found button { width: 100%; min-height: 0; padding: var(--s2) var(--s3); display: grid; gap: 2px; justify-items: start; text-align: left; background: none; border: 0; box-shadow: none; color: var(--ink); border-radius: 8px; font: inherit; }
+ul.found button:hover { background: var(--hover); opacity: 1; }
+ul.found button[aria-current="true"] { background: var(--raise); }
+ul.found .words { font: 600 12.5px var(--mono); }
+ul.found .summary { color: var(--soft); font-size: 12.5px; }
+.chosen h3 { font-family: var(--mono); }
+.chosen .usage { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chosen form { display: grid; gap: var(--s3); }
+.field { display: grid; gap: var(--s1); }
+.field > label { font: 600 12.5px var(--mono); }
+.field .hint { color: var(--soft); font-size: 12px; }
+.field input[type="text"], .field select { width: 100%; }
+.field.check { grid-template-columns: auto 1fr; align-items: center; column-gap: var(--s2); }
+.field.check input { height: auto; }
+.field .many { display: grid; gap: var(--s1); }
+.line { display: flex; gap: var(--s2); align-items: start; }
+.line output { flex: 1; font: 12.5px/1.6 var(--mono); padding: var(--s2) var(--s3); background: var(--raise); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: var(--btn); }
+.needs { color: var(--orange); font-size: 12.5px; }
+@media (max-width: 760px) {
+  main.commands { grid-template-columns: minmax(0, 1fr); }
+  .finder { position: static; }
+  ul.found { max-height: 40vh; }
+}

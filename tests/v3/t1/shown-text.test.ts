@@ -341,6 +341,7 @@ describe("T1 one rule: the pages' copy is shared/text.ts's", () => {
       "shared/ui/shown-text.js",
       "host/approve-ui/approve.js",
       "root/ui/dashboard.js",
+      "root/ui/commands.js",
     ])
       assert.doesNotMatch(
         source(script),
