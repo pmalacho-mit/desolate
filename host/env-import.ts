@@ -31,6 +31,7 @@ import type {
 import type { Refusal } from "../shared/exit.ts";
 import type { emptyHome, readState, writeState } from "../.harness/home.ts";
 import type { quietOps } from "../.harness/host-env-import.ts";
+import type { refusalOf } from "../.harness/refusal.ts";
 
 /** A .env's size, at most: one a person writes by hand. */
 export const ENV_MAX = 64 * 1024;
@@ -58,6 +59,116 @@ const remember = (domain: string, decided: Record<string, Decision>) => {
   const merged = { ...rememberedOf(domain), ...decided };
   fs.writeFileSync(choicesFile(domain), `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
 };
+
+/** What `secret copy --all --from <from>` brings of the domain `from`'s remembered choices:
+ *  the hosts chosen for a key whose secret is among those copied (`names`), which this domain
+ *  has not decided. Only those: a choice to keep a key's value in the workspace's .env is the
+ *  domain's own to make, at its own import. A key this domain remembers otherwise is refused,
+ *  before anything is copied: a copy adds, it never replaces. Nothing is written here;
+ *  `rememberCopied` writes what this answers. */
+export const choicesToCopy = (
+  from: string,
+  domain: string,
+  names: string[],
+): Record<string, Decision> => {
+  const mine = rememberedOf(domain);
+  const theirs = Object.entries(rememberedOf(from)).filter(
+    ([key, decision]) => decision.kind === "secret" && names.includes(secretName(key)),
+  );
+  const differ = theirs
+    .filter(
+      ([key, decision]) => key in mine && JSON.stringify(mine[key]) !== JSON.stringify(decision),
+    )
+    .map(([key]) => key)
+    .sort();
+  if (differ.length > 0)
+    refuse(
+      `the domain ${domain} remembers other .env import choices than ${from} for ${differ.join(", ")}, so nothing was copied`,
+      `desolate domain ${domain} secret copy --all --from ${from} --exclude ${differ.map(secretName).join(" --exclude ")}, or forget ${domain}'s remembered choices, so its next import asks again: rm ${choicesFile(domain)}`,
+    );
+  return Object.fromEntries(theirs.filter(([key]) => !(key in mine)));
+};
+
+/** Writes what choicesToCopy answered, once the secrets are copied. */
+export const rememberCopied = (domain: string, decided: Record<string, Decision>) =>
+  remember(domain, decided);
+
+declare namespace choicesToCopy {
+  type Remembered = Invoke<
+    typeof writeState,
+    [
+      name: "env-import/beta.json",
+      text: '{"OPENAI_API_KEY":{"kind":"secret","hosts":["api.openai.com"],"headers":["authorization"]},"MAPS_KEY":{"kind":"secret","hosts":["maps.example.com"],"headers":null},"PORT":{"kind":"local"}}',
+    ]
+  >;
+  /** the hosts of each copied secret's key the domain has not decided: not a key whose secret
+   *  is not copied (MAPS_KEY), nor a choice to keep a value (PORT); one decided the same way
+   *  is no conflict */
+  export type Adds = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Remembered,
+      Invoke<
+        typeof writeState,
+        [
+          name: "env-import/acme.json",
+          text: '{"OPENAI_API_KEY":{"kind":"secret","hosts":["api.openai.com"],"headers":["authorization"]}}',
+        ]
+      >,
+    ],
+    Expect<
+      Invoke<
+        typeof choicesToCopy,
+        [from: "beta", domain: "acme", names: ["OPENAI-API-KEY", "PORT"]]
+      >,
+      "=",
+      {}
+    >
+  >;
+  /** the hosts of a copied secret's key the domain has not decided */
+  export type AddsNew = Given<
+    [Invoke<typeof emptyHome>, Remembered],
+    Expect<
+      Invoke<typeof choicesToCopy, [from: "beta", domain: "acme", names: ["OPENAI-API-KEY"]]>,
+      "=",
+      {
+        OPENAI_API_KEY: { kind: "secret"; hosts: ["api.openai.com"]; headers: ["authorization"] };
+      }
+    >
+  >;
+  /** a key the domain decided otherwise is refused, and nothing is written */
+  export type Differs = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Remembered,
+      Invoke<
+        typeof writeState,
+        [
+          name: "env-import/acme.json",
+          text: '{"OPENAI_API_KEY":{"kind":"secret","hosts":["llm.example.com"],"headers":null}}',
+        ]
+      >,
+    ],
+    [
+      Expect<
+        Invoke<
+          typeof refusalOf,
+          [f: typeof choicesToCopy, args: [from: "beta", domain: "acme", names: ["OPENAI-API-KEY"]]]
+        >,
+        "matches",
+        {
+          message: "the domain acme remembers other .env import choices than beta for OPENAI_API_KEY, so nothing was copied";
+          code: 1;
+        }
+      >,
+      Expect<
+        Invoke<typeof readState, [name: "env-import/acme.json"]>,
+        "=",
+        '{"OPENAI_API_KEY":{"kind":"secret","hosts":["llm.example.com"],"headers":null}}'
+      >,
+    ]
+  >;
+}
 
 /** What the person decides about one key: on the page, or with `--choose`. */
 export type Choice = {

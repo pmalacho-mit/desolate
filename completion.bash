@@ -64,7 +64,7 @@ _desolate() {
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "${COMP_WORDS[4]:-}" = recommend ]; then words="--all"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -eq 4 ]; then words="list set copy on off rm show import"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -gt 5 ]; then
-                    case "${COMP_WORDS[4]:-}" in set) words="--hosts --headers --anywhere" ;; copy) words="--from $(_desolate_domains)" ;; on) words="--ttl" ;; import) words="--dry-run --print-env --in-place --choose" ;; esac
+                    case "${COMP_WORDS[4]:-}" in set) words="--hosts --headers --anywhere" ;; copy) words="--all --from --exclude $(_desolate_domains)" ;; on) words="--ttl" ;; import) words="--dry-run --print-env --in-place --choose" ;; esac
                 else case "${COMP_WORDS[3]:-}" in add) words="--repo $(_desolate_repos)" ;; remove) words="--repo --discard $(_desolate_repos)" ;; size) words="--cpus --memory --disk --clear" ;; spawn) words="--max" ;; stats) words="--json" ;; env) words="--from $(_desolate_repos)" ;; esac
                 fi ;;
             up) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"; else words="--name --branch --checkout --base --fetch --cpus --memory --disk"; fi ;;
