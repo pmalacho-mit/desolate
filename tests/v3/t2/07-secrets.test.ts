@@ -481,7 +481,7 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.match(
       started.stdout,
       new RegExp(`^  devcontainer up \\(${IMAGE.replace(/[./]/g, "\\$&")}, user dev\\)$`, "m"),
-      started.stdout + started.stderr,
+      `${started.stdout}${inWs("built/w1", "head -c 3000 ~/.desolate-devcontainer/up.log; ls -la ~/.desolate-devcontainer ~/.desolate-devcontainer/trust; cat /desolate/inbox/secrets.json; head -2 /desolate/inbox/ca.pem; docker image ls").stdout}`,
     );
     const container = "$(jq -r .containerId /run/desolate/devcontainer.json)";
     const fetched = inWs("built/w1", `docker exec ${container} cat /etc/fetched-in-the-build`);

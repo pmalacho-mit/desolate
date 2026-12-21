@@ -1626,7 +1626,9 @@ const main = async () => {
         { idleMs: UP_QUIET_MS, signal: gone, env: { ...process.env, DOCKER_BUILDKIT: "1" } },
       ),
   );
-  const log = `${up.stderr}\n${up.stdout}`;
+  // What the trust step said heads the log: a build that then fails on a certificate is
+  // explained there, though the state of a failed build holds no notes.
+  const log = `${trust.notes.map((note) => `desolate: ${note}\n`).join("")}${up.stderr}\n${up.stdout}`;
   fs.writeFileSync(path.join(dir, "up.log"), log);
   let result: {
     outcome?: string;
