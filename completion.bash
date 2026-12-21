@@ -79,8 +79,8 @@ _desolate() {
             issue) if [ "$COMP_CWORD" -eq 2 ]; then words="publish refuse"; fi ;;
             rm) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces) $(_desolate_domains)"; else words="--discard --if-clean --if-pushed"; fi ;;
             exec) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--checkout --vm --"; fi ;;
-            clone) if [ "$COMP_CWORD" -gt 2 ]; then words="--no-push --anonymous --domain --no-domain --keys-by-hand"; fi ;;
-            fetch) words="$(_desolate_repos)" ;;
+            clone) if [ "$COMP_CWORD" -gt 2 ]; then words="--no-push --anonymous --domain --no-domain --keys-by-hand --json"; fi ;;
+            fetch) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_repos)"; else words="--json"; fi ;;
             keys) words="$(_desolate_repos) --check --renew --json" ;;
             upstream) if [ "$COMP_CWORD" -eq 2 ] || [ "$COMP_CWORD" -eq 4 ]; then words="$(_desolate_repos)"; else words="--from --no-wait --remote"; fi ;;
             review)

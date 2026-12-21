@@ -3,7 +3,15 @@
 import { forTerminal } from "../shared/text.ts";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import {
+  COMMANDS,
+  helpFor,
+  helpLines,
+  helpText,
+  parse,
+  riskLines,
+  VERBS,
+} from "../shared/commands.ts";
 import { EXIT, meant, Refusal, refuse } from "../shared/exit.ts";
 import { parseRepo } from "../shared/names.ts";
 import { openInBrowser } from "./browser.ts";
@@ -21,110 +29,7 @@ import type { refusalOf } from "../.harness/refusal.ts";
 const HELP = `desolate: develop in VMs of their own. A workspace per task, an editor inside it, every push through you.
 On macOS only, for now: its VMs are Apple's (Lima's vz), on a Mac with Apple silicon.
 
-Every day: a workspace, your work in it, and its push:
-  desolate up <domain> [--name <workspace>] [--branch <branch>] [--fetch] [--base <ref>]
-              [--cpus <n>] [--memory <8g>] [--disk <60g>]   (defaults: from this Mac; per domain: domain <d> size)
-              [--checkout <owner/repo>=main|worktree:<branch>]   a workspace: one VM, its checkouts
-  desolate list [<domain>] [--json]
-  desolate editor <domain>/<workspace> [--open] [--json]         the address of its editor, for your browser
-  desolate editor defaults [--json] | set <setting> <value> | unset <setting> | replace | reset
-                                                                 every editor's default settings (its own, the devcontainer's override them)
-  desolate exec <domain>/<workspace> [--checkout <repo>] [--vm] -- <cmd>
-                                                                 a command in its devcontainer (bash: a shell there)
-                                                                 (or in the VM itself: when it has none, or --vm)
-  desolate ports [<domain>/<workspace>] [--json]                 what is forwarded, at which URL; what is reserved
-  desolate stop | start | rm <domain>/<workspace>
-  desolate resize <domain>/<workspace> [--cpus <n>] [--memory <16g>] [--disk <60g>]
-                                                                 a stopped workspace's size (no flags: what it has, and its project asks)
-  desolate rm <domain>/<workspace> --if-clean [--if-pushed]      only if nothing in it would be lost (and its commits are on the remote)
-  desolate up <domain> ... -- <command...>                       and an agent in it, once it is up
-  desolate ui [--open | --link] [--json]                         the dashboard's address; --open signs your browser in to all three pages
-  desolate offers [<domain>] [--json]                            what workspaces have offered: needs you
-  desolate offers dismiss <domain> <owner/repo> <branch>         not this one: off "Needs you" (the branch stays)
-  desolate branches [<domain>] [--json]                          every branch each domain has (offered or not)
-  desolate issues [--json]                                       GitHub issues workspaces offered: edit them on the dashboard
-  desolate issue publish | refuse <id>                           create one on GitHub, as you, once you have read it (or not)
-  desolate review <domain> <owner/repo> <branch> [--diff] [--against origin|domain] [--json]
-                                                                 what a push would send; --diff: the diff itself
-  desolate push <domain> <owner/repo> <branch> --expect <commit> [--squash] [--replace]
-                                                                 to the remote; you approve it here, on the
-                                                                 host, on your terminal. --squash: its commits as
-                                                                 one; --replace: a push that does not build on the
-                                                                 remote's branch, which it then replaces
-  desolate approve [--web [--open] | --selftest | --squash]      approve a push waiting for you (the dashboard's, the
-                                                                 git terminal's, the root shell's)
-                                                                 (--web: the approval page's address, for one click)
-  desolate git [<owner/repo>] [--open]                           a shell in the git VM, in your browser: your own
-                                                                 clones, git and nothing else; pushes wait for approval
-  desolate status | board <domain>[/<workspace>] [--json]        how each checkout says its work is going
-
-Your repositories and domains:
-  desolate clone <owner/repo> [--no-push] [--anonymous]          keys, mirror (with LFS), root clone, and a domain
-                [--domain <d> | --no-domain]                    named owner--repo (or <d>; or none)
-                [--keys-by-hand]                                 print the deploy keys for the repository's admin to add
-  desolate fetch <owner/repo>                                    remote -> mirror
-  desolate repos [--json]
-  desolate keys [<owner/repo>] [--json]                          which keys the root holds; a key's public half
-                [--check]                                        ask GitHub (your gh) whether the repository has them
-                [--renew]                                        a new pair for <owner/repo> in place of the old, on GitHub too
-  desolate domain create <slug> [--title "..."] [--repo <owner/repo>]...
-                                                                 a trust boundary: repositories and secrets
-  desolate domain <slug> add --repo <owner/repo>                 give the domain a repository
-  desolate domain <slug> remove --repo <owner/repo> [--discard]  take one out, if nothing of it would be lost (its workspaces stopped)
-  desolate domain <slug> size [--cpus <n>] [--memory <8g>] [--disk <60g>] [--clear]
-                                                                 what its new workspaces get (shown: the effective size)
-  desolate domain <slug> spawn [--max <n>|none]                  limit the workspaces its workspaces start (none: no limit, the default; 0: off)
-  desolate domain <slug> stats [--json]                          its workspaces, who started each, its limit, this Mac
-  desolate domain <slug> env [--from <owner/repo>]               whose devcontainer.json its workspaces run
-  desolate domain <slug> net [open | enforce | allow <host>... | deny <host>... | hold <size>]
-                                                                 the domain's network rules, at its proxies
-  desolate net log [<domain>] [--last <n>] [--json]              what each workspace asked to reach, and the verdict
-  desolate domain <domain> net recommend [--all]                 what it reached that is not on its list
-  desolate domain <domain> net local <name> <port>|off           its workspaces reach the Mac's 127.0.0.1:<port> as http://<name>.mac.internal/
-  desolate domain <domain> secret set <NAME> --hosts <h>[,...] --headers <h>[,...] (or --anywhere) | copy <NAME> --from <d> | copy --all --from <d> [--exclude <NAME>]... | list | off | on [--ttl 30m] | rm | show
-                                                                 a secret: the value on stdin, the name in workspaces
-  desolate domain <domain> secret import <.env> [--dry-run] [--print-env | --in-place] [--choose KEY=secret:<host>[@<header>] | KEY=value]
-                                                                 a project's .env: its API keys become secrets, and the .env their names
-  desolate rm <domain> [--discard]                               the domain and its clones, only if nothing would be lost (--discard: lose it)
-
-Programs kept running in a workspace (a dev server, a watcher, a coding agent):
-  desolate agent start <domain>/<workspace> [--name <n>] [--checkout <repo>] -- <command...>
-                                                                 any program kept running in a workspace (a dev server,
-                                                                 a watcher, a coding agent), with its terminal; no tmux
-  desolate agent attach|log|stop <domain>/<workspace> [--name <n>]   attach: your terminal on it; Ctrl-] detaches
-  desolate agent log <domain>/<workspace> [--all | --lines <n> | --since <10m|date>] [--raw]   what it printed; --raw keeps its escapes
-  desolate agent stop <domain>/<workspace> [--kill]              Ctrl-C, then asks; --kill ends it at once
-  desolate agent list [<domain>[/<workspace>]] [--json]          the running ones; a workspace named: its every one
-
-Hearing about it, and scripting it:
-  desolate notify                                               notifications on this Mac: a push waiting, an offer,
-                                                                 a workspace asking for you, a push done; until stopped
-  desolate events [--replay <n>]                                 what happens, as JSON lines, until stopped: pushed,
-                                                                 offered, status, approval-waiting, workspace-up, ...
-
-Suede dependencies:
-  desolate suede changed <owner/repo> <commit> [--from <commit>] [--json]
-                                                                 which vendored suede dependencies a commit changed
-  desolate upstream <consumer> <dependency-dir> <owner/repo> [--from <domain>/<branch>] [--no-wait] [--remote <url>]
-                                                                 a consumer's change to a vendored suede dependency,
-                                                                 proposed to it (suede's upstream, pinned, in the git
-                                                                 VM); you approve the push; waits for the pull request
-
-The stack itself:
-  desolate bootstrap [--forge github]                            from nothing to a working stack
-  desolate doctor [--json]                                       check it; every failure names its fix
-  desolate version                                               which desolate this is: its commit, and whether it
-                                                                 has local changes
-  desolate down                                                  stop every VM and the daemon; remove nothing
-  desolate destroy [--all]                                       remove the VMs (--all: and ~/.desolate)
-  desolate settings [--json] | set <name> <value> | unset <name>
-                                                                 what depends on this Mac or on you (VM sizes, how many
-                                                                 of things): each one's value, default and why
-  desolate root shell                                            the root's terminal: git on the root clones
-  desolate host-key <vm>                                         a VM that holds no ssh host key desolate recorded
-                                                                 for it: take the one it shows once, give it a new one
-  desolate completion                                            tab completion for zsh and bash (below)
-  desolate help                                                  this text
+${helpText()}
 
 Recipes (scripts of these commands, for tasks you do often: an agent on a task, Claude Code, issues):
   ~/desolate/recipes/README.md. Tab completion names your domains and workspaces: echo 'source <(desolate completion)' >> ~/.zshrc
@@ -138,82 +43,6 @@ that ended 77 is a workspace's spawn or close the host refused.)`;
 // VM's error) never reaches the terminal as something it would act on (shared/text.ts).
 const out = (line: string) => process.stdout.write(`${forTerminal(line)}\n`);
 const err = (line: string) => process.stderr.write(`${forTerminal(line)}\n`);
-
-type Flags = { values: Record<string, unknown>; positionals: string[] };
-const flags = (
-  argv: string[],
-  options: Record<string, { type: "boolean" | "string"; multiple?: boolean }>,
-  verb?: string,
-): Flags => {
-  try {
-    return parseArgs({
-      args: argv,
-      options: { json: { type: "boolean" }, help: { type: "boolean" }, ...options },
-      allowPositionals: true,
-      strict: true,
-    }) as Flags;
-  } catch (error) {
-    // The fix is the verb's own lines of the help, not all of it.
-    throw new Refusal(
-      (error as Error).message,
-      verb ? `desolate ${verb} --help` : "desolate help",
-      EXIT.usage,
-    );
-  }
-};
-
-declare namespace flags {
-  /** every command takes --json and --help besides its own; the rest are its positionals */
-  export type Reads = Expect<
-    Invoke<
-      typeof flags,
-      [
-        argv: [
-          "acme",
-          "--name",
-          "w1",
-          "--checkout",
-          "acme/web=main",
-          "--checkout",
-          "acme/api=main",
-          "--json",
-        ],
-        options: { name: { type: "string" }; checkout: { type: "string"; multiple: true } },
-      ]
-    >,
-    "=",
-    {
-      values: { name: "w1"; checkout: ["acme/web=main", "acme/api=main"]; json: true };
-      positionals: ["acme"];
-    }
-  >;
-  /** a flag the command does not take is a usage error (exit 64) that points at the verb's
-   *  help (all of it, with no verb named), never a word passed on; a string flag with no value
-   *  is not read as a boolean */
-  export type Refuses = [
-    Expect<
-      Invoke<
-        typeof refusalOf,
-        [f: typeof flags, args: [argv: ["acme", "--force"], options: {}, verb: "up"]]
-      >,
-      "matches",
-      { fix: "desolate up --help"; code: 64 }
-    >,
-    Expect<
-      Invoke<typeof refusalOf, [f: typeof flags, args: [argv: ["acme", "--force"], options: {}]]>,
-      "matches",
-      { fix: "desolate help"; code: 64 }
-    >,
-    Throws<
-      Invoke<typeof flags, [argv: ["acme", "--force"], options: {}]>,
-      "Unknown option '--force'"
-    >,
-    Throws<
-      Invoke<typeof flags, [argv: ["acme", "--name"], options: { name: { type: "string" } }]>,
-      "argument missing"
-    >,
-  ];
-}
 
 /** Whether a command line asks for help: `--help` or `-h` anywhere before a `--`. Asked, the
  *  command does not run. (Every verb's flags take `--help`, and none acted on it: `desolate
@@ -242,67 +71,28 @@ declare namespace askedForHelp {
   >;
 }
 
-/** The verbs a help line names. A line may name several: `  desolate stop | start | rm <w>`. */
-const named = (line: string): string[] =>
-  /^  desolate ((?:[\w-]+ \| )*[\w-]+)/.exec(line)?.[1]!.split(" | ") ?? [];
-
-/** The verbs the help names: the only ones there are. Another is refused against them, and
- *  T1 holds tab completion to the same list (tests/v3/t1/cli-flags.test.ts). */
-const VERBS = new Set(HELP.split("\n").flatMap(named));
-
-/** The help's lines for one verb (each `  desolate <verb> ...` line and the lines that carry it
- *  on), or none. */
-const helpFor = (help: string, verb: string): string[] => {
-  const lines: string[] = [];
-  let taking = false;
-  for (const line of help.split("\n")) {
-    const verbs = named(line);
-    if (verbs.length) taking = verbs.includes(verb);
-    else if (!/^ {4,}\S/.test(line)) taking = false;
-    if (taking) lines.push(line);
-  }
-  return lines;
-};
-
-declare namespace helpFor {
-  /** a verb's lines, with their carried-on lines; another verb's are left out */
-  export type Picks = Expect<
-    Invoke<
-      typeof helpFor,
-      [
-        help: "Workspaces:\n  desolate rm <w>      remove it\n                       its branches stay\n  desolate rmx         another\n  desolate rm --all    all of them\nExit codes: 0 ok",
-        verb: "rm",
-      ]
-    >,
-    "=",
-    [
-      "  desolate rm <w>      remove it",
-      "                       its branches stay",
-      "  desolate rm --all    all of them",
-    ]
-  >;
-  /** a line that names several verbs is each one's */
-  export type Several = Expect<
-    Invoke<
-      typeof helpFor,
-      [help: "  desolate stop | start | rm <w>   one\n  desolate starts   another", verb: "start"]
-    >,
-    "=",
-    ["  desolate stop | start | rm <w>   one"]
-  >;
-  /** an unknown verb has no lines */
-  export type None = Expect<
-    Invoke<typeof helpFor, [help: "  desolate rm <w>   remove it", verb: "nope"]>,
-    "=",
-    []
-  >;
-}
-
 const main = async (argv: string[]): Promise<number> => {
   const [first, ...rest] = argv;
   const verb = first === "--version" ? "version" : first;
-  const parse = (args: string[], options: Parameters<typeof flags>[1]) =>
-    flags(args, options, verb);
+  // The command line, read by the verb's commands (shared/commands.ts).
+  const read = () => parse([verb ?? "", ...rest]);
+  // `desolate help <words>`: the commands those words find (shared/command-search.ts). With no
+  // word to search by (`help -h`, `help the`), all of the help.
+  const asked = verb === "help" ? rest.filter((word) => !word.startsWith("-")).join(" ") : "";
+  const finding = asked ? await import("../shared/command-search.ts") : null;
+  if (finding && finding.terms(asked).length) {
+    const { search } = finding;
+    const found = search(asked, 3);
+    if (!found.length)
+      refuse(
+        `no command matches '${asked}'`,
+        "desolate help   (every command, with what each is for)",
+        EXIT.usage,
+      );
+    for (const c of found.map((id) => COMMANDS.find((each) => each.id === id)!))
+      for (const line of [...helpLines(c), ...riskLines(c)]) out(line);
+    return EXIT.ok;
+  }
   if (!verb || verb === "help" || verb === "--help" || verb === "-h") {
     out(HELP);
     return verb ? EXIT.ok : EXIT.usage;
@@ -319,11 +109,11 @@ const main = async (argv: string[]): Promise<number> => {
   if (!VERBS.has(verb))
     refuse(`desolate has no command '${verb}'${meant(verb, VERBS)}`, "desolate help", EXIT.usage);
   if (askedForHelp(rest)) {
-    for (const line of helpFor(HELP, verb)) out(line);
+    for (const line of helpFor(verb)) out(line);
     return EXIT.ok;
   }
   if (verb === "version") {
-    parse(rest, {});
+    read();
     out((await import("./bootstrap.ts")).versionOf());
     return EXIT.ok;
   }
@@ -338,10 +128,7 @@ const main = async (argv: string[]): Promise<number> => {
       "desolate bootstrap   (5 to 10 minutes the first time)",
     );
   if (verb === "bootstrap") {
-    const { values } = parse(rest, {
-      forge: { type: "string" },
-      "forge-known-hosts": { type: "string" },
-    });
+    const { values } = read();
     const { bootstrap } = await import("./bootstrap.ts");
     await bootstrap(
       {
@@ -353,23 +140,17 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "doctor") {
-    const { values } = parse(rest, {});
+    const { values } = read();
     const { doctor } = await import("./bootstrap.ts");
     return (await doctor(out, values.json === true)) === 0 ? EXIT.ok : EXIT.failed;
   }
   if (verb === "destroy") {
-    const { values } = parse(rest, { all: { type: "boolean" } });
+    const { values } = read();
     const { destroy } = await import("./bootstrap.ts");
     return (await destroy({ all: values.all === true }, out)).length === 0 ? EXIT.ok : EXIT.failed;
   }
   if (verb === "clone") {
-    const { values, positionals } = parse(rest, {
-      "no-push": { type: "boolean" },
-      anonymous: { type: "boolean" },
-      domain: { type: "string" },
-      "no-domain": { type: "boolean" },
-      "keys-by-hand": { type: "boolean" },
-    });
+    const { values, positionals } = read();
     const { clone } = await import("./repos.ts");
     if (values.domain !== undefined && values["no-domain"] === true)
       refuse("--domain and --no-domain say opposite things", "give one of them", EXIT.usage);
@@ -387,16 +168,13 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "fetch") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const { fetch } = await import("./repos.ts");
     await fetch(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "keys") {
-    const { values, positionals } = parse(rest, {
-      check: { type: "boolean" },
-      renew: { type: "boolean" },
-    });
+    const { values, positionals } = read();
     const { checkKeys, keys, renewKeys } = await import("./repos.ts");
     if (values.check === true && values.renew === true)
       refuse("--check and --renew are two commands", "give one of them", EXIT.usage);
@@ -410,61 +188,27 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "repos") {
-    const { values } = parse(rest, {});
+    const { values } = read();
     const { repos } = await import("./repos.ts");
     await repos(out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "domain") {
-    const { values, positionals } = parse(rest, {
-      title: { type: "string" },
-      repo: { type: "string", multiple: true },
-      max: { type: "string" },
-      cpus: { type: "string" },
-      memory: { type: "string" },
-      disk: { type: "string" },
-      clear: { type: "boolean" },
-      hosts: { type: "string" },
-      headers: { type: "string" },
-      anywhere: { type: "boolean" },
-      ttl: { type: "string" },
-      secret: { type: "string" },
-      from: { type: "string" },
-      "dry-run": { type: "boolean" },
-      "print-env": { type: "boolean" },
-      "in-place": { type: "boolean" },
-      choose: { type: "string", multiple: true },
-      exclude: { type: "string", multiple: true },
-      all: { type: "boolean" },
-      discard: { type: "boolean" },
-    });
+    const { values, positionals } = read();
     const { domainCommand } = await import("./domains.ts");
     await domainCommand(positionals, values, out);
     return EXIT.ok;
   }
   if (verb === "net" && rest[0] === "log") {
-    const { values, positionals } = parse(rest.slice(1), { last: { type: "string" } });
+    const { values, positionals } = read();
     const { netLog } = await import("./domains.ts");
-    await netLog(positionals[0], values, out);
+    await netLog(positionals[1], values, out);
     return EXIT.ok;
   }
   if (verb === "up") {
     // `--` ends desolate's own flags: everything after it is an agent's command, started in
     // the workspace once it is up.
-    const dash = rest.indexOf("--");
-    const own = dash >= 0 ? rest.slice(0, dash) : rest;
-    const command = dash >= 0 ? rest.slice(dash + 1) : [];
-    const { values, positionals } = parse(own, {
-      name: { type: "string" },
-      checkout: { type: "string", multiple: true },
-      branch: { type: "string" },
-      base: { type: "string" },
-      fetch: { type: "boolean" },
-      cpus: { type: "string" },
-      memory: { type: "string" },
-      disk: { type: "string" },
-      "started-by": { type: "string" },
-    });
+    const { values, positionals, rest: command } = read();
     const { up, sizeFlags } = await import("./workspaces.ts");
     await up(
       positionals[0],
@@ -476,7 +220,7 @@ const main = async (argv: string[]): Promise<number> => {
         fetch: values.fetch === true,
         size: sizeFlags(values),
         startedBy: values["started-by"] as string | undefined,
-        command,
+        command: command ?? [],
       },
       out,
       values.json === true,
@@ -484,7 +228,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if ((verb === "status" || verb === "board") && rest.some((arg) => !arg.startsWith("-"))) {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const { status } = await import("./status.ts");
     await status(positionals[0], out, values.json === true, async () => {
       const { ports } = await import("./daemon-client.ts");
@@ -493,17 +237,13 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "list" || verb === "status" || verb === "board") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const { list } = await import("./workspaces.ts");
     await list(out, values.json === true, positionals[0]);
     return EXIT.ok;
   }
   if (verb === "resize") {
-    const { values, positionals } = parse(rest, {
-      cpus: { type: "string" },
-      memory: { type: "string" },
-      disk: { type: "string" },
-    });
+    const { values, positionals } = read();
     const { resize, sizeFlags } = await import("./workspaces.ts");
     await resize(
       positionals[0],
@@ -513,16 +253,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "stop" || verb === "start" || verb === "rm") {
-    const { values, positionals } = parse(
-      rest,
-      verb === "rm"
-        ? {
-            "if-clean": { type: "boolean" },
-            "if-pushed": { type: "boolean" },
-            discard: { type: "boolean" },
-          }
-        : {},
-    );
+    const { values, positionals } = read();
     const workspaces = await import("./workspaces.ts");
     if (verb === "rm")
       await workspaces.remove(positionals[0], out, {
@@ -534,7 +265,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "offers") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     if (positionals[0] === "dismiss") {
       const [, domain, repo, branch] = positionals;
       if (!domain || !repo || !branch)
@@ -555,16 +286,13 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "branches") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const { branches } = await import("./push.ts");
     await branches(positionals[0], out, values.json === true);
     return EXIT.ok;
   }
   if (verb === "review") {
-    const { values, positionals } = parse(rest, {
-      diff: { type: "boolean" },
-      against: { type: "string" },
-    });
+    const { values, positionals } = read();
     if (values.against !== undefined && values.against !== "origin" && values.against !== "domain")
       refuse(
         `--against '${String(values.against)}' is not understood`,
@@ -581,16 +309,12 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "push") {
-    parse(rest, {
-      expect: { type: "string" },
-      squash: { type: "boolean" },
-      replace: { type: "boolean" },
-    });
+    read();
     const { push } = await import("./push.ts");
     return push(rest);
   }
   if (verb === "ui") {
-    const { values } = parse(rest, { open: { type: "boolean" }, link: { type: "boolean" } });
+    const { values } = read();
     const { ui, signinAddress } = await import("./daemon-client.ts");
     // One link for all three pages (signin.ts), each signed in until the browser quits: opened
     // (--open), or printed for a browser of your choosing (--link). Good once, for a minute.
@@ -608,7 +332,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "down") {
-    if (parse(rest, {}).positionals.length > 0)
+    if (read().positionals.length > 0)
       refuse(
         "desolate down takes no arguments: it stops every VM (and removes nothing)",
         "desolate down",
@@ -619,7 +343,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "settings") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const { settings } = await import("./settings.ts");
     await settings(positionals, values.json === true, out);
     return EXIT.ok;
@@ -632,9 +356,9 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "editor" && rest[0] === "defaults") {
     // desolate editor defaults [--json] | set <key> <value> | unset <key> | replace (stdin) | reset
-    const { values, positionals } = parse(rest.slice(1), {});
+    const { values, positionals } = read();
     const d = await import("./editor-defaults.ts");
-    const [action, key, ...value] = positionals;
+    const [, action, key, ...value] = positionals;
     const how =
       "desolate editor defaults [--json] | set <setting> <value> | unset <setting> | replace (a JSON object on stdin) | reset";
     const said = async (settings: Record<string, unknown>) => {
@@ -697,7 +421,7 @@ const main = async (argv: string[]): Promise<number> => {
     refuse(`'editor defaults ${action}' is not understood`, how, EXIT.usage);
   }
   if (verb === "editor") {
-    const { values, positionals } = parse(rest, { open: { type: "boolean" } });
+    const { values, positionals } = read();
     const { editor } = await import("./workspaces.ts");
     let url = "";
     await editor(
@@ -714,12 +438,7 @@ const main = async (argv: string[]): Promise<number> => {
     return 0;
   }
   if (verb === "approve") {
-    const { values } = parse(rest, {
-      selftest: { type: "boolean" },
-      web: { type: "boolean" },
-      open: { type: "boolean" },
-      squash: { type: "boolean" },
-    });
+    const { values } = read();
     if (values.selftest === true) return (await import("./approver.ts")).selftest(out);
     if (values.web === true) {
       // The page's address carries this stack's token: it is the person's to open in a
@@ -739,7 +458,7 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "events") {
     // JSON lines, one per event, until stopped: for a script to act on (events.ts says how
     // far each kind of event can be believed).
-    const { values } = parse(rest, { replay: { type: "string" } });
+    const { values } = read();
     const replay = values.replay === undefined ? 0 : Number(values.replay);
     if (!Number.isInteger(replay) || replay < 0)
       refuse("--replay takes a number", "desolate events --replay 20", EXIT.usage);
@@ -755,7 +474,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "issues" || verb === "issue") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const issues = await import("./issues.ts");
     if (verb === "issues") await issues.list(out, values.json === true);
     else if (positionals[0] === "publish" || positionals[0] === "refuse")
@@ -770,17 +489,8 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "agent") {
     // `--` ends desolate's own flags: everything after it is the agent's command.
-    const dash = rest.indexOf("--");
-    const own = dash >= 0 ? rest.slice(0, dash) : rest;
-    const command = dash >= 0 ? rest.slice(dash + 1) : [];
     const agents = await import("./agent.ts");
-    // Each verb's own flags (host/agent.ts's FLAGS); before a verb, any of them.
-    const { values, positionals } = parse(
-      own,
-      own[0] && own[0] in agents.FLAGS
-        ? agents.FLAGS[own[0] as keyof typeof agents.FLAGS]
-        : Object.assign({}, ...Object.values(agents.FLAGS)),
-    );
+    const { values, positionals, rest: command } = read();
     const [sub, where] = positionals;
     if (sub === "start")
       await agents.start(
@@ -789,7 +499,7 @@ const main = async (argv: string[]): Promise<number> => {
           name: values.name as string | undefined,
           checkout: values.checkout as string | undefined,
         },
-        command,
+        command ?? [],
         out,
         values.json === true,
       );
@@ -819,11 +529,11 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "suede" && rest[0] === "changed") {
-    const { values, positionals } = parse(rest.slice(1), { from: { type: "string" } });
+    const { values, positionals } = read();
     const { rootctl } = await import("./stack.ts");
     const changed = await rootctl(
       "suede.changed",
-      { repo: positionals[0], to: positionals[1], from: values.from ?? null },
+      { repo: positionals[1], to: positionals[2], from: values.from ?? null },
       { quiet: true },
     );
     if (values.json === true) out(JSON.stringify(changed));
@@ -836,23 +546,19 @@ const main = async (argv: string[]): Promise<number> => {
   }
   if (verb === "upstream") {
     // suede's upstream, desolate's pinned copy, in the git VM; the push waits for approval.
-    const { values, positionals } = parse(rest, {
-      from: { type: "string" },
-      remote: { type: "string" },
-      "no-wait": { type: "boolean" },
-    });
+    const { values, positionals } = read();
     const { upstreamCommand } = await import("./upstream.ts");
     return upstreamCommand(positionals, values, out);
   }
   if (verb === "notify") {
-    parse(rest, {});
+    read();
     await (await import("./notify.ts")).notify(out);
     return EXIT.ok;
   }
   if (verb === "git") {
     // A shell in the git VM, in a browser tab: the address carries this stack's token, and
     // is the person's to open on this Mac.
-    const { values: gitValues, positionals: gitArgs } = parse(rest, { open: { type: "boolean" } });
+    const { values: gitValues, positionals: gitArgs } = read();
     const repo = gitArgs[0];
     if (repo !== undefined && !parseRepo(repo))
       refuse(`'${repo}' is not a repository`, "desolate git <owner/repo>", EXIT.usage);
@@ -868,7 +574,7 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "host-key") {
-    const { positionals } = parse(rest, {});
+    const { positionals } = read();
     if (!positionals[0])
       refuse(
         "which VM?",
@@ -908,12 +614,12 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "root" && rest[0] === "shell") {
-    parse(rest.slice(1), {});
+    read();
     const { rootShell } = await import("./push.ts");
     return rootShell();
   }
   if (verb === "ports") {
-    const { values, positionals } = parse(rest, {});
+    const { values, positionals } = read();
     const [only] = positionals;
     const { ports } = await import("./daemon-client.ts");
     const view = (await ports()).filter((w) => !only || w.workspace === only);
@@ -936,13 +642,9 @@ const main = async (argv: string[]): Promise<number> => {
     return EXIT.ok;
   }
   if (verb === "exec") {
-    const split = rest.indexOf("--");
-    const { values, positionals } = parse(split < 0 ? rest : rest.slice(0, split), {
-      checkout: { type: "string" },
-      vm: { type: "boolean" },
-    });
+    const { values, positionals, rest: command } = read();
     const { exec } = await import("./workspaces.ts");
-    return exec(positionals[0], split < 0 ? positionals.slice(1) : rest.slice(split + 1), {
+    return exec(positionals[0], command ?? positionals.slice(1), {
       checkout: values.checkout as string | undefined,
       vm: values.vm === true,
     });
@@ -961,6 +663,47 @@ declare namespace main {
       "desolate: develop in VMs of their own."
     >,
     Expect<Invoke<typeof printed, [run: typeof main, args: [argv: []]]>["value"], "=", 64>,
+    Expect<
+      Invoke<typeof printed, [run: typeof main, args: [argv: ["help", "--help"]]]>["stdout"],
+      "startsWith",
+      "desolate: develop in VMs of their own."
+    >,
+    Expect<
+      Invoke<typeof printed, [run: typeof main, args: [argv: ["help", "the"]]]>["stdout"],
+      "startsWith",
+      "desolate: develop in VMs of their own."
+    >,
+  ];
+  /** `help <words>`: the commands they find, or a usage error that says how to see them all */
+  export type HelpFinds = [
+    Expect<
+      Invoke<
+        typeof printed,
+        [run: typeof main, args: [argv: ["help", "import", "my", ".env"]]]
+      >["stdout"],
+      "startsWith",
+      "  desolate domain <domain> secret import"
+    >,
+    Expect<
+      Invoke<
+        typeof printed,
+        [
+          run: typeof main,
+          args: [argv: ["help", "remove", "a", "domain", "with", "its", "secrets"]],
+        ]
+      >["stdout"],
+      "includes",
+      "      ! cannot be undone: Deletes the domain's clones"
+    >,
+    Expect<
+      Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["help", "zebra", "quartz"]]]>,
+      "=",
+      {
+        message: "no command matches 'zebra quartz'";
+        fix: "desolate help   (every command, with what each is for)";
+        code: 64;
+      }
+    >,
   ];
   /** what is refused before anything is asked of a VM or the root, on a stack bootstrapped
    *  once: each a usage error (exit 64) that names the spelling that works */

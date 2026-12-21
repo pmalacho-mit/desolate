@@ -1,0 +1,1668 @@
+{
+  "about": "What a person would type to find each command, in their words: rephrasings, goals, symptoms and synonyms, written by hand from the command's schema (shared/commands.ts). `from` is the hash of the schema it was written from (command-search.ts writtenFrom): T1 lists each command whose schema has changed since, so its queries are written again in the same change.",
+  "commands": {
+    "up": {
+      "from": "329e130f1c801a01",
+      "queries": [
+        "start a new workspace",
+        "new workspace",
+        "create a workspace for a task",
+        "spin up a vm",
+        "make a vm for my branch",
+        "begin working on a repo",
+        "open a new environment",
+        "work on a feature in isolation",
+        "start an agent on a task",
+        "run claude in a new workspace",
+        "workspace with a bigger disk",
+        "new workspace on an existing branch",
+        "check out a branch in a fresh vm",
+        "sandbox for untrusted code",
+        "launch a dev environment",
+        "a workspace with two repositories checked out",
+        "try a pull request safely",
+        "start fresh",
+        "isolated environment for an experiment"
+      ]
+    },
+    "list": {
+      "from": "fafc726ddc5b7d27",
+      "queries": [
+        "list my workspaces",
+        "show all workspaces",
+        "what is running",
+        "which workspaces do i have",
+        "overview of domains",
+        "what branch is each workspace on",
+        "ls",
+        "show every domain",
+        "is my workspace running",
+        "what vms are up",
+        "see all my environments",
+        "workspaces in one domain",
+        "status of everything",
+        "which checkout is on which branch",
+        "what have i got"
+      ]
+    },
+    "editor": {
+      "from": "f1adee6cb4177989",
+      "queries": [
+        "open the editor",
+        "open vscode",
+        "where is my editor",
+        "code editor url",
+        "ide in the browser",
+        "edit the code",
+        "open the workspace in my browser",
+        "editor link",
+        "vscodium",
+        "how do i get to the editor",
+        "open the files",
+        "edit files in a workspace",
+        "web ide address",
+        "editor",
+        "vscode"
+      ]
+    },
+    "editor defaults": {
+      "from": "bd905f389d272eee",
+      "queries": [
+        "editor settings",
+        "show editor defaults",
+        "what settings do editors start with",
+        "default vscode settings",
+        "my editor preferences",
+        "which editor settings are set",
+        "see the theme setting",
+        "current editor configuration",
+        "editor defaults",
+        "view editor settings",
+        "list default settings",
+        "editor preferences",
+        "what does every editor start with",
+        "vscode defaults",
+        "show editor configuration"
+      ]
+    },
+    "editor defaults set": {
+      "from": "d826213d1a5f2fac",
+      "queries": [
+        "change the editor theme",
+        "dark mode in the editor",
+        "turn on autosave",
+        "set the font size",
+        "editor setting for every workspace",
+        "set a vscode preference",
+        "make every editor use tabs",
+        "change default editor settings",
+        "set colour theme",
+        "configure the editor",
+        "word wrap in every editor",
+        "change the terminal font",
+        "editor theme",
+        "autosave",
+        "font"
+      ]
+    },
+    "editor defaults unset": {
+      "from": "faa9cbcc6c8c8c72",
+      "queries": [
+        "remove an editor setting",
+        "delete a default setting",
+        "stop forcing a theme",
+        "clear one editor preference",
+        "undo an editor setting",
+        "take out a vscode default",
+        "unset an editor default",
+        "remove a vscode setting",
+        "drop the theme setting",
+        "delete one editor preference",
+        "editor setting i no longer want",
+        "remove autosave setting",
+        "unset a setting in every editor",
+        "clear a default for the editor",
+        "remove one default"
+      ]
+    },
+    "editor defaults replace": {
+      "from": "bdf240228436f1d5",
+      "queries": [
+        "replace all editor settings",
+        "import editor settings from json",
+        "paste my vscode settings",
+        "editor settings from a file",
+        "load settings.json into every editor",
+        "set all editor defaults at once",
+        "replace editor defaults",
+        "editor settings json",
+        "set every editor setting from stdin",
+        "overwrite editor settings",
+        "copy my vscode settings in",
+        "use my own settings.json",
+        "bulk edit editor settings",
+        "editor config from a json object",
+        "replace all vscode defaults"
+      ]
+    },
+    "editor defaults reset": {
+      "from": "27c076d50b702688",
+      "queries": [
+        "reset editor settings",
+        "restore default editor settings",
+        "editor settings back to original",
+        "undo all my editor changes",
+        "factory reset the editor",
+        "start over with editor defaults",
+        "reset editor defaults",
+        "original editor settings",
+        "clear all editor settings",
+        "editor defaults back to desolate's",
+        "undo editor customisation",
+        "reset vscode settings",
+        "throw away my editor defaults",
+        "default editor again",
+        "restore editor configuration"
+      ]
+    },
+    "exec": {
+      "from": "06d456eb5069038a",
+      "queries": [
+        "run a command in the workspace",
+        "shell in a workspace",
+        "open a terminal in the workspace",
+        "ssh into the workspace",
+        "get a bash prompt",
+        "run npm install in the workspace",
+        "run the tests inside",
+        "execute something in the container",
+        "log in to the vm",
+        "run git status in a workspace",
+        "command line inside the devcontainer",
+        "console in my environment",
+        "run a script in a workspace",
+        "get into the container",
+        "run something in the vm itself"
+      ]
+    },
+    "ports": {
+      "from": "550fa179e88f9e6a",
+      "queries": [
+        "what url is my dev server on",
+        "open my app in the browser",
+        "localhost link to my app",
+        "which ports are forwarded",
+        "dev server address",
+        "my web app url",
+        "how do i see the site i am running",
+        "port 3000 not working",
+        "vite server link",
+        "preview my app",
+        "the server started but i cannot open it",
+        "what is listening",
+        "forwarded ports",
+        "which workspace has port 5432",
+        "the url of what i am running"
+      ]
+    },
+    "stop": {
+      "from": "9fbbb02eb0e2fecc",
+      "queries": [
+        "stop a workspace",
+        "pause the workspace",
+        "shut down a vm",
+        "free up memory",
+        "halt a workspace for now",
+        "turn off a workspace",
+        "stop one vm but keep the files",
+        "suspend my workspace",
+        "stop a workspace i am not using",
+        "give the mac some memory back",
+        "stop",
+        "stop the vm",
+        "stop my workspace",
+        "pause vm",
+        "shut down the workspace"
+      ]
+    },
+    "start": {
+      "from": "2d7eb3758bf5af4a",
+      "queries": [
+        "start a stopped workspace",
+        "resume a workspace",
+        "turn a workspace back on",
+        "restart my workspace",
+        "bring a workspace back",
+        "boot the vm again",
+        "wake up a workspace",
+        "start it again after destroy",
+        "the workspace vm is gone",
+        "continue where i left off",
+        "start",
+        "start again",
+        "start a workspace",
+        "start the vm",
+        "pick up a stopped workspace",
+        "start the workspace i stopped yesterday"
+      ]
+    },
+    "rm workspace": {
+      "from": "967863d7faaf10c9",
+      "queries": [
+        "delete a workspace",
+        "remove a workspace",
+        "throw away a workspace",
+        "get rid of an old vm",
+        "clean up a finished workspace",
+        "discard a workspace",
+        "delete a vm",
+        "remove a workspace only if it is clean",
+        "remove a workspace once it is pushed",
+        "close a workspace for good",
+        "destroy one workspace",
+        "remove an agent's workspace",
+        "done with this workspace",
+        "rm",
+        "remove vm"
+      ]
+    },
+    "resize": {
+      "from": "9e31b2edeac63503",
+      "queries": [
+        "make the workspace bigger",
+        "more memory for a workspace",
+        "more disk space",
+        "more cpus for my workspace",
+        "workspace is out of disk",
+        "workspace too slow",
+        "grow the disk",
+        "how much memory does the workspace have",
+        "change a workspace size",
+        "the build runs out of memory",
+        "give my vm more ram",
+        "what size does my project ask for",
+        "resize",
+        "resize a workspace",
+        "cpus"
+      ]
+    },
+    "ui": {
+      "from": "8b1cb8dc2972cde0",
+      "queries": [
+        "open the dashboard",
+        "dashboard address",
+        "sign in to the dashboard",
+        "log in to the web page",
+        "where is the web ui",
+        "the page says not signed in",
+        "open desolate in the browser",
+        "sign the browser in",
+        "link to sign in on another browser",
+        "website for desolate",
+        "signed out after quitting the browser",
+        "dashboard link",
+        "ui",
+        "web ui",
+        "dashboard"
+      ]
+    },
+    "offers": {
+      "from": "3ab6adf0385fdbcf",
+      "queries": [
+        "what is waiting for me",
+        "branches waiting for review",
+        "what did the agent offer",
+        "needs you",
+        "pending pushes",
+        "why didn't my git push reach github",
+        "what is ready to push",
+        "offered branches",
+        "did my push go through",
+        "git push said offered for review",
+        "what needs my attention",
+        "work ready for review",
+        "offers",
+        "offered",
+        "waiting branches"
+      ]
+    },
+    "offers dismiss": {
+      "from": "b1649add84d8540f",
+      "queries": [
+        "dismiss an offer",
+        "ignore an offered branch",
+        "hide a branch from needs you",
+        "not this one",
+        "reject an offer",
+        "skip an offered branch",
+        "decline a branch",
+        "clear the waiting list",
+        "dismiss",
+        "dismiss an offered branch",
+        "remove from needs you",
+        "hide this offer",
+        "not push this branch",
+        "ignore this branch",
+        "dismiss a branch i will not push"
+      ]
+    },
+    "branches": {
+      "from": "920e3a5e353c9ee6",
+      "queries": [
+        "what branches are there",
+        "list branches",
+        "every branch in a domain",
+        "branches the agents made",
+        "see all branches",
+        "was my branch merged",
+        "which branches exist",
+        "branch list",
+        "what is each branch at",
+        "show refs",
+        "branches",
+        "show branches",
+        "all branches",
+        "merged branches",
+        "branch status"
+      ]
+    },
+    "issues": {
+      "from": "36a396a78e78e83f",
+      "queries": [
+        "issues an agent offered",
+        "github issues waiting",
+        "list offered issues",
+        "which issues did the workspace suggest",
+        "bug reports from agents",
+        "tickets waiting for me",
+        "see issues before publishing",
+        "offered issues",
+        "issues to publish",
+        "github issues from workspaces",
+        "list issues",
+        "agent suggested issues",
+        "which issues are waiting",
+        "show issues",
+        "review issues",
+        "draft issues"
+      ]
+    },
+    "issue publish": {
+      "from": "f4f07ac8536c8672",
+      "queries": [
+        "publish an issue",
+        "create the github issue",
+        "file the bug on github",
+        "open an issue on github",
+        "post the issue the agent wrote",
+        "send an issue to github",
+        "approve an offered issue",
+        "make the issue public",
+        "publish an offered issue",
+        "create the issue",
+        "put the issue on github",
+        "file the issue",
+        "submit an issue to github",
+        "create a github ticket",
+        "publish the bug report"
+      ]
+    },
+    "issue refuse": {
+      "from": "5d72bc0a3466f407",
+      "queries": [
+        "refuse an issue",
+        "not now for this issue",
+        "don't publish this issue",
+        "send an issue back to draft",
+        "decline an offered issue",
+        "hold back an issue",
+        "refuse an offered issue",
+        "put the issue back as a draft",
+        "not publish the issue",
+        "reject the issue",
+        "undo approving an issue",
+        "send the issue back",
+        "skip publishing an issue",
+        "cancel publishing an issue",
+        "keep the issue as a draft"
+      ]
+    },
+    "review": {
+      "from": "007b28b9f096f36e",
+      "queries": [
+        "see what a push would send",
+        "review changes before pushing",
+        "show the diff",
+        "what commits are on the branch",
+        "look at the agent's work",
+        "compare with the remote",
+        "which files changed",
+        "inspect a branch",
+        "what would go to github",
+        "read the changes",
+        "check the work before it goes out",
+        "diff against main",
+        "review",
+        "review a branch",
+        "see the diff"
+      ]
+    },
+    "push": {
+      "from": "4f09999b356fc9b8",
+      "queries": [
+        "push a branch",
+        "push to github",
+        "send my branch to the remote",
+        "get my work onto github",
+        "why can't i push",
+        "push the agent's branch",
+        "upload my commits",
+        "publish my branch",
+        "squash and push",
+        "force push a branch",
+        "replace the remote branch",
+        "push after review",
+        "ship it",
+        "make a pull request",
+        "push",
+        "push and replace"
+      ]
+    },
+    "approve": {
+      "from": "b685889cb49abb7f",
+      "queries": [
+        "approve a push",
+        "approve the waiting push",
+        "say yes to a push",
+        "confirm a push",
+        "accept the push",
+        "the push is waiting for approval",
+        "approve and squash",
+        "let the push go through",
+        "approve",
+        "approve on the terminal",
+        "approve the push from the terminal",
+        "approve squashed",
+        "approve the waiting one",
+        "yes push it",
+        "ok the push",
+        "approve a pending push"
+      ]
+    },
+    "approve --web": {
+      "from": "7ec043ac89672038",
+      "queries": [
+        "approval page",
+        "approve in the browser",
+        "one click approve",
+        "approve from a web page",
+        "link to the approval page",
+        "approve without the terminal",
+        "open the approval page",
+        "approve page link",
+        "approve with one click",
+        "approval page address",
+        "open approval in browser",
+        "web approval",
+        "approve from the dashboard",
+        "the page to approve pushes",
+        "approve link"
+      ]
+    },
+    "approve --selftest": {
+      "from": "47ad6cc33519dc3f",
+      "queries": [
+        "test approving",
+        "check the approver works",
+        "can this mac approve pushes",
+        "approval broken",
+        "does approving work",
+        "test the approval without pushing",
+        "check that approving works on this mac",
+        "test the approver",
+        "approval test",
+        "can i approve here",
+        "approve without approving anything",
+        "is the approval key working",
+        "selftest",
+        "check before my first push",
+        "approver key test"
+      ]
+    },
+    "git": {
+      "from": "b48bfab0cd608ccf",
+      "queries": [
+        "git terminal",
+        "git in the browser",
+        "rebase a branch myself",
+        "merge branches by hand",
+        "my own clone",
+        "commit something myself",
+        "git shell",
+        "cherry pick a commit",
+        "resolve a merge conflict",
+        "deliver a branch to another domain",
+        "fix up a branch before pushing",
+        "use git directly",
+        "git",
+        "git terminal in the browser",
+        "commit by hand"
+      ]
+    },
+    "status": {
+      "from": "49c815ef9a1aa463",
+      "queries": [
+        "how is the agent doing",
+        "what is the agent working on",
+        "progress of my workspaces",
+        "status board",
+        "does a workspace need me",
+        "agent status",
+        "what state is the work in",
+        "is it done yet",
+        "which agent is stuck",
+        "status messages from workspaces",
+        "status",
+        "board",
+        "statuses",
+        "what the agents say",
+        "needs a human"
+      ]
+    },
+    "clone": {
+      "from": "514372b4f838f63f",
+      "queries": [
+        "add a repository",
+        "add a github repo",
+        "clone a repository",
+        "import a repo",
+        "start working on a repo",
+        "set up a new project",
+        "bring a repository in",
+        "add git lfs",
+        "large files",
+        "mirror a repository",
+        "add a repo i am not admin of",
+        "deploy keys for a new repo",
+        "add a public repo without keys",
+        "read only repository",
+        "new repo in desolate"
+      ]
+    },
+    "fetch": {
+      "from": "a1a8e1fe0dd39b57",
+      "queries": [
+        "pull the latest from github",
+        "update the mirror",
+        "fetch new commits",
+        "refresh from the remote",
+        "sync with github",
+        "get the newest changes",
+        "someone pushed to github",
+        "bring in new commits",
+        "update the repository",
+        "latest main",
+        "fetch",
+        "fetch from github",
+        "update from remote",
+        "pull remote changes",
+        "refresh mirror"
+      ]
+    },
+    "repos": {
+      "from": "74fde0151247ffe5",
+      "queries": [
+        "list repositories",
+        "which repos does desolate have",
+        "my repositories",
+        "can this repo be pushed",
+        "show repos",
+        "is the clone finished",
+        "what repositories are set up",
+        "repositories",
+        "list repos",
+        "which repositories are cloned",
+        "is a repository pushable",
+        "repository list",
+        "repos desolate knows",
+        "the clone did not finish",
+        "show my repositories"
+      ]
+    },
+    "keys": {
+      "from": "6304d8088a1daba9",
+      "queries": [
+        "deploy keys",
+        "show the keys",
+        "public key for a repo",
+        "which keys does desolate hold",
+        "ssh key for github",
+        "the key to add on github",
+        "list deploy keys",
+        "list keys",
+        "key fingerprint",
+        "which repositories have keys",
+        "does desolate hold a write key",
+        "show a key's public half",
+        "deploy key on github",
+        "public key",
+        "key titles",
+        "repository keys"
+      ]
+    },
+    "keys --check": {
+      "from": "e29ee8491c761162",
+      "queries": [
+        "check the deploy keys",
+        "push denied to deploy key",
+        "why can't i push",
+        "key not on github",
+        "read only key error",
+        "verify keys on github",
+        "push refused by github",
+        "does github have my key",
+        "permission denied pushing",
+        "check keys",
+        "key check",
+        "denied to deploy key",
+        "github refused the push",
+        "check deploy keys on github",
+        "is the write key there"
+      ]
+    },
+    "keys --renew": {
+      "from": "cb25dd4585736d43",
+      "queries": [
+        "new deploy key",
+        "replace a key",
+        "renew keys",
+        "the key leaked",
+        "change the keys on github",
+        "fresh key pair",
+        "renew deploy keys",
+        "rotate keys",
+        "replace the deploy keys",
+        "generate new keys",
+        "new keys on github",
+        "a key may be compromised",
+        "renew a repo's keys",
+        "change deploy keys",
+        "make new deploy keys for a repo"
+      ]
+    },
+    "domain create": {
+      "from": "ffbd4de4f814a98b",
+      "queries": [
+        "create a domain",
+        "new domain",
+        "several repos together",
+        "group repositories",
+        "a trust boundary",
+        "separate project",
+        "domain for two repos",
+        "frontend and backend together",
+        "keep projects apart",
+        "make a domain with a repo",
+        "create domain",
+        "new domain for a project",
+        "domain with several repositories",
+        "make a new domain",
+        "another domain"
+      ]
+    },
+    "domain show": {
+      "from": "656507398f61100e",
+      "queries": [
+        "show a domain",
+        "domain details",
+        "what is in a domain",
+        "which repos are in this domain",
+        "a domain's workspaces",
+        "domain info",
+        "domain title",
+        "domain information",
+        "show repositories in a domain",
+        "which workspaces are in a domain",
+        "what does a domain hold",
+        "look at a domain",
+        "the domain's repos",
+        "domain overview",
+        "domain contents"
+      ]
+    },
+    "domain add": {
+      "from": "b8e9fc0dfc45de97",
+      "queries": [
+        "add a repo to a domain",
+        "add another repository to a domain",
+        "put a second repo in",
+        "include a library repo",
+        "more repositories in a domain",
+        "both repos in one workspace",
+        "add the backend repo",
+        "add a repository to a domain",
+        "second repository in a domain",
+        "give the domain another repo",
+        "add a dependency repo to the domain",
+        "workspaces need another repo",
+        "add repo to existing domain",
+        "add a shared library repo",
+        "put the docs repo in the same domain"
+      ]
+    },
+    "domain remove": {
+      "from": "19ca028af0a99b03",
+      "queries": [
+        "remove a repository from a domain",
+        "take a repo out",
+        "drop a repo from a domain",
+        "domain has a repo it should not",
+        "remove the library repo",
+        "take out a repository and lose its work",
+        "remove a repo",
+        "take a repository out of a domain",
+        "delete a repo from a domain",
+        "a repo should not be in this domain",
+        "remove a repository and discard its work",
+        "the domain has too many repos",
+        "stop giving workspaces a repo",
+        "detach a repository",
+        "undo domain add"
+      ]
+    },
+    "domain size": {
+      "from": "af9ea148ed721334",
+      "queries": [
+        "give new workspaces more memory",
+        "default workspace size for a domain",
+        "bigger workspaces in this domain",
+        "how big are new workspaces",
+        "set cpus for a domain",
+        "domain disk size",
+        "every new workspace needs more ram",
+        "back to the default size",
+        "domain size",
+        "workspace size defaults",
+        "more cpus for new workspaces",
+        "default disk for a domain",
+        "bigger vms in a domain",
+        "domain memory",
+        "new workspaces get more",
+        "reset the domain size"
+      ]
+    },
+    "domain spawn": {
+      "from": "c56de1734db1309f",
+      "queries": [
+        "limit how many workspaces an agent can start",
+        "stop agents starting workspaces",
+        "agents making too many vms",
+        "allow agents to start workspaces",
+        "spawn limit",
+        "how many workspaces can a workspace start",
+        "turn off spawning",
+        "no more child workspaces",
+        "quota for agents",
+        "spawn",
+        "max workspaces",
+        "limit spawning",
+        "how many children",
+        "cap on workspaces",
+        "agents starting agents"
+      ]
+    },
+    "domain stats": {
+      "from": "cecffe0494fe517f",
+      "queries": [
+        "domain statistics",
+        "who started each workspace",
+        "how much room is left on the mac",
+        "workspaces started by agents",
+        "domain usage",
+        "how many workspaces are running in a domain",
+        "memory left for workspaces",
+        "stats",
+        "how many workspaces",
+        "domain workspaces and limit",
+        "room on the mac",
+        "which workspace started which",
+        "spawn count",
+        "domain resource usage",
+        "mac memory for workspaces"
+      ]
+    },
+    "domain env": {
+      "from": "695b4a20589eb4be",
+      "queries": [
+        "which devcontainer does the domain use",
+        "devcontainer for a domain",
+        "choose the environment",
+        "use the other repo's devcontainer",
+        "docker image for workspaces",
+        "which environment do workspaces get",
+        "change the devcontainer",
+        "devcontainer.json",
+        "which devcontainer runs",
+        "pick the devcontainer",
+        "environment for new workspaces",
+        "the workspace has the wrong tools",
+        "use the frontend's environment",
+        "which repo's devcontainer",
+        "workspace image"
+      ]
+    },
+    "domain net": {
+      "from": "4e102277e527a648",
+      "queries": [
+        "network rules",
+        "show network settings",
+        "is the domain open or enforced",
+        "which hosts are allowed",
+        "firewall settings",
+        "what can the workspace reach",
+        "internet access for a domain",
+        "allowed hosts list",
+        "proxy rules",
+        "net show",
+        "network rules of a domain",
+        "show allowed hosts",
+        "which mode is the network in",
+        "is the domain enforced",
+        "show the allowlist",
+        "network config"
+      ]
+    },
+    "domain net open": {
+      "from": "52d99f6d1297844f",
+      "queries": [
+        "allow all hosts",
+        "open the network",
+        "let the workspace reach the internet",
+        "unrestricted internet",
+        "turn off the allowlist",
+        "any host allowed",
+        "remove network restrictions",
+        "stop enforcing",
+        "open network",
+        "allow any host",
+        "open internet",
+        "let the domain reach any site",
+        "undo enforce",
+        "public internet for workspaces",
+        "allow everything",
+        "no allowlist"
+      ]
+    },
+    "domain net enforce": {
+      "from": "d837041f5a750fbe",
+      "queries": [
+        "block all hosts except the allowed ones",
+        "lock down the network",
+        "restrict internet access",
+        "allowlist only",
+        "block everything else",
+        "turn on the firewall",
+        "stop data leaving",
+        "limit where code can connect",
+        "enforce",
+        "enforce the allowlist",
+        "block the internet",
+        "only these hosts",
+        "deny all other hosts",
+        "enforce network rules",
+        "nothing but the allowed sites"
+      ]
+    },
+    "domain net allow": {
+      "from": "0eb15a5264656cec",
+      "queries": [
+        "let the workspace reach npm",
+        "allow a host",
+        "allow pypi",
+        "add a host to the allowlist",
+        "workspace can't reach a host",
+        "npm install fails",
+        "pip install blocked",
+        "permit a domain name",
+        "whitelist a site",
+        "allow github api",
+        "connection refused by the proxy",
+        "unblock a website",
+        "allow",
+        "allow registry.npmjs.org",
+        "let a host through"
+      ]
+    },
+    "domain net deny": {
+      "from": "cc24bc57aeec1352",
+      "queries": [
+        "remove a host from the list",
+        "block a host",
+        "take a host off the allowlist",
+        "forbid a site",
+        "stop allowing a host",
+        "deny a domain name",
+        "remove a host",
+        "disallow a host",
+        "block a domain name",
+        "take a site off the list",
+        "forbid a host",
+        "remove a hostname from the allowlist",
+        "revoke network access to a host",
+        "stop the workspace reaching a host",
+        "unlist a host"
+      ]
+    },
+    "domain net hold": {
+      "from": "a2d3a614f80511a2",
+      "queries": [
+        "request body limit",
+        "upload too big",
+        "large upload through the secrets proxy",
+        "proxy body size",
+        "body too large for a secret's host",
+        "hold limit",
+        "upload limit for a secret host",
+        "body limit",
+        "big request through the proxy",
+        "large file upload with a secret",
+        "raise the proxy size limit",
+        "request refused too big",
+        "increase the body hold",
+        "held body size",
+        "proxy memory for uploads"
+      ]
+    },
+    "domain net recommend": {
+      "from": "0defad139957e0ab",
+      "queries": [
+        "which hosts should i allow",
+        "suggest hosts to allow",
+        "what got blocked that i need",
+        "hosts missing from the list",
+        "build the allowlist",
+        "what did it try to reach that is not listed",
+        "recommend hosts",
+        "what should i add to the allowlist",
+        "missing hosts",
+        "which hosts did the workspace need",
+        "suggestions for the network list",
+        "hosts it reached that are not allowed",
+        "allow what the build needed",
+        "what to allow after enforce",
+        "net allow commands for what was refused"
+      ]
+    },
+    "domain net local": {
+      "from": "61de5dc4ec588086",
+      "queries": [
+        "reach a server on my mac",
+        "use ollama from a workspace",
+        "model server on the mac",
+        "local database on the mac",
+        "connect to localhost on the mac",
+        "service on my machine",
+        "llm running on my laptop",
+        "mac.internal",
+        "let a workspace talk to my mac",
+        "stop sharing a mac service",
+        "net local",
+        "mac service",
+        "model on my mac",
+        "local server on the mac",
+        "reach a port on my mac",
+        "mac service for one domain only"
+      ]
+    },
+    "net log": {
+      "from": "6134e7016628ee11",
+      "queries": [
+        "what did the workspace try to reach",
+        "network log",
+        "what was blocked",
+        "why can't the workspace connect",
+        "blocked requests",
+        "denied connections",
+        "which hosts were refused",
+        "request log",
+        "see network traffic",
+        "connection failed in the workspace",
+        "where did it try to go",
+        "was a secret passed",
+        "net log",
+        "log of requests",
+        "what got refused"
+      ]
+    },
+    "domain secret set": {
+      "from": "68df098c8907a5c3",
+      "queries": [
+        "add an api key",
+        "add a secret",
+        "store a token",
+        "set an openai key",
+        "give the agent an api key",
+        "password for a service",
+        "anthropic key",
+        "credential for a workspace",
+        "environment variable with a key",
+        "change a secret's value",
+        "api token for my app",
+        "key in the url",
+        "replace a secret",
+        "secret",
+        "token"
+      ]
+    },
+    "domain secret copy": {
+      "from": "620abd403e27c66e",
+      "queries": [
+        "copy a secret to another domain",
+        "share one secret between domains",
+        "use the same key in another domain",
+        "duplicate a secret",
+        "copy an api key",
+        "copy one key from another domain",
+        "reuse a secret in a new domain",
+        "bring a token over from another domain",
+        "copy the anthropic key to this domain",
+        "same api key for a second project",
+        "share a key with another domain",
+        "take a secret from another domain",
+        "copy a single secret",
+        "copy a secret and replace mine",
+        "one secret from my old domain"
+      ]
+    },
+    "domain secret copy --all": {
+      "from": "5ea57ce18113c1b0",
+      "queries": [
+        "copy secrets to another domain",
+        "copy every secret",
+        "same secrets in a new domain",
+        "all keys from another domain",
+        "move secrets to a domain",
+        "duplicate all secrets",
+        "copy every secret from another domain",
+        "copy all keys to a new domain",
+        "share all secrets",
+        "clone secrets into a new domain",
+        "all secrets except one",
+        "the new domain needs the same keys",
+        "bring all tokens over",
+        "copy secrets in bulk",
+        "duplicate the secrets of a project"
+      ]
+    },
+    "domain secret list": {
+      "from": "a3663f5149f9ccb0",
+      "queries": [
+        "list secrets",
+        "which secrets does a domain have",
+        "show my api keys",
+        "secret names",
+        "what keys are set",
+        "is a secret on",
+        "which hosts get a secret",
+        "list keys",
+        "show secrets",
+        "secrets of a domain",
+        "what secrets are there",
+        "api keys in a domain",
+        "which tokens are set",
+        "is the key still on",
+        "secret hosts"
+      ]
+    },
+    "domain secret off": {
+      "from": "c60bf04bfbe9cae6",
+      "queries": [
+        "turn off a secret for a while",
+        "disable a secret",
+        "pause an api key",
+        "stop using a secret",
+        "switch a key off",
+        "secret temporarily off",
+        "turn off a key",
+        "switch off a secret",
+        "disable a token for now",
+        "pause a secret",
+        "stop sending a key",
+        "temporarily block a secret",
+        "deactivate a secret",
+        "the agent should not use a key now",
+        "take away a key for a while"
+      ]
+    },
+    "domain secret on": {
+      "from": "8955622b4fb21d5b",
+      "queries": [
+        "turn a secret back on",
+        "enable a secret",
+        "switch a key on",
+        "secret on for an hour",
+        "allow a secret for a while",
+        "re enable an api key",
+        "turn a key on",
+        "switch on a secret",
+        "enable a token again",
+        "activate a secret",
+        "a secret for thirty minutes",
+        "temporary access to a key",
+        "expire a secret after a while",
+        "use a key for a limited time",
+        "turn on a secret with a time limit"
+      ]
+    },
+    "domain secret rm": {
+      "from": "e2bb64ffc84eed14",
+      "queries": [
+        "delete a secret",
+        "remove an api key",
+        "get rid of a token",
+        "remove a secret for good",
+        "forget a key",
+        "delete an api key",
+        "remove a secret from a domain",
+        "the key is no longer needed",
+        "revoke a secret",
+        "erase a token",
+        "drop a secret",
+        "remove a password",
+        "take a key away from the workspaces",
+        "delete a credential",
+        "remove a leaked key"
+      ]
+    },
+    "domain secret show": {
+      "from": "1fd9c407b1411ee9",
+      "queries": [
+        "show a secret's value",
+        "reveal a secret",
+        "print the api key",
+        "what is the value of my key",
+        "read a secret",
+        "see the token",
+        "get my key back out",
+        "show the secret",
+        "print a secret",
+        "value of a secret",
+        "reveal the token",
+        "read a key's value",
+        "copy the key out",
+        "i forgot my api key",
+        "see the password"
+      ]
+    },
+    "domain secret import": {
+      "from": "0e712b410f77f6c5",
+      "queries": [
+        "import my .env file",
+        "dotenv",
+        "env file to secrets",
+        "turn a .env into secrets",
+        "environment variables from a file",
+        "move keys out of .env",
+        "secrets from my env file",
+        "rewrite .env with names",
+        "import api keys from a file",
+        "import .env",
+        "import my env",
+        "secrets from .env",
+        "dotenv import",
+        "import keys",
+        "env to secrets",
+        ".env file"
+      ]
+    },
+    "rm domain": {
+      "from": "c6ac4aa5210af1c3",
+      "queries": [
+        "delete a domain",
+        "remove a domain",
+        "force remove a domain and its clones",
+        "get rid of a project",
+        "clean up a domain",
+        "remove a domain and lose its work",
+        "delete everything for one repo",
+        "remove a domain with unpushed work",
+        "remove domain",
+        "delete a project",
+        "delete a domain and its clones",
+        "remove a domain with its secrets",
+        "throw away a domain",
+        "delete the whole domain",
+        "rm a domain",
+        "remove the domain for a repo"
+      ]
+    },
+    "agent start": {
+      "from": "3569c8b0eca677fd",
+      "queries": [
+        "keep a dev server running",
+        "run in the background",
+        "start an agent",
+        "run claude code",
+        "start a coding agent",
+        "keep npm run dev going",
+        "long running process",
+        "run a watcher",
+        "daemon in a workspace",
+        "a program that keeps running when i close the terminal",
+        "run something and come back later",
+        "start a server in the workspace",
+        "background task",
+        "background",
+        "keep running"
+      ]
+    },
+    "agent attach": {
+      "from": "89c82178a63bebd1",
+      "queries": [
+        "attach to the agent",
+        "watch the agent",
+        "talk to the agent",
+        "see the agent live",
+        "connect to a running program",
+        "attach a terminal",
+        "like tmux attach",
+        "answer the agent's question",
+        "type into the agent",
+        "attach",
+        "attach to claude",
+        "watch it work",
+        "see what the agent is doing live",
+        "reply to the agent",
+        "the agent is asking a question",
+        "attach to the dev server",
+        "connect my terminal"
+      ]
+    },
+    "agent log": {
+      "from": "e04f388a3ee74a2a",
+      "queries": [
+        "see the agent's output",
+        "agent logs",
+        "what did the program print",
+        "read the dev server output",
+        "logs from the last ten minutes",
+        "error in the server log",
+        "save the output to a file",
+        "scroll back the agent's output",
+        "what did claude say",
+        "log",
+        "agent output",
+        "read the agent's log",
+        "see what it printed",
+        "dev server logs",
+        "output since ten minutes",
+        "tail the log"
+      ]
+    },
+    "agent stop": {
+      "from": "d92d4a3787783020",
+      "queries": [
+        "stop the agent",
+        "kill a program",
+        "end the dev server",
+        "ctrl c the agent",
+        "kill a stuck program",
+        "terminate a background process",
+        "stop a running program",
+        "stop the dev server",
+        "kill the agent",
+        "end a program",
+        "stop claude",
+        "the agent will not stop",
+        "force stop",
+        "stop a background program",
+        "kill it now"
+      ]
+    },
+    "agent list": {
+      "from": "14a1ce505071d4be",
+      "queries": [
+        "list running programs",
+        "which agents are running",
+        "what is running in a workspace",
+        "running processes",
+        "which agents were lost",
+        "all agents",
+        "list agents",
+        "agents in a workspace",
+        "which programs are kept running",
+        "what is running in the background",
+        "is my dev server still running",
+        "list background programs",
+        "the agent stopped after a restart",
+        "show agents in every workspace",
+        "running agents",
+        "what did i start in the workspace"
+      ]
+    },
+    "notify": {
+      "from": "4740f1871d55a1ec",
+      "queries": [
+        "get a notification when a push is waiting",
+        "notifications on my mac",
+        "alert me when the agent needs me",
+        "tell me when work is ready",
+        "desktop notifications",
+        "ping me when something happens",
+        "notify when offered",
+        "notifications",
+        "notify me",
+        "alerts on the mac",
+        "mac notification when a push waits",
+        "notice when an agent asks for me",
+        "tell me when it is done",
+        "macos notifications",
+        "watch for pushes",
+        "notification when offered"
+      ]
+    },
+    "events": {
+      "from": "ce8049e73166b563",
+      "queries": [
+        "event stream",
+        "script on events",
+        "automation hooks",
+        "watch what happens",
+        "json events",
+        "react when a push lands",
+        "webhook like events",
+        "follow events in a script",
+        "events",
+        "desolate events",
+        "stream events as json",
+        "write a script that reacts to pushes",
+        "listen for events",
+        "event log",
+        "replay events",
+        "watch pushes in a script"
+      ]
+    },
+    "suede changed": {
+      "from": "f6c32991c9e0b8b9",
+      "queries": [
+        "which suede dependencies changed",
+        "vendored dependency changed in a commit",
+        "did this commit touch a dependency",
+        "suede subrepo changes",
+        "which vendored packages did a commit change",
+        "dependency changes in a commit",
+        "did the agent edit a vendored dependency",
+        "suede dependencies touched",
+        "what subrepos changed",
+        "check vendored code changes",
+        "changed dependencies between two commits",
+        "which libraries did this change modify",
+        "suede diff",
+        "vendored folder changed",
+        "a commit changed a dependency directory"
+      ]
+    },
+    "upstream": {
+      "from": "4f7fc4e4fcb89f3c",
+      "queries": [
+        "propose a change to a dependency",
+        "send a fix upstream",
+        "pull request to the vendored library",
+        "contribute back to a dependency",
+        "suede upstream",
+        "fix in a vendored repo",
+        "upstream a patch",
+        "upstream a change",
+        "propose a fix to the library",
+        "open a pull request on the dependency",
+        "send a vendored change back",
+        "suede pull request",
+        "push my dependency change upstream",
+        "contribute to the vendored repo",
+        "propose to the dependency repo"
+      ]
+    },
+    "bootstrap": {
+      "from": "dd66e6de9ab33bd9",
+      "queries": [
+        "install desolate",
+        "set up desolate",
+        "first time setup",
+        "update desolate to the new version",
+        "upgrade desolate",
+        "after git pull",
+        "restart the stack",
+        "bring everything back after down",
+        "start the stack",
+        "the mac restarted",
+        "nothing is running after reboot",
+        "bootstrap",
+        "update",
+        "reinstall",
+        "come back after a restart"
+      ]
+    },
+    "doctor": {
+      "from": "ebe81f72c17059e3",
+      "queries": [
+        "check that everything works",
+        "something is broken",
+        "diagnose a problem",
+        "health check",
+        "what is wrong",
+        "fix desolate",
+        "troubleshoot",
+        "is the stack ok",
+        "the dashboard does not load",
+        "check the setup",
+        "doctor",
+        "check everything",
+        "desolate is not working",
+        "find what is wrong",
+        "health"
+      ]
+    },
+    "version": {
+      "from": "acf084e93d629c4b",
+      "queries": [
+        "which version",
+        "what version is installed",
+        "desolate version",
+        "which commit am i on",
+        "are there local changes",
+        "desolate commit",
+        "what release am i running",
+        "am i up to date",
+        "check version",
+        "show version number",
+        "is my checkout modified",
+        "what code is desolate running",
+        "which build",
+        "version info",
+        "did the update work"
+      ]
+    },
+    "down": {
+      "from": "1ae72bb4d8aec078",
+      "queries": [
+        "stop every vm",
+        "stop everything",
+        "shut down desolate",
+        "free the mac's memory",
+        "turn it all off",
+        "stop the stack",
+        "pause everything for tonight",
+        "stop all workspaces",
+        "down",
+        "stop all vms",
+        "shut everything down",
+        "stop the root vm",
+        "turn off desolate",
+        "stop the daemon",
+        "power off all workspaces",
+        "quit desolate"
+      ]
+    },
+    "destroy": {
+      "from": "3114a9f745bf705c",
+      "queries": [
+        "delete everything desolate made",
+        "uninstall desolate",
+        "remove all vms",
+        "wipe everything",
+        "start over from scratch",
+        "remove desolate completely",
+        "clean slate",
+        "move the stack to another checkout",
+        "remove the vms",
+        "delete the stack",
+        "uninstall",
+        "remove everything including keys",
+        "wipe desolate",
+        "delete all of desolate",
+        "destroy all",
+        "start again from nothing"
+      ]
+    },
+    "settings": {
+      "from": "dffad9548b98e6a4",
+      "queries": [
+        "list settings",
+        "configuration",
+        "what can i configure",
+        "settings and their defaults",
+        "options",
+        "how big is the root vm",
+        "show config",
+        "show settings",
+        "all settings",
+        "desolate configuration",
+        "config values",
+        "defaults and why",
+        "what settings are there",
+        "list options",
+        "current settings"
+      ]
+    },
+    "settings set": {
+      "from": "9097d2a61d092bec",
+      "queries": [
+        "change a setting",
+        "set a default",
+        "configure the git vm",
+        "more cpus for the root",
+        "change the editor port",
+        "set default workspace memory",
+        "turn off templates",
+        "set a setting",
+        "change root memory",
+        "set workspace disk default",
+        "set the browser",
+        "change a default",
+        "more memory for vms",
+        "raise a limit",
+        "change how many shells"
+      ]
+    },
+    "settings unset": {
+      "from": "ab894d659a3cba52",
+      "queries": [
+        "reset a setting",
+        "setting back to default",
+        "clear a setting",
+        "undo a setting change",
+        "remove my override",
+        "remove a setting",
+        "default value again",
+        "forget a setting",
+        "unset root memory",
+        "go back to the default",
+        "clear my change to a setting",
+        "reset the root vm's size",
+        "drop a custom setting",
+        "reset workspace cpus default",
+        "undo settings set"
+      ]
+    },
+    "root shell": {
+      "from": "6c095c0913dca10d",
+      "queries": [
+        "root terminal",
+        "shell in the root vm",
+        "look at the root clones",
+        "admin shell",
+        "log in to the root",
+        "terminal in the root",
+        "git on the root clones",
+        "open the root vm",
+        "root console",
+        "inspect the root",
+        "shell where the keys are",
+        "root's own clones",
+        "log into the root vm",
+        "look around the root",
+        "root command line"
+      ]
+    },
+    "host-key": {
+      "from": "fcd3d3890a39e4c8",
+      "queries": [
+        "ssh host key",
+        "host key lost",
+        "fingerprint changed",
+        "known hosts error",
+        "a vm's key is not right",
+        "doctor says the host key",
+        "host key changed",
+        "lost ssh key for a vm",
+        "ssh says host key verification failed",
+        "reset a vm's host key",
+        "remote host identification has changed",
+        "new ssh host key",
+        "vm key mismatch",
+        "fix the host key",
+        "host key warning"
+      ]
+    },
+    "completion": {
+      "from": "90fdf60bdbb37579",
+      "queries": [
+        "tab completion",
+        "autocomplete commands",
+        "zsh completion",
+        "bash completion",
+        "complete domain names when typing",
+        "shell completion",
+        "tab complete workspace names",
+        "zshrc completion",
+        "completion script",
+        "press tab to complete",
+        "complete commands in the terminal",
+        "autocomplete domains",
+        "make tab work for desolate",
+        "completions for bash",
+        "source desolate completion"
+      ]
+    },
+    "help": {
+      "from": "d1072c91e69dbbd5",
+      "queries": [
+        "help",
+        "all commands",
+        "what commands are there",
+        "how do i use desolate",
+        "find a command",
+        "usage",
+        "list of commands",
+        "help with a command",
+        "how does this work",
+        "what can desolate do",
+        "search commands",
+        "command reference",
+        "help for push",
+        "show the help",
+        "which command does what"
+      ]
+    }
+  }
+}

@@ -1,0 +1,52 @@
+/* The Commands page (commands.html), on the dashboard's look (dashboard.css, /ui.css): a list
+   of commands on the left, the chosen one's form on the right. */
+main.commands { max-width: 1180px; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); align-items: start; gap: var(--s6); }
+.finder { display: grid; gap: var(--s3); position: sticky; top: 68px; }
+.finder input.filter { width: 100%; }
+ul.found { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 150px); overflow: auto; display: grid; gap: 2px; }
+ul.found button[data-id] { width: 100%; min-height: 0; padding: var(--s2) var(--s3); display: grid; gap: 2px; justify-content: stretch; justify-items: start; text-align: left; white-space: normal; background: none; border: 0; box-shadow: none; color: var(--ink); border-radius: 8px; font: inherit; }
+ul.found button[data-id]:hover, ul.found button[data-id]:focus-visible { background: var(--hover); opacity: 1; }
+ul.found button[data-id][aria-current="true"] { background: var(--raise); }
+ul.found .words { font: 600 12.5px var(--mono); overflow-wrap: anywhere; }
+ul.found li.cut { padding: var(--s2) var(--s3) 0; }
+ul.found li.cut + li.cut, ul.found li:not(.cut) + li.cut { border-top: 1px solid var(--line); margin-top: var(--s2); }
+ul.found .summary { color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.chosen h3 { font-family: var(--mono); }
+.chosen .usage { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chosen form { display: grid; gap: var(--s3); }
+.field { display: grid; gap: var(--s1); }
+.field > label { font: 600 12.5px var(--mono); }
+.field .hint { color: var(--soft); font-size: 12px; }
+.field input[type="text"], .field select { width: 100%; }
+.field.check { grid-template-columns: auto 1fr; align-items: center; column-gap: var(--s2); }
+.field.check input { width: auto; height: auto; padding: 0; margin: 0; }
+.field.check .hint { grid-column: 1 / -1; }
+.field .many { display: grid; gap: var(--s1); }
+.combo { position: relative; }
+.combo input { width: 100%; }
+ul.suggest { position: absolute; z-index: 3; left: 0; right: 0; top: calc(100% + 2px); list-style: none; margin: 0; padding: var(--s1); max-height: 220px; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+ul.suggest li { padding: var(--s1) var(--s2); border-radius: 6px; font: 12.5px var(--mono); cursor: pointer; }
+ul.suggest li:hover, ul.suggest li[aria-selected="true"] { background: var(--hover); }
+.line { display: flex; gap: var(--s2); align-items: start; }
+.line output { flex: 1; font: 12.5px/1.6 var(--mono); padding: var(--s2) var(--s3); background: var(--raise); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: var(--btn); }
+.needs { color: var(--orange); font-size: 12.5px; }
+@media (max-width: 760px) {
+  main.commands { grid-template-columns: minmax(0, 1fr); }
+  .finder { position: static; }
+  ul.found { max-height: 40vh; }
+}
+/* A command's risks: each says its level in words, and the two levels differ in their mark and
+   border as well as their colour. */
+.risks { display: grid; gap: var(--s2); }
+.risks h4 { margin: 0; font-size: 13px; }
+.risks ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.risk { padding: var(--s2) var(--s3); border-radius: 8px; background: var(--raise); font-size: 13px; line-height: 1.5; }
+.risk::before { font-weight: 700; margin-right: var(--s1); }
+.risk.undone { border: 2px solid var(--red); }
+.risk.undone::before { content: "\26A0"; color: var(--red); }
+.risk.know { border: 1px dashed var(--orange); }
+.risk.know::before { content: "i"; font-style: italic; font-family: serif; color: var(--orange); }
+.side { display: grid; gap: var(--s4); align-content: start; min-width: 0; }
+details.safely > summary { cursor: pointer; list-style-position: inside; }
+details.safely > summary h3 { display: inline; }
+details.safely ul { margin: var(--s2) 0 0; padding-left: var(--s4); display: grid; gap: var(--s2); font-size: 13px; line-height: 1.5; }
