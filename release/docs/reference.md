@@ -427,14 +427,16 @@ and a service on the Mac you name for its domain (below).
   `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and
   `GIT_SSL_CAINFO` pointed at it), **and in the devcontainer's build.** In a domain with
   secrets, each image the build starts from (the spec's `image`, each `FROM` of its
-  Dockerfile) is first made into one that adds the CA to its system store (Debian, Ubuntu,
-  Alpine, the RHEL family) and names it in `NODE_EXTRA_CA_CERTS`: a feature's install or a
-  `RUN` that fetches from a secret's host goes through the secrets proxy like everything else,
-  substituted and audited. The made image is named by the domain, its CA, the base and the
-  recipe, so a new CA (or another base) makes a new one, and the next start a new container.
-  A base with none of those stores is built from as it is, and the devcontainer's note says
-  so. A compose spec's images are built as they are: do a fetch from a secret's host in its
-  `postCreateCommand` instead, which runs in the container that trusts the CA.
+  Dockerfile or of a compose service's, the primary service's `image`) is first made into one
+  that adds the CA to its system store (Debian, Ubuntu, Alpine, the RHEL family) and names it
+  in `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`. The project's files are built as they
+  are written: a `FROM` gets the made image as a BuildKit named build context. A feature's
+  install or a `RUN` that fetches from a secret's host then goes through the secrets proxy
+  like everything else, substituted and audited. The made image is named by the domain, its
+  CA, the base and the recipe, so a new CA (or another base) makes a new one, and the next
+  start a new container. A base with none of those stores (distroless, `scratch`), or a
+  `FROM` named by a build argument, is built from as it is, and the devcontainer's note says
+  so for the first.
 
 **Git in a workspace.** Ordinary git, with what a workspace cannot do handled for it. Each
 clone's `origin` is two small git remote helpers (`workspace/git-remote-desolate-mirror` and

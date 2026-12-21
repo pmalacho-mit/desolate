@@ -833,9 +833,10 @@ declare namespace caOf {
 
 /** Which trust store an image has, as its own shell finds it: `debian` (Debian, Ubuntu and
  *  Alpine take added certificates from /usr/local/share/ca-certificates), `rhel` (the RHEL
- *  family's update-ca-trust), or nothing. */
+ *  family's update-ca-trust), or nothing; and `bundle` after it when the store's bundle of
+ *  every root is there already (it is not before Debian's ca-certificates is installed). */
 const TRUST_PROBE =
-  "if [ -f /etc/debian_version ] || [ -f /etc/alpine-release ]; then echo debian; elif command -v update-ca-trust >/dev/null 2>&1; then echo rhel; fi";
+  'if [ -f /etc/debian_version ] || [ -f /etc/alpine-release ]; then s=debian b=/etc/ssl/certs/ca-certificates.crt; elif command -v update-ca-trust >/dev/null 2>&1; then s=rhel b=/etc/pki/tls/certs/ca-bundle.crt; else exit 0; fi; if [ -f "$b" ]; then echo "$s bundle"; else echo "$s"; fi';
 
 /** The Dockerfile of an image made FROM the project's (build argument DESOLATE_BASE) that
  *  trusts the domain's CA (`desolate-domain.crt` beside it), for the store TRUST_PROBE found,
@@ -843,20 +844,25 @@ const TRUST_PROBE =
  *  Debian or Ubuntu without the ca-certificates package has no store yet: the certificate
  *  waits where that package's own install takes it from, as a feature's `apt-get install
  *  ca-certificates` does first. Alpine without update-ca-certificates has its bundle alone,
- *  which gets it appended. Node takes no roots from the system, so NODE_EXTRA_CA_CERTS names
- *  it; curl, git, wget, apt, pip and python take the system's (measured in the build of
- *  mcr.microsoft.com/devcontainers/base:ubuntu-24.04 behind a secret on github.com). */
+ *  which gets it appended. Measured behind a secret on github.com (Ubuntu 24.04's
+ *  devcontainers base, python:3.12-slim): curl, git, wget, python's urllib and pip 25 take
+ *  the system's store; node takes none of it (NODE_EXTRA_CA_CERTS names the certificate) and
+ *  requests takes certifi's (REQUESTS_CA_BUNDLE names the bundle, where there is one: named
+ *  and missing, requests fails everywhere). */
 export const trustDockerfile = (store: string, user: string): string | null => {
+  const [kind, bundle] = store.trim().split(" ");
   const way =
-    store.trim() === "debian"
+    kind === "debian"
       ? {
           anchor: "/usr/local/share/ca-certificates/desolate-domain.crt",
+          bundle: "/etc/ssl/certs/ca-certificates.crt",
           update:
             "if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates; elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cat /usr/local/share/ca-certificates/desolate-domain.crt >>/etc/ssl/certs/ca-certificates.crt; fi",
         }
-      : store.trim() === "rhel"
+      : kind === "rhel"
         ? {
             anchor: "/etc/pki/ca-trust/source/anchors/desolate-domain.crt",
+            bundle: "/etc/pki/tls/certs/ca-bundle.crt",
             update: "update-ca-trust extract",
           }
         : null;
@@ -868,6 +874,7 @@ export const trustDockerfile = (store: string, user: string): string | null => {
     `COPY desolate-domain.crt ${way.anchor}`,
     `RUN ${way.update}`,
     `ENV NODE_EXTRA_CA_CERTS=${way.anchor}`,
+    ...(bundle === "bundle" ? [`ENV REQUESTS_CA_BUNDLE=${way.bundle}`] : []),
     ...(user ? ["ARG DESOLATE_USER", "USER ${DESOLATE_USER}"] : []),
     "",
   ].join("\n");
@@ -877,15 +884,22 @@ declare namespace trustDockerfile {
   /** Debian, Ubuntu and Alpine: the certificate where their tool takes it from, and the
    *  image's own user put back after root added it */
   export type Debian = Expect<
-    Invoke<typeof trustDockerfile, [store: "debian\n", user: "vscode"]>,
+    Invoke<typeof trustDockerfile, [store: "debian bundle\n", user: "vscode"]>,
     "=",
-    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nUSER root\nCOPY desolate-domain.crt /usr/local/share/ca-certificates/desolate-domain.crt\nRUN if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates; elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cat /usr/local/share/ca-certificates/desolate-domain.crt >>/etc/ssl/certs/ca-certificates.crt; fi\nENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/desolate-domain.crt\nARG DESOLATE_USER\nUSER ${DESOLATE_USER}\n"
+    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nUSER root\nCOPY desolate-domain.crt /usr/local/share/ca-certificates/desolate-domain.crt\nRUN if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates; elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cat /usr/local/share/ca-certificates/desolate-domain.crt >>/etc/ssl/certs/ca-certificates.crt; fi\nENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/desolate-domain.crt\nENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt\nARG DESOLATE_USER\nUSER ${DESOLATE_USER}\n"
+  >;
+  /** a Debian with no bundle yet names none for requests: one named and missing would fail
+   *  requests toward every host, not only a secret's */
+  export type NoBundleYet = Expect<
+    Invoke<typeof trustDockerfile, [store: "debian\n", user: ""]>,
+    "excludes",
+    "REQUESTS_CA_BUNDLE"
   >;
   /** the RHEL family's anchors; an image whose user is root already gets no USER at all */
   export type Rhel = Expect<
-    Invoke<typeof trustDockerfile, [store: "rhel\n", user: ""]>,
+    Invoke<typeof trustDockerfile, [store: "rhel bundle\n", user: ""]>,
     "=",
-    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nCOPY desolate-domain.crt /etc/pki/ca-trust/source/anchors/desolate-domain.crt\nRUN update-ca-trust extract\nENV NODE_EXTRA_CA_CERTS=/etc/pki/ca-trust/source/anchors/desolate-domain.crt\n"
+    "ARG DESOLATE_BASE\nFROM ${DESOLATE_BASE}\nCOPY desolate-domain.crt /etc/pki/ca-trust/source/anchors/desolate-domain.crt\nRUN update-ca-trust extract\nENV NODE_EXTRA_CA_CERTS=/etc/pki/ca-trust/source/anchors/desolate-domain.crt\nENV REQUESTS_CA_BUNDLE=/etc/pki/tls/certs/ca-bundle.crt\n"
   >;
   /** a store the probe did not find (distroless, scratch, another family): none is guessed */
   export type Unknown = Table<
@@ -999,7 +1013,7 @@ declare namespace basesOf {
  *  trusts the CA already (net/trust-ca.sh runs before it starts). When the image cannot be
  *  made to trust it, the build goes as it always went, from the project's own image, and the
  *  note says why: only a step that fetches from a secret's host fails, as it did. */
-const trustedBase = async (
+export const trustedBase = async (
   image: string,
   domain: string,
   ca: string,
@@ -1285,25 +1299,82 @@ declare namespace upFailed {
   >;
 }
 
+type Trusted = (image: string) => Promise<{ image: string; note?: string }>;
+/** A compose service as `docker compose config` writes it: a build's context is absolute. */
+type Service = {
+  image?: string;
+  build?: { context?: string; dockerfile?: string; dockerfile_inline?: string };
+};
+
+/** Each base of a Dockerfile (basesOf) that `trusted` made an image for, and its notes. */
+const contextsOf = async (dockerfile: string, trusted: Trusted) => {
+  const contexts: Record<string, string> = {};
+  const notes: string[] = [];
+  for (const base of basesOf(dockerfile)) {
+    const made = await trusted(base);
+    if (made.image !== base) contexts[base] = `docker-image://${made.image}`;
+    if (made.note) notes.push(made.note);
+  }
+  return { contexts, notes };
+};
+
+const readOr = (file: string): string => {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return ""; // the build says it is missing
+  }
+};
+
 /** The spec as the CLI is given it in a domain with secrets: each image its build starts from
  *  made to trust the domain's CA by `trusted` (trustedBase). An `image` is replaced by the one
  *  made from it. A Dockerfile's bases are swapped in BuildKit's own way, a named build context
- *  for each (`build.options`, which the CLI passes to its build, features or not): the
- *  project's Dockerfile is built as it is written, only from images that trust the CA. A base
- *  that cannot be made to (trustedBase's note) is built from as it is. Compose is built as it
- *  is, and the note says so. */
+ *  for each, so the Dockerfile is built as it is written, only from images that trust the CA:
+ *  for a single container in `build.options` (which the CLI passes to its build, features or
+ *  not), for compose in a compose file of desolate's after the project's (`dir`), which also
+ *  gives the primary service its image when it builds none (the one its features are built
+ *  on). Compose merges both into the project's (additional_contexts are merged by name, the
+ *  project's own kept; measured with compose 2.40). The file's name is its content's, so a
+ *  new CA changes the spec, and the container is made again. A base that cannot be made to
+ *  trust the CA (trustedBase's note) is built from as it is. `services` reads the compose
+ *  files as compose does (null: they cannot be read, which `up` then says). */
 export const trustingSpec = async (
   spec: Record<string, unknown>,
   folder: string,
-  trusted: (image: string) => Promise<{ image: string; note?: string }>,
+  dir: string,
+  trusted: Trusted,
+  services: (files: string[]) => Promise<Record<string, Service> | null>,
 ): Promise<{ spec: Record<string, unknown>; notes: string[] }> => {
-  if (spec.dockerComposeFile !== undefined)
-    return {
-      spec,
-      notes: [
-        "a compose spec's images are built as they are, without the domain's CA, so a build step that fetches from a secret's host fails its certificate check",
-      ],
-    };
+  if (spec.dockerComposeFile !== undefined) {
+    const theirs = [spec.dockerComposeFile].flat().filter((f) => typeof f === "string");
+    const read = await services(theirs.map((f) => path.resolve(folder, f)));
+    const ours: Record<string, Service | { build: { additional_contexts: object } }> = {};
+    const notes: string[] = [];
+    for (const [name, service] of Object.entries(read ?? {})) {
+      if (service.build) {
+        const { context = folder, dockerfile = "Dockerfile", dockerfile_inline } = service.build;
+        const made = await contextsOf(
+          dockerfile_inline ?? readOr(path.resolve(context, dockerfile)),
+          trusted,
+        );
+        notes.push(...made.notes);
+        if (Object.keys(made.contexts).length)
+          ours[name] = { build: { additional_contexts: made.contexts } };
+      } else if (name === spec.service && typeof service.image === "string") {
+        const made = await trusted(service.image);
+        if (made.note) notes.push(made.note);
+        if (made.image !== service.image) ours[name] = { image: made.image };
+      }
+    }
+    if (!Object.keys(ours).length) return { spec, notes };
+    const text = `${JSON.stringify({ services: ours }, null, 2)}\n`;
+    const file = path.join(
+      dir,
+      `trust-compose-${createHash("sha256").update(text).digest("hex").slice(0, 12)}.json`,
+    );
+    fs.writeFileSync(file, text);
+    return { spec: { ...spec, dockerComposeFile: [...theirs, file] }, notes };
+  }
   const build =
     typeof spec.build === "object" && spec.build !== null && !Array.isArray(spec.build)
       ? (spec.build as Record<string, unknown>)
@@ -1319,30 +1390,20 @@ export const trustingSpec = async (
     const made = await trusted(spec.image);
     return { spec: { ...spec, image: made.image }, notes: made.note ? [made.note] : [] };
   }
-  let text: string;
-  try {
-    text = fs.readFileSync(path.resolve(folder, file), "utf8");
-  } catch {
-    return { spec, notes: [] }; // `up` says that it is missing
-  }
-  const options: string[] = [];
-  const notes: string[] = [];
-  for (const base of basesOf(text)) {
-    const made = await trusted(base);
-    if (made.image !== base)
-      options.push("--build-context", `${base}=docker-image://${made.image}`);
-    if (made.note) notes.push(made.note);
-  }
-  if (!options.length) return { spec, notes };
-  const theirs = Array.isArray(build.options) ? build.options : [];
-  return { spec: { ...spec, build: { ...build, options: [...theirs, ...options] } }, notes };
+  const { contexts, notes } = await contextsOf(readOr(path.resolve(folder, file)), trusted);
+  if (!Object.keys(contexts).length) return { spec, notes };
+  const options = [
+    ...(Array.isArray(build.options) ? build.options : []),
+    ...Object.entries(contexts).flatMap(([base, image]) => ["--build-context", `${base}=${image}`]),
+  ];
+  return { spec: { ...spec, build: { ...build, options } }, notes };
 };
 
 declare namespace trustingSpec {
   /** an image is replaced by the one made from it; a Dockerfile's bases are swapped by named
    *  build contexts after the project's own options; a base that cannot be made to trust the CA
    *  is built from as it is, and said */
-  export type Swaps = Table<
+  export type Single = Table<
     typeof specTrusted,
     [
       [
@@ -1370,18 +1431,64 @@ declare namespace trustingSpec {
       ],
     ]
   >;
-  /** compose is built as it is, and said; a spec with nothing to build is left as it is */
+  /** compose: a file of desolate's after the project's, giving each service that builds named
+   *  contexts for its bases, and the primary service, when it builds none, its image; another
+   *  service's image is not built, and is left alone */
+  export type Compose = Expect<
+    Invoke<
+      typeof specTrusted,
+      [
+        spec: { dockerComposeFile: "compose.yml"; service: "app" },
+        dockerfile: "FROM python:3.12\nRUN pip install -r requirements.txt\n",
+        services: {
+          app: { image: "node:22" };
+          db: { image: "postgres:16" };
+          worker: { build: { context: "DIR" } };
+        },
+      ]
+    >,
+    "=",
+    {
+      spec: {
+        dockerComposeFile: ["compose.yml", "DIR/trust-compose-7646f165d936.json"];
+        service: "app";
+      };
+      notes: [];
+      written: {
+        services: {
+          app: { image: "desolate-trust:node:22" };
+          worker: {
+            build: {
+              additional_contexts: { "python:3.12": "docker-image://desolate-trust:python:3.12" };
+            };
+          };
+        };
+      };
+    }
+  >;
+  /** nothing that can be made to trust the CA, compose files that cannot be read, or a spec
+   *  with nothing to build: the spec as it is */
   export type AsItIs = Table<
     typeof specTrusted,
     [
       [
-        args: [spec: { dockerComposeFile: "compose.yml"; service: "app" }],
+        args: [
+          spec: { dockerComposeFile: ["a.yml", "b.yml"]; service: "app" },
+          dockerfile: "FROM scratch\n",
+          services: { app: { image: "busybox" }; tool: { build: { context: "DIR" } } },
+        ],
         expected: {
-          spec: { dockerComposeFile: "compose.yml"; service: "app" };
-          notes: [
-            "a compose spec's images are built as they are, without the domain's CA, so a build step that fetches from a secret's host fails its certificate check",
-          ];
+          spec: { dockerComposeFile: ["a.yml", "b.yml"]; service: "app" };
+          notes: ["busybox has no trust store"];
         },
+      ],
+      [
+        args: [
+          spec: { dockerComposeFile: "compose.yml"; service: "app" },
+          dockerfile: "",
+          services: null,
+        ],
+        expected: { spec: { dockerComposeFile: "compose.yml"; service: "app" }; notes: [] },
       ],
       [args: [spec: { name: "nothing" }], expected: { spec: { name: "nothing" }; notes: [] }],
       [
@@ -1458,8 +1565,23 @@ const main = async () => {
   const trust =
     ca && Array.isArray(secrets) && secrets.length > 0
       ? await saying("making its images trust the domain's CA, for its secrets' hosts", () =>
-          trustingSpec(spec, path.dirname(config), (image) =>
-            trustedBase(image, plan.domain, ca, dir, gone),
+          trustingSpec(
+            spec,
+            path.dirname(config),
+            dir,
+            (image) => trustedBase(image, plan.domain, ca, dir, gone),
+            async (files) => {
+              const read = await run(
+                "docker",
+                ["compose", ...files.flatMap((f) => ["-f", f]), "config", "--format", "json"],
+                { cwd: path.dirname(config), timeoutMs: 60_000, signal: gone },
+              );
+              try {
+                return read.code === 0 ? JSON.parse(read.stdout).services : null;
+              } catch {
+                return null;
+              }
+            },
           ),
         )
       : { spec, notes: [] };

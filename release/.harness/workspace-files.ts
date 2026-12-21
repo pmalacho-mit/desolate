@@ -11,18 +11,38 @@ export const specWithSettingsOf = (bytes: number): Record<string, unknown> => ({
   customizations: { vscode: { settings: { x: "y".repeat(bytes - '{"x":""}'.length) } } },
 });
 
-/** trustingSpec on `spec`, its Dockerfile (if any) beside it in a folder of its own, with
- *  docker's part (trustedBase) stood in for: every image is made into `desolate-trust:<image>`
- *  but busybox, which has no store. */
-export const specTrusted = async (spec: Record<string, unknown>, dockerfile?: string) => {
+/** trustingSpec on `spec`, with its Dockerfile (if any) beside it in a folder of its own, and
+ *  docker's part stood in for: every image is made into `desolate-trust:<image>` but busybox,
+ *  which has no store; compose reads `services` (a build context of "DIR" is that folder).
+ *  What it answers has that folder as "DIR", and the compose file of desolate's it wrote. */
+export const specTrusted = async (
+  spec: Record<string, unknown>,
+  dockerfile?: string,
+  services?: Record<string, { image?: string; build?: { context?: string } }> | null,
+) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "spec-"));
   try {
     if (dockerfile !== undefined) fs.writeFileSync(path.join(folder, "Dockerfile"), dockerfile);
-    return await trustingSpec(spec, folder, async (image) =>
-      image === "busybox"
-        ? { image, note: "busybox has no trust store" }
-        : { image: `desolate-trust:${image}` },
+    const answer = await trustingSpec(
+      spec,
+      folder,
+      folder,
+      async (image) =>
+        image === "busybox"
+          ? { image, note: "busybox has no trust store" }
+          : { image: `desolate-trust:${image}` },
+      async () =>
+        services === undefined || services === null
+          ? null
+          : JSON.parse(JSON.stringify(services).replaceAll('"DIR"', JSON.stringify(folder))),
     );
+    const written = fs.readdirSync(folder).filter((f) => f.startsWith("trust-compose-"));
+    return {
+      ...(JSON.parse(JSON.stringify(answer).replaceAll(folder, "DIR")) as typeof answer),
+      ...(written.length
+        ? { written: JSON.parse(fs.readFileSync(path.join(folder, written[0]!), "utf8")) }
+        : {}),
+    };
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
