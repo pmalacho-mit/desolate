@@ -349,8 +349,9 @@ issue publish <id>
     (everyone, if it is public). desolate cannot take it back.
 
 issue refuse <id>
-  = drop an offered issue
-  Drops an offered issue: nothing reaches GitHub.
+  = say not now to an offered issue
+  Says not now to an offered issue: it goes back to a draft on the dashboard, and nothing
+    reaches GitHub.
   risks: none
 
 review <domain> <repo> <branch@domain> [--diff] [--against <origin|domain>] [--json]
