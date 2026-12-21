@@ -322,7 +322,13 @@ describe("T1 the root follows the proxy log only while a monitor page is open", 
   const page = () => {
     const req = new EventEmitter();
     const said: string[] = [];
-    const res = { writeHead: () => {}, write: (text: string) => void said.push(text) };
+    const res = {
+      writableLength: 0,
+      destroyed: false,
+      writeHead: () => {},
+      write: (text: string) => void said.push(text),
+      destroy: () => void (res.destroyed = true),
+    };
     return {
       req,
       said,
@@ -360,6 +366,25 @@ describe("T1 the root follows the proxy log only while a monitor page is open", 
     assert.deepEqual([root.monitorPages(), changed, root.following()], [0, 2, []]);
   });
 
+  it("a page that stops reading is ended past 1 MiB unread (the control: one reading is kept)", () => {
+    const [stalled, reading] = [page(), page()];
+    const before = changed;
+    root.monitorStream(stalled.req as never, stalled.res as never, {}, () => changed++);
+    root.monitorStream(reading.req as never, reading.res as never, {}, () => changed++);
+    try {
+      stalled.res.writableLength = 1024 * 1024 + 1;
+      root.fromHost({});
+      assert.deepEqual(
+        [stalled.res.destroyed, reading.res.destroyed, root.monitorPages()],
+        [true, false, 1],
+      );
+    } finally {
+      stalled.req.emit("close");
+      reading.req.emit("close");
+    }
+    assert.deepEqual([root.monitorPages(), changed - before, root.following()], [0, 2, []]);
+  });
+
   it("with none open, nothing is read; a page opened again reads the tail again", async () => {
     fs.appendFileSync(log, line("c.example"));
     const again = page();
@@ -377,6 +402,28 @@ describe("T1 the root follows the proxy log only while a monitor page is open", 
       fs.rmSync(home, { recursive: true, force: true });
     }
     assert.equal(root.monitorPages(), 0);
+  });
+});
+
+describe("T1 a round that never ends does not stop the rounds after it", () => {
+  it("the first round's Mac numbers never come; it is given up, and rounds go on", async () => {
+    let calls = 0;
+    const sent: unknown[] = [];
+    const m = monitor({
+      running: async () => [],
+      ask: async () => null,
+      mac: () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve(new Map())),
+      send: async (round) => void sent.push(round),
+      log: () => {},
+      every: 50,
+    });
+    try {
+      m.want(true);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.ok(sent.length >= 2, `rounds sent after the one that hung: ${sent.length}`);
+    } finally {
+      m.want(false);
+    }
   });
 });
 

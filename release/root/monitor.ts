@@ -21,7 +21,12 @@ const KEPT = 500;
 const TAIL_BYTES = 64 * 1024;
 
 type Shown = ReturnType<typeof shownEntry>;
-const pages = new Set<ServerResponse>();
+/** Each open page, and what ends it. */
+const pages = new Map<ServerResponse, () => void>();
+/** The most a page may leave unread, in bytes: a minute of rounds of a busy Mac (a round is at
+ *  most 200 KiB, host/monitor.ts). A page past it (a tab the browser stopped reading) is ended,
+ *  so it neither grows this process nor keeps the host sampling. */
+const UNREAD_BYTES = 1024 * 1024;
 let kept: Shown[] = [];
 let round = "";
 /** Where each domain's log was read to (auditLines' `from`). */
@@ -144,7 +149,9 @@ declare namespace readDomain {
 }
 
 const send = (data: string) => {
-  for (const page of pages) page.write(`data: ${data}\n\n`);
+  for (const [page, end] of pages)
+    if (page.writableLength > UNREAD_BYTES) end();
+    else page.write(`data: ${data}\n\n`);
 };
 
 /** Each domain's log followed, from where it was, on its directory's events: a burst of lines
@@ -218,15 +225,17 @@ export const monitorStream = (
   res.writeHead(200, { "content-type": "text/event-stream", ...headers, connection: "keep-alive" });
   res.write(`data: ${JSON.stringify({ reset: true, log: kept })}\n\n`);
   if (round) res.write(`data: {"round":${round}}\n\n`);
-  pages.add(res);
-  follow();
-  if (pages.size === 1) changed();
   const beat = setInterval(() => res.write(": still here\n\n"), 15_000);
-  req.on("close", () => {
+  const end = () => {
     clearInterval(beat);
-    pages.delete(res);
+    if (!pages.delete(res)) return;
+    res.destroy();
     if (pages.size > 0) return;
     stop();
     changed();
-  });
+  };
+  pages.set(res, end);
+  follow();
+  if (pages.size === 1) changed();
+  req.on("close", end);
 };

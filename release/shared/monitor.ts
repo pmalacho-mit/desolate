@@ -184,41 +184,63 @@ declare namespace busiest {
 // a screen share of it) does not show it. It cannot find every form: a workspace holds secrets'
 // names, not their values (the proxy puts the value in on the way out), so what a command line
 // can hold is the person's own short-lived typing, and a form missed here shows that only.
-// Two kinds of rule: a value's shape (a long run of letters mixed with digits, a UUID), and a
-// name that says the next value is a credential (a flag, `name=`, `"name":`, a header, a URL's
-// password, the -p and -a of mysql, sshpass and redis-cli). Every pattern is linear: nothing
-// here can be made to take long by what a workspace writes.
+// Two kinds of rule: a value's shape (a piece of 16 or more mixing letters and digits, a UUID),
+// and a name that says what follows is a credential (a flag, `name=` and `"name":` masked to
+// the argument's end, a header, a URL's password, the password flags of a short list of
+// programs, in a shell's `-c` too). Not masked, among others: a short value named by nothing
+// (`?code=`, sqlplus's `scott/tiger@db`, a program's own positional password not listed
+// here), and an unnamed key split by `/` or `-` into pieces under 16. Every pattern is linear:
+// nothing here can be made to take long by what a workspace writes.
 const MASK = "•••";
 /** In a name, the word that makes its value a credential. Only names of at most 64 are tried. */
 const CREDENTIAL = /pass|pw|secret|token|tkn|key|auth|credential|cookie|session|sig/i;
 const named = (name: string) => name.length <= 64 && CREDENTIAL.test(name);
 /** Where an argument is cut into pieces: anything but letters, digits and `_+%~`. */
 const SEPARATORS = /([^A-Za-z0-9_+%~]+)/;
-/** A separator that ends a value given by name (`sig=a/b+c` is one; `&`, a space, a quote end it). */
-const ENDS_VALUE = /[\s"'&,;{}()]/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** An Authorization or Cookie header anywhere in an argument: its value is to the next quote. */
 const HEADER = /(?:authorization|cookie)["']?\s*[:=]\s*["']?/gi;
-/** Programs whose password follows a flag: attached to mysql's -p, the next argument after
- *  sshpass's -p and redis-cli's -a. */
-const ATTACHED = new Set(["mysql", "mariadb", "mysqldump"]);
-const NEXT: Record<string, string> = { sshpass: "-p", "redis-cli": "-a" };
+/** Programs whose -p (or -P, -k, -a...) is a password: the flags whose next argument is one,
+ *  and those whose own rest is (`-pX`). `login` stands for any `<tool> login` (docker, az). */
+const PASSWORD_FLAGS: Record<string, { next?: string[]; attached?: string }> = {
+  login: { next: ["-p", "-P"] },
+  mongosh: { next: ["-p"] },
+  mongo: { next: ["-p"] },
+  sqlcmd: { next: ["-P"] },
+  sshpass: { next: ["-p"], attached: "-p" },
+  mysql: { attached: "-p" },
+  mariadb: { attached: "-p" },
+  mysqldump: { attached: "-p" },
+  mysqladmin: { attached: "-p" },
+  "7z": { attached: "-p" },
+  zip: { next: ["-P"] },
+  openssl: { next: ["-k", "-pass", "-passin", "-passout"] },
+  "redis-cli": { next: ["-a"] },
+};
+/** Where a user is given with its password, what comes before the password: curl's and others'
+ *  `-u user:pw`, lftp's `-u user,pw`, smbclient's `-U user%pw`. */
+const USER_FLAGS: Record<string, string> = { "-u": ":", "--user": ":", "-U": "%" };
 
-/** One argument, masked: a header's value, a URL's password, any piece shaped like a key, and
- *  the value after a credential's name. `cut`: it was cut (cutArgv), so its last piece may be
- *  part of one: masked. */
-const maskedArg = (arg: string, cut: boolean): string => {
+/** An argument's Authorization and Cookie headers, each value masked to the next quote. */
+const maskedHeaders = (arg: string): string => {
   let text = "";
   let at = 0;
-  arg = arg.replace(UUID, MASK);
   for (const m of arg.matchAll(HEADER)) {
     if (m.index < at) continue;
-    let end = m.index + m[0].length;
-    text += arg.slice(at, end) + MASK;
+    const from = m.index + m[0].length;
+    let end = from;
     while (end < arg.length && arg[end] !== '"' && arg[end] !== "'") end++;
+    text += arg.slice(at, from) + (end > from ? MASK : "");
     at = end;
   }
-  text += arg.slice(at);
+  return text + arg.slice(at);
+};
+
+/** One argument, masked: a header's value, a URL's password, the value after a credential's
+ *  name (whole, to the argument's end or a query's next `&`), and any piece shaped like a key.
+ *  `cut`: it was cut (cutArgv), so its last piece may be part of one: masked. */
+const maskedArg = (arg: string, cut: boolean): string => {
+  let text = maskedHeaders(arg.replace(UUID, MASK));
   // A URL's password: from the first colon after `://` to the last `@` before a space or a
   // quote, so that one holding `/` or `@` is masked whole.
   for (let from = text.indexOf("://"); from >= 0; from = text.indexOf("://", from)) {
@@ -233,47 +255,69 @@ const maskedArg = (arg: string, cut: boolean): string => {
   const parts = text.split(SEPARATORS);
   for (let i = 0; i < parts.length; i += 2) {
     const piece = parts[i]!;
-    const shaped = piece.length >= 16 && /\d/.test(piece) && /[A-Za-z]/.test(piece);
-    // `user=me:pw` (curl's --user=): the password after the colon.
-    const user =
-      parts[i - 1] === ":" && /=/.test(parts[i - 3] ?? "") && /^u(ser)?$/i.test(parts[i - 4] ?? "");
-    if (shaped || user) parts[i] = MASK;
-    else if (
-      i >= 2 &&
-      /^\W{0,3}[:=]\W{0,3}$/.test(parts[i - 1]!) &&
-      named(parts[i - 2]!) &&
-      piece
-    ) {
+    if (i >= 2 && /^\W{0,3}[:=]\W{0,3}$/.test(parts[i - 1]!) && named(parts[i - 2]!) && piece) {
       parts[i] = MASK;
-      for (; i + 2 < parts.length && !ENDS_VALUE.test(parts[i + 1]!); i += 2)
+      for (; i + 2 < parts.length && !parts[i + 1]!.includes("&"); i += 2)
         parts[i + 1] = parts[i + 2] = "";
-    }
+    } else if (
+      (piece.length >= 16 && /\d/.test(piece) && /[A-Za-z]/.test(piece)) ||
+      // `user=me:pw` (curl's --user=): the password after the colon.
+      (parts[i - 1] === ":" &&
+        /=/.test(parts[i - 3] ?? "") &&
+        /^u(ser)?$/i.test(parts[i - 4] ?? ""))
+    )
+      parts[i] = MASK;
   }
   if (cut) parts[parts.length - 1] = MASK;
   return parts.join("");
 };
 
+/** Each argument as shownCommand shows it; `cut`: the last was cut. */
+const shownArgs = (argv: string[], cut: boolean): string[] => {
+  const programs = new Set<string>();
+  const shown = argv.map((arg, i) => {
+    const flag = argv[i - 1] ?? "";
+    const base = arg.slice(arg.lastIndexOf("/") + 1);
+    if (Object.hasOwn(PASSWORD_FLAGS, base)) programs.add(base);
+    for (const program of programs) {
+      const { next = [], attached } = PASSWORD_FLAGS[program]!;
+      if (next.includes(flag)) return MASK;
+      if (attached && arg.length > 2 && arg.startsWith(attached)) return `${attached}${MASK}`;
+    }
+    // A shell's command: its words, each by these rules (its headers first, which hold spaces).
+    if (flag === "-c" && /\s/.test(arg))
+      return shownArgs(maskedHeaders(arg).split(/\s+/), false).join(" ");
+    if (Object.hasOwn(USER_FLAGS, flag)) {
+      const at = arg.search(/[:,%]/);
+      return at < 0 ? arg : `${arg.slice(0, at + 1)}${MASK}`;
+    }
+    if (/^-u[^:]+:/.test(arg)) return `${arg.slice(0, arg.indexOf(":") + 1)}${MASK}`;
+    if (/^--from-literal=[^=]*=/.test(arg))
+      return `${arg.slice(0, arg.indexOf("=", 15) + 1)}${MASK}`;
+    // After a flag that names a credential (`--password x`, `--password= x`), or a word that
+    // does, as a key is named (`aws configure set aws_secret_access_key V`): the next one, whole.
+    if (
+      (/^--?[\w.-]+=?$/.test(flag) || /^[A-Za-z]\w*_\w*$/.test(flag)) &&
+      named(flag) &&
+      !arg.startsWith("-")
+    )
+      return MASK;
+    return maskedArg(arg, cut && i === argv.length - 1);
+  });
+  // htpasswd -b: its password is its last argument.
+  if (argv.some((arg) => /(^|\/)htpasswd$/.test(arg)) && argv.includes("-b"))
+    shown[shown.length - 1] = MASK;
+  return shown;
+};
+
 /** A command line as the page may show it (this file's head says what is masked, and why): the
- *  arguments as cutArgv takes them (`cut`: the VM said it cut them), each masked (maskedArg),
- *  and the one after a flag that names a credential (`--password x`, `--db.password x`) or
- *  after a program's password flag masked whole, and `-u user:password`'s password; then
- *  printable (a control character is a visible `?`) and cut to COMMAND_CHARS, its cut marked.
- *  What is not a list of strings shows nothing. */
+ *  arguments as cutArgv takes them (`cut`: the VM said it cut them), each as shownArgs shows
+ *  it; then printable (a control character is a visible `?`) and cut to COMMAND_CHARS, its cut
+ *  marked. What is not a list of strings shows nothing. */
 export const shownCommand = (given: unknown, cut = false): string => {
   if (!Array.isArray(given) || !given.every((arg) => typeof arg === "string")) return "";
   const { argv, cut: cutHere } = cutArgv(given as string[]);
-  let program = "";
-  const shown = argv.map((arg, i) => {
-    const flag = argv[i - 1] ?? "";
-    const last = i === argv.length - 1 && (cut || cutHere);
-    const base = arg.slice(arg.lastIndexOf("/") + 1);
-    if (ATTACHED.has(base) || Object.hasOwn(NEXT, base)) program = base;
-    if (ATTACHED.has(program) && /^-p./.test(arg)) return `-p${MASK}`;
-    if (Object.hasOwn(NEXT, program) && flag === NEXT[program]) return MASK;
-    if (/^(-u|--user)$/.test(flag)) return arg.replace(/:.*$/s, `:${MASK}`);
-    if (/^--?[\w.-]+$/.test(flag) && named(flag)) return MASK;
-    return maskedArg(arg, last);
-  });
+  const shown = shownArgs(argv, cut || cutHere);
   return printable(`${shown.join(" ")}${cut || cutHere ? " …" : ""}`, COMMAND_CHARS);
 };
 
@@ -345,7 +389,7 @@ declare namespace shownCommand {
       ],
       [
         args: [given: ["curl", "-d", '{"password":"hunter2"}', "x"]],
-        expected: 'curl -d {"password":"•••"} x',
+        expected: 'curl -d {"password":"••• x',
       ],
       [
         args: [
@@ -379,6 +423,86 @@ declare namespace shownCommand {
         args: [given: ["open", "http://h:3000/?tkn=abcdef"]],
         expected: "open http://h:3000/?tkn=•••",
       ],
+      [
+        args: [
+          given: [
+            "env",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI7K7/MDENG/bPxRfiCYEXAMPLEKEY",
+            "aws",
+            "s3",
+            "ls",
+          ],
+        ],
+        expected: "env AWS_SECRET_ACCESS_KEY=••• aws s3 ls",
+      ],
+      [
+        args: [given: ["docker", "login", "-u", "me", "-p", "hunter2", "ghcr.io"]],
+        expected: "docker login -u me -p ••• ghcr.io",
+      ],
+      [
+        args: [given: ["mongosh", "--host", "db", "-u", "admin", "-p", "hunter2"]],
+        expected: "mongosh --host db -u admin -p •••",
+      ],
+      [
+        args: [given: ["sqlcmd", "-S", "db", "-U", "sa", "-P", "Hunter2!x"]],
+        expected: "sqlcmd -S db -U sa -P •••",
+      ],
+      [
+        args: [given: ["az", "login", "-u", "app", "-p", "Hunter2xyz", "--tenant", "t"]],
+        expected: "az login -u app -p ••• --tenant t",
+      ],
+      [args: [given: ["sshpass", "-phunter2", "ssh", "h"]], expected: "sshpass -p••• ssh h"],
+      [
+        args: [given: ["mysqladmin", "-uroot", "-phunter2", "status"]],
+        expected: "mysqladmin -uroot -p••• status",
+      ],
+      [args: [given: ["zip", "-P", "hunter2", "a.zip", "f"]], expected: "zip -P ••• a.zip f"],
+      [args: [given: ["7z", "a", "-phunter2", "a.7z", "f"]], expected: "7z a -p••• a.7z f"],
+      [
+        args: [given: ["openssl", "enc", "-k", "hunter2", "-pass", "pass:hunter2"]],
+        expected: "openssl enc -k ••• -pass •••",
+      ],
+      [args: [given: ["htpasswd", "-b", "f", "me", "hunter2"]], expected: "htpasswd -b f me •••"],
+      [args: [given: ["curl", "-ume:hunter2", "x"]], expected: "curl -ume:••• x"],
+      [
+        args: [given: ["lftp", "-u", "me,hunter2", "ftp.example"]],
+        expected: "lftp -u me,••• ftp.example",
+      ],
+      [
+        args: [given: ["smbclient", "//h/s", "-U", "me%hunter2"]],
+        expected: "smbclient //h/s -U me%•••",
+      ],
+      [
+        args: [
+          given: ["kubectl", "create", "secret", "generic", "s", "--from-literal=api=hunter2"],
+        ],
+        expected: "kubectl create secret generic s --from-literal=api=•••",
+      ],
+      [
+        args: [
+          given: [
+            "aws",
+            "configure",
+            "set",
+            "aws_secret_access_key",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          ],
+        ],
+        expected: "aws configure set aws_secret_access_key •••",
+      ],
+      [
+        args: [given: ["sh", "-c", "PGPASSWORD=hunter2 mysql -uroot -phunter2 app"]],
+        expected: "sh -c PGPASSWORD=••• mysql -uroot -p••• app",
+      ],
+      [
+        args: [given: ["sh", "-c", "docker login -u me -p hunter2"]],
+        expected: "sh -c docker login -u me -p •••",
+      ],
+      [
+        args: [given: ["psql", "host=db user=me password=hunter 2 dbname=x"]],
+        expected: "psql host=db user=me password=•••",
+      ],
+      [args: [given: ["x", "--password=", "hunter2"]], expected: "x --password= •••"],
     ]
   >;
   /** the controls: ordinary commands, a port, a path, a container's name, stay readable; what
@@ -402,6 +526,11 @@ declare namespace shownCommand {
         ],
         expected: "docker run --name dsl-main-95f4640a2a -p 8080:80 nginx:1.27",
       ],
+      [
+        args: [given: ["git", "-c", "core.editor=vim", "commit"]],
+        expected: "git -c core.editor=vim commit",
+      ],
+      [args: [given: ["ssh-keygen", "-t", "ed25519"]], expected: "ssh-keygen -t ed25519"],
       [args: [given: "rm -rf /"], expected: ""],
     ]
   >;

@@ -134,13 +134,11 @@ export const macUse = () => {
   const vmOf = new Map<number, string | null>();
   let last = { at: 0, seconds: new Map<number, number>() };
   return async () => {
-    const ps = await run("ps", [
-      "-x",
-      "-U",
-      String(process.getuid!()),
-      "-o",
-      "pid=,time=,rss=,comm=",
-    ]);
+    const ps = await run(
+      "ps",
+      ["-x", "-U", String(process.getuid!()), "-o", "pid=,time=,rss=,comm="],
+      { timeoutMs: ASK_MS },
+    );
     const now = Date.now();
     const procs = vzProcesses(ps.stdout);
     for (const pid of vmOf.keys()) if (!procs.some((p) => p.pid === pid)) vmOf.delete(pid);
@@ -150,7 +148,8 @@ export const macUse = () => {
     for (const p of procs) {
       if (!vmOf.has(p.pid)) {
         // Kept once lsof answered; one that did not is asked again next round.
-        const vm = vmOfFiles(await run("lsof", ["-a", "-p", String(p.pid), "-Fn"]), LIMA_HOME);
+        const lsof = await run("lsof", ["-a", "-p", String(p.pid), "-Fn"], { timeoutMs: ASK_MS });
+        const vm = vmOfFiles(lsof, LIMA_HOME);
         if (vm !== undefined) vmOf.set(p.pid, vm);
       }
       const vm = vmOf.get(p.pid);
@@ -226,12 +225,26 @@ export const monitor = (on: {
     timer = null;
     if (busy) return;
     busy = true;
+    // A round that does not end (a question to the root or a program that hangs) is given up
+    // after three rounds' time, so that the next can begin.
+    let late: NodeJS.Timeout | undefined;
     try {
-      const sample = await round();
-      if (wanted) await on.send(sample);
+      await Promise.race([
+        (async () => {
+          const sample = await round();
+          if (wanted) await on.send(sample);
+        })(),
+        new Promise((_, fail) => {
+          late = setTimeout(
+            () => fail(new Error(`it took over ${(3 * every) / 1000} s`)),
+            3 * every,
+          );
+        }),
+      ]);
     } catch (error) {
       on.log(`monitor: a round was not sent: ${(error as Error).message}`);
     }
+    clearTimeout(late);
     busy = false;
     if (wanted) timer = setTimeout(tick, every);
   };
