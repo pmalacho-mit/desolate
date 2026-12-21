@@ -1336,11 +1336,14 @@ workspace VM against the checkout's own spec, with the VM's own dockerd, and add
   relatives). Tools that read only their own store (Java) are not covered;
 - desolate's own CLI and the VM's node, so `desolate offer` works whatever the image has.
 
-Nothing in a spec is refused. `updateRemoteUserUID` (the CLI's default) makes the
-container's user own the checkouts. The editor's server runs in the container when it is a
+Nothing in a spec is refused. The container's user keeps the image's own number
+(`updateRemoteUserUID: false`): the checkouts need no renumbering, as a share reports every
+file as owned by whoever asks, and the CLI's renumbering re-owns only the home, which breaks
+what the image owns elsewhere. The editor's server runs in the container when it is a
 glibc container on the VM's network (it is a glibc program), so its terminal, tasks and
 language servers see the project's toolchain; otherwise in the VM, with a terminal that
-enters the container. The gate always stays in the VM.
+enters the container. In the container its files are that user's alone, and the VM reaches
+them through `docker exec`. The gate always stays in the VM.
 
 A docker daemon runs only where one is wanted. In a real VM `docker.socket` is started, so
 the first `docker` command starts the daemon; on the fake backend the host starts it when a
