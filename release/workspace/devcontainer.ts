@@ -1513,14 +1513,14 @@ const readOr = (file: string): string => {
  *  own way, a named build context for each, so the Dockerfile is built as it is written, only
  *  from images that trust the CA: for a single container in `build.options` (which the CLI
  *  passes to its build, features or not), for compose in a compose file of desolate's after
- *  the project's (`dir`), for the primary service: named contexts when it builds, else its
- *  image (the one its features are built on). Compose merges it into the project's
- *  (additional_contexts by name, the project's own kept; measured with compose 2.40). The
- *  file's name is its content's, so a new CA changes the spec, and the container (and the
- *  primary service's image) is made again. Another service is left as it is: `up` builds its
- *  image only when there is none, so a made base would be the CA of the day it was first
- *  built (measured with compose 2.40). Whatever cannot be made to trust the CA with certainty
- *  is built as main builds it, and a note says so: a platform asked for (the made image is
+ *  the project's (`dir`): named contexts for each service that builds, and the primary
+ *  service's image when it builds none (the one its features are built on). Compose merges it
+ *  into the project's (additional_contexts by name, the project's own kept; measured with
+ *  compose 2.40). The file's name is its content's, so a new CA changes the spec, the
+ *  container is made again, and with it every service's image: the CLI runs `docker compose
+ *  build` for all of them each time it makes the container (measured with CLI 0.88.0: a
+ *  second service's changed build was built again). Whatever cannot be made to trust the CA
+ *  with certainty is built as main builds it, and a note says so: a platform asked for (the made image is
  *  this VM's), a pull policy that would pull the made image, a value only the CLI fills in,
  *  compose files that cannot be read (`services` answers null). */
 export const trustingSpec = async (
@@ -1539,13 +1539,12 @@ export const trustingSpec = async (
         notes: [asItIs("each of its compose services", "its compose files could not be read")],
       };
     const notes: string[] = [];
-    let ours: Service | { build: { additional_contexts: object } } | undefined;
+    const ours: Record<string, Service | { build: { additional_contexts: object } }> = {};
     for (const [name, service] of Object.entries(read)) {
       const what = `its service ${printable(name, 60)}`;
-      if (name !== spec.service) {
-        if (service.build)
-          notes.push(asItIs(what, "desolate makes only the primary service's images trust it"));
-      } else if (service.platform)
+      const primary = name === spec.service;
+      if (!service.build && !primary) continue; // runs an image, builds nothing
+      if (service.platform)
         notes.push(asItIs(what, `it names the platform ${printable(service.platform, 40)}`));
       else if (service.build) {
         const {
@@ -1561,7 +1560,7 @@ export const trustingSpec = async (
         );
         notes.push(...made.notes);
         if (Object.keys(made.contexts).length)
-          ours = { build: { additional_contexts: made.contexts } };
+          ours[name] = { build: { additional_contexts: made.contexts } };
       } else if (typeof service.image === "string") {
         // Compose's default (missing) and the two that never pull keep a local image.
         if (!["missing", "if_not_present", "never", undefined].includes(service.pull_policy))
@@ -1574,12 +1573,12 @@ export const trustingSpec = async (
         else {
           const made = await trusted(service.image);
           if (made.note) notes.push(made.note);
-          if (made.image !== service.image) ours = { image: made.image };
+          if (made.image !== service.image) ours[name] = { image: made.image };
         }
       }
     }
-    if (!ours) return { spec, notes };
-    const text = `${JSON.stringify({ services: { [String(spec.service)]: ours } }, null, 2)}\n`;
+    if (!Object.keys(ours).length) return { spec, notes };
+    const text = `${JSON.stringify({ services: ours }, null, 2)}\n`;
     const file = path.join(
       dir,
       `trust-compose-${createHash("sha256").update(text).digest("hex").slice(0, 12)}.json`,
@@ -1670,9 +1669,9 @@ declare namespace trustingSpec {
       ],
     ]
   >;
-  /** compose: a file of desolate's after the project's, for the primary service only: its
-   *  image when it builds none; another service that builds is left as main builds it, and
-   *  said; one that only runs an image needs nothing */
+  /** compose: a file of desolate's after the project's, giving each service that builds named
+   *  contexts for its bases, and the primary service, when it builds none, its image; another
+   *  service's image is not built, and is left alone */
   export type Compose = Expect<
     Invoke<
       typeof specTrusted,
@@ -1681,7 +1680,7 @@ declare namespace trustingSpec {
         dockerfile: "FROM python:3.12\n",
         services: {
           app: { image: "node:22" };
-          db: { image: "postgres:16" };
+          db: { image: "postgres:16"; pull_policy: "always" };
           worker: { build: { context: "DIR" } };
         },
       ]
@@ -1689,13 +1688,20 @@ declare namespace trustingSpec {
     "=",
     {
       spec: {
-        dockerComposeFile: ["compose.yml", "DIR/trust-compose-4f70a8a2a675.json"];
+        dockerComposeFile: ["compose.yml", "DIR/trust-compose-7646f165d936.json"];
         service: "app";
       };
-      notes: [
-        "its service worker is built as it is, without the domain's CA (desolate makes only the primary service's images trust it), so a build step of it that fetches from a secret's host fails its certificate check",
-      ];
-      written: { services: { app: { image: "desolate-trust:node:22" } } };
+      notes: [];
+      written: {
+        services: {
+          app: { image: "desolate-trust:node:22" };
+          worker: {
+            build: {
+              additional_contexts: { "python:3.12": "docker-image://desolate-trust:python:3.12" };
+            };
+          };
+        };
+      };
     }
   >;
   /** the primary service that builds: named contexts for its bases, its own args filled in */
