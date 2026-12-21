@@ -48,21 +48,47 @@ const valueOf = (form, name) => {
   const input = form.querySelector(`[data-field="${CSS.escape(name)}"] input, [data-field="${CSS.escape(name)}"] select`);
   return input ? input.value : "";
 };
-let lists = 0;
-/** A text field with the stack's names offered under it; anything may be typed. */
+/** A text field with the stack's names offered in a list under it, as it is typed; anything
+ *  may be typed. Up and Down move through the list, Enter takes one, Escape closes it. */
 const textInput = (name, property, form) => {
-  const list = el("datalist", { id: `names-${++lists}` });
-  const input = el("input", { type: "text", list: list.id, autocomplete: "off", spellcheck: "false", placeholder: property.title, "aria-label": name });
-  const offer = () => {
-    list.replaceChildren(...suggestions(property, form).map((value) => {
-      const option = document.createElement("option");
-      option.value = value;
-      return option;
-    }));
+  const input = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: property.title, "aria-label": name, role: "combobox", "aria-expanded": "false" });
+  const menu = el("ul", { class: "suggest", role: "listbox", hidden: true });
+  let at = -1;
+  const items = () => [...menu.children];
+  const close = () => { menu.hidden = true; at = -1; input.setAttribute("aria-expanded", "false"); };
+  const mark = () => items().forEach((item, i) => item.setAttribute("aria-selected", String(i === at)));
+  const take = (value) => {
+    input.value = value;
+    close();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  input.addEventListener("focus", offer);
-  offer();
-  return [input, list];
+  const open = () => {
+    const typed = input.value.toLowerCase();
+    const names = suggestions(property, form).filter((value) => value.toLowerCase().includes(typed) && value !== input.value);
+    menu.replaceChildren(...names.slice(0, 50).map((value) => el("li", { role: "option", onmousedown: (event) => { event.preventDefault(); take(value); } }, value)));
+    at = -1;
+    menu.hidden = names.length === 0;
+    input.setAttribute("aria-expanded", String(!menu.hidden));
+  };
+  input.addEventListener("focus", open);
+  input.addEventListener("input", (event) => { if (event.isTrusted) open(); });
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (event) => {
+    if (menu.hidden) {
+      if (event.key === "ArrowDown") open();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      at = Math.max(0, Math.min(items().length - 1, at + (event.key === "ArrowDown" ? 1 : -1)));
+      mark();
+      items()[at].scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && at >= 0) {
+      event.preventDefault();
+      take(items()[at].textContent);
+    } else if (event.key === "Escape") close();
+  });
+  return [el("div", { class: "combo" }, input, menu)];
 };
 
 // ---- the form
@@ -79,8 +105,10 @@ const fieldsOf = (form) => {
 };
 const fieldFor = (name, property, required, form) => {
   const hint = el("span", { class: "hint" }, [property.description, required ? null : "(optional)"].filter(Boolean).join(" "));
+  // A flag the command cannot be without (`secret copy --all`) is in its line always: shown on.
   if (property.type === "boolean")
-    return el("div", { class: "field check", "data-field": name }, el("input", { type: "checkbox", id: `f-${name}` }), el("label", { for: `f-${name}` }, name), hint);
+    return el("div", { class: "field check", "data-field": name }, el("input", { type: "checkbox", id: `f-${name}`, checked: required, disabled: required }), el("label", { for: `f-${name}` }, name),
+      required ? el("span", { class: "hint" }, "always: it is what makes this command") : hint);
   const one = () => {
     const item = property.type === "array" ? property.items : property;
     if (item.enum) {
@@ -92,7 +120,7 @@ const fieldFor = (name, property, required, form) => {
   };
   if (property.type === "array") {
     const many = el("div", { class: "many" }, ...one());
-    const more = el("button", { type: "button", class: "quiet small", onclick: () => { many.append(...one()); many.querySelector("input:last-of-type, select:last-of-type").focus(); } }, "Add another");
+    const more = el("button", { type: "button", class: "quiet small", onclick: () => { many.append(...one()); [...many.querySelectorAll("input, select")].pop().focus(); } }, "Add another");
     return el("div", { class: "field", "data-field": name, "data-many": "1" }, el("label", {}, name), many, el("div", {}, more), hint);
   }
   return el("div", { class: "field", "data-field": name }, el("label", {}, name === "--" ? "-- command" : name), ...one(), hint);
@@ -153,25 +181,41 @@ const choose = (schema) => {
     el("p", { class: "sub" }, "Run it in a terminal on this Mac. This page runs nothing."),
   );
   update();
+  const first = form.querySelector("input, select");
+  if (first && document.activeElement !== document.getElementById("find")) first.focus();
 };
 
 // ---- the list, and the search over it
-const list = (ids) => {
+/** How many of a search's matches are shown before the cut: the rest match only in part (a
+ *  word as common as "domain"), and wait behind a button. */
+const BEST = 5;
+const entry = (schema) => {
+  const id = idOf(schema);
+  return el("li", {}, el("button", { type: "button", "data-id": id, "aria-current": String(chosen === schema), onclick: () => open(id) },
+    el("span", { class: "words" }, id), el("span", { class: "summary" }, schema["x-summary"])));
+};
+const list = (ids, searched) => {
   const byId = new Map(schemas.map((s) => [idOf(s), s]));
   const found = document.getElementById("found");
-  found.replaceChildren(...ids.filter((id) => byId.has(id)).map((id) => {
-    const schema = byId.get(id);
-    return el("li", {}, el("button", { type: "button", "data-id": id, "aria-current": String(chosen === schema), onclick: () => { location.hash = encodeURIComponent(id); } },
-      el("span", { class: "words" }, id), el("span", { class: "summary" }, schema["x-summary"])));
-  }));
-  if (!ids.length) found.replaceChildren(el("li", { class: "sub" }, "No command matches those words. desolate help lists every one."));
+  const shown = ids.filter((id) => byId.has(id)).map((id) => byId.get(id));
+  if (!shown.length) return found.replaceChildren(el("li", { class: "sub" }, "No command matches those words. Clear the box to see every one."));
+  if (!searched || shown.length <= BEST) return found.replaceChildren(...shown.map(entry));
+  const rest = shown.slice(BEST);
+  const more = el("li", { class: "cut" }, el("button", { type: "button", class: "quiet small", onclick: () => more.replaceWith(el("li", { class: "cut sub" }, "Matched in part:"), ...rest.map(entry)) }, `${rest.length} more that match in part`));
+  found.replaceChildren(el("li", { class: "cut sub" }, "Best matches:"), ...shown.slice(0, BEST).map(entry), more);
+};
+/** A command's form, by its address (#<id>), so Back returns to the one before. */
+const open = (id) => {
+  const hash = `#${encodeURIComponent(id)}`;
+  if (location.hash === hash) fromHash();
+  else location.hash = hash;
 };
 let searching = null;
 const find = async (query) => {
   if (searching) searching.abort();
   searching = new AbortController();
   try {
-    list(await ask(`/commands/search?q=${encodeURIComponent(query)}`, { signal: searching.signal }));
+    list(await ask(`/commands/search?q=${encodeURIComponent(query)}`, { signal: searching.signal }), query.trim() !== "");
   } catch (error) {
     if (error.name !== "AbortError") document.getElementById("found").replaceChildren(el("li", { class: "warn" }, error.message));
   }
@@ -183,6 +227,21 @@ const fromHash = () => {
 };
 
 document.getElementById("find").addEventListener("input", (event) => find(event.target.value));
+// Enter in the box opens the first match; Down goes into the list, and Up and Down move in it.
+document.getElementById("find").addEventListener("keydown", (event) => {
+  const first = document.querySelector("#found button[data-id]");
+  if (event.key === "Enter" && first) { event.preventDefault(); first.click(); }
+  if (event.key === "ArrowDown" && first) { event.preventDefault(); first.focus(); }
+});
+document.getElementById("found").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const buttons = [...document.querySelectorAll("#found button")];
+  const at = buttons.indexOf(document.activeElement);
+  if (at < 0) return;
+  event.preventDefault();
+  if (event.key === "ArrowUp" && at === 0) document.getElementById("find").focus();
+  else (buttons[at + (event.key === "ArrowDown" ? 1 : -1)] || buttons[at]).focus();
+});
 window.addEventListener("hashchange", fromHash);
 // The stack's names as they are now, when the person comes back to the page.
 document.addEventListener("visibilitychange", async () => {
@@ -195,7 +254,7 @@ document.addEventListener("visibilitychange", async () => {
     document.getElementById("found").replaceChildren(el("li", { class: "warn" }, error.message));
     return;
   }
-  list(schemas.map(idOf));
+  list(schemas.map(idOf), false);
   fromHash();
   document.getElementById("find").focus();
 })();
