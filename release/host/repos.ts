@@ -89,7 +89,10 @@ const register = async (repo: string, key: Key, refused?: string) => {
       );
     const result = await run(admin!, ["add-key", repo, key.role, key.pubkey]);
     if (result.code !== 0)
-      throw new Error(`the stand-in forge refused the ${key.role} key: ${result.stderr.trim()}`);
+      refuse(
+        `the stand-in forge refused the ${key.role} key: ${result.stderr.trim() || `exit ${result.code}`}`,
+        refused ?? "check the stand-in forge's admin command (DESOLATE_FORGE_ADMIN)",
+      );
     return "registered";
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desolate-key-"));
