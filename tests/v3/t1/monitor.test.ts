@@ -5,12 +5,17 @@
 // innerHTML (or any of its kind) throws, so a page that used it fails here. Each hostile string
 // is then found whole, as a text node, beside a plain one (the control).
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import * as vm from "node:vm";
-import { monitor } from "../../../release/host/monitor.ts";
-import { shownEntry, shownInside } from "../../../release/shared/monitor.ts";
+import { askOnce, monitor } from "../../../release/host/monitor.ts";
+import { portsService } from "../../../release/workspace/wsd.ts";
+import { Duplex } from "node:stream";
+import * as net from "node:net";
+import { shownCommand, shownEntry, shownInside } from "../../../release/shared/monitor.ts";
 
 const SOURCE = path.resolve(import.meta.dirname, "../../../release/root/ui/monitor.js");
 
@@ -59,16 +64,19 @@ for (const markup of ["innerHTML", "outerHTML"])
     },
   });
 
-const load = () => {
+const load = (hidden = true) => {
   const ids = new Map<string, Node>();
   const byId = (id: string) => ids.get(id) ?? ids.set(id, new Node(id)).get(id)!;
+  const shown: (() => void)[] = [];
+  const streams: { closed: boolean }[] = [];
   const document = {
-    hidden: true,
+    hidden,
     createElement: (tag: string) => new Node(tag),
     getElementById: byId,
     querySelector: (selector: string) => byId(selector),
     querySelectorAll: () => [],
-    addEventListener: () => {},
+    addEventListener: (kind: string, fn: () => void) =>
+      void (kind === "visibilitychange" && shown.push(fn)),
     write: () => {
       throw new Error("the page wrote markup");
     },
@@ -76,15 +84,23 @@ const load = () => {
   const context: Record<string, unknown> = {
     document,
     window: { desolateKey: { headers: {}, query: "" } },
-    EventSource: function () {},
+    EventSource: function (this: { closed: boolean; close: () => void }) {
+      this.closed = false;
+      this.close = () => void (this.closed = true);
+      streams.push(this);
+    },
     setTimeout,
     console,
   };
   vm.runInNewContext(`${fs.readFileSync(SOURCE, "utf8")}\nthis.arrived = arrived;`, context);
-  return { arrived: context.arrived as (said: unknown) => void, byId };
+  const visibility = (now: boolean) => {
+    document.hidden = now;
+    for (const fn of shown) fn();
+  };
+  return { arrived: context.arrived as (said: unknown) => void, byId, streams, visibility };
 };
 
-const HOSTILE = ["<img src=x onerror=alert(1)>", "\u001b[2J", "x".repeat(10_000)];
+const HOSTILE = ["<img src=x onerror=alert(1)>", "\u001b[2J", "x".repeat(3000)];
 
 describe("T1 the monitor page: what a workspace wrote arrives as text", () => {
   // What the host and the root send, from what a workspace wrote: a process's command, and a
@@ -167,6 +183,51 @@ describe("T1 the monitor page: what a workspace wrote arrives as text", () => {
     assert.ok(texts.includes(inside.processes[1]!.command), "the hostile command, whole, as text");
   });
 
+  it("masking a workspace's longest command takes no time, whatever it is made of", () => {
+    // Each of these took seconds when a pattern backtracked over the whole argument (6.4 s for
+    // 64 KiB of "a"); the control is the plain long command, which is shown.
+    for (const unit of [
+      "a",
+      "?",
+      "-",
+      "a:",
+      "a://",
+      "a=",
+      "a://a:",
+      "authorization:",
+      "a@",
+      "%2B",
+    ]) {
+      const began = performance.now();
+      shownCommand([unit.repeat(Math.ceil(65_000 / unit.length))]);
+      assert.ok(performance.now() - began < 50, `${unit}: ${performance.now() - began} ms`);
+    }
+    assert.match(shownCommand(["x".repeat(4000)]), /^x{299}…$/);
+  });
+
+  it("the log's filter is of its domain and workspace, never its host (the control: its own)", () => {
+    const filtered = load();
+    filtered.arrived({
+      reset: true,
+      log: [
+        shownEntry({
+          time: "1",
+          domain: "acme",
+          workspace: "w1",
+          host: "beta/w1",
+          verdict: "allowed",
+        }),
+      ],
+    });
+    const filter = (value: string) => {
+      for (const fn of filtered.byId("log-filter").listeners.input ?? [])
+        (fn as (e: unknown) => void)({ target: { value } });
+      return filtered.byId("#log tbody").texts().includes("beta/w1");
+    };
+    assert.equal(filter("beta/w1"), false);
+    assert.equal(filter("acme/w1"), true);
+  });
+
   it("the page's script has no way to set markup", () => {
     const source = fs.readFileSync(SOURCE, "utf8");
     for (const way of [
@@ -220,6 +281,156 @@ describe("T1 the host samples only while a monitor page is open", () => {
       assert.ok(sent.length > then, "wanted again, rounds again");
     } finally {
       m.want(false);
+    }
+  });
+});
+
+describe("T1 the monitor page holds its stream only while it is shown", () => {
+  it("shown, one stream; hidden, it is closed; shown again, another (the control: it opened)", () => {
+    const page = load(false);
+    assert.equal(page.streams.length, 1);
+    page.visibility(true);
+    assert.deepEqual(
+      page.streams.map((s) => s.closed),
+      [true],
+    );
+    page.visibility(false);
+    assert.deepEqual(
+      page.streams.map((s) => s.closed),
+      [true, false],
+    );
+  });
+});
+
+describe("T1 the root follows the proxy log only while a monitor page is open", async () => {
+  // The root's directories, under a home of this test's own, before root/monitor.ts reads them.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "monitor-root-"));
+  for (const [name, dir] of Object.entries({
+    STATE: "state",
+    DOMAINS: "domains",
+    SYS: "sys",
+    PROXIES: "proxies",
+    RUN: "run",
+  }))
+    process.env[`DESOLATE_ROOT_${name}`] = path.join(home, dir);
+  const log = path.join(home, "proxies", "out", "acme", "audit-1.log");
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const line = (host: string) =>
+    `${JSON.stringify({ time: host, domain: "acme", host, verdict: "allowed" })}\n`;
+  fs.writeFileSync(log, line("a.example"));
+  const root = await import("../../../release/root/monitor.ts");
+  const page = () => {
+    const req = new EventEmitter();
+    const said: string[] = [];
+    const res = { writeHead: () => {}, write: (text: string) => void said.push(text) };
+    return {
+      req,
+      said,
+      hosts: () => said.join("").match(/[a-z]\.example/g) ?? ([] as string[]),
+      res,
+    };
+  };
+  const until = async (test: () => boolean) => {
+    for (let waited = 0; !test() && waited < 3000; waited += 50)
+      await new Promise((r) => setTimeout(r, 50));
+    return test();
+  };
+  let changed = 0;
+
+  it("the first page follows, from the end of the log, and is sent what is written after", async () => {
+    const first = page();
+    root.monitorStream(first.req as never, first.res as never, {}, () => changed++);
+    try {
+      assert.deepEqual([root.monitorPages(), changed, root.following()], [1, 1, ["acme"]]);
+      assert.ok(await until(() => first.hosts().includes("a.example")), "the tail");
+      fs.appendFileSync(log, line("b.example"));
+      assert.ok(await until(() => first.hosts().includes("b.example")), "a line written after");
+      // A domain whose log cannot be watched now is tried again at the next round.
+      const beta = path.join(home, "proxies", "out", "beta");
+      fs.mkdirSync(beta, { mode: 0o000 });
+      root.fromHost({});
+      const unwatchable = !root.following().includes("beta");
+      fs.chmodSync(beta, 0o755);
+      root.fromHost({});
+      assert.ok(unwatchable || process.getuid?.() === 0, "not watchable: not followed");
+      assert.ok(root.following().includes("beta"), "watchable at the next round: followed");
+    } finally {
+      first.req.emit("close");
+    }
+    assert.deepEqual([root.monitorPages(), changed, root.following()], [0, 2, []]);
+  });
+
+  it("with none open, nothing is read; a page opened again reads the tail again", async () => {
+    fs.appendFileSync(log, line("c.example"));
+    const again = page();
+    root.monitorStream(again.req as never, again.res as never, {}, () => changed++);
+    try {
+      assert.deepEqual(
+        JSON.parse(again.said[0]!.slice(6)),
+        { reset: true, log: [] },
+        "nothing kept",
+      );
+      assert.ok(await until(() => again.hosts().includes("c.example")));
+      assert.ok(again.hosts().includes("a.example"), "the tail, read again");
+    } finally {
+      again.req.emit("close");
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+    assert.equal(root.monitorPages(), 0);
+  });
+});
+
+describe("T1 the host's one question to a workspace's daemon", () => {
+  it("reads its answer as text however its bytes are cut (a character across two chunks)", async () => {
+    const bytes = Buffer.from('{"say":"café"}\n');
+    const answer = await askOnce(() => {
+      const stream = new Duplex({ read() {}, write: (_c, _e, done) => done() });
+      setImmediate(() => {
+        stream.push(bytes.subarray(0, 12));
+        stream.push(bytes.subarray(12));
+      });
+      return stream;
+    }, "processes");
+    assert.deepEqual(answer, { say: "café" });
+  });
+});
+
+describe("T1 a workspace's daemon whose processes question fails", () => {
+  it("ends that connection and goes on (the control: the next question is answered)", async () => {
+    let fail = true;
+    const service = portsService(
+      () => {},
+      async () => ({}),
+      4,
+      () => {},
+      async () => {
+        if (fail) throw new Error("no /proc");
+        return { ok: true };
+      },
+    );
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "wsd-"));
+    const file = path.join(home, "wsd.sock");
+    const server = net.createServer(service.connection).listen(file);
+    const unhandled: unknown[] = [];
+    const note = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", note);
+    const ask = () =>
+      new Promise<string>((resolve) => {
+        let said = "";
+        const client = net.connect(file, () => client.write('{"op":"processes"}\n'));
+        client.on("data", (chunk) => (said += chunk));
+        client.on("close", () => resolve(said));
+        client.on("error", () => resolve(said));
+      });
+    try {
+      assert.equal(await ask(), "");
+      fail = false;
+      assert.equal(await ask(), '{"ok":true}\n');
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", note);
+      server.close();
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

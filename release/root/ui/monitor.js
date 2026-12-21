@@ -73,8 +73,9 @@ const drawVms = () => {
   document.getElementById("said").textContent = `as of ${new Date(round.at).toLocaleTimeString()}, every ${round.everyMs / 1000} s while this tab is shown`;
 };
 
-/** Does the filter's text name this line's host, domain or workspace? */
-const named = (e) => !filter || [e.host, e.domain, e.workspace, `${e.domain}/${e.workspace}`].some((text) => text.toLowerCase().includes(filter));
+/** Does the filter's text name this line's domain or workspace? (Never its host: a workspace
+ *  chooses what it asks for, and a host named like another domain's workspace is not one.) */
+const named = (e) => !filter || [e.domain, e.workspace, `${e.domain}/${e.workspace}`].some((text) => text.toLowerCase().includes(filter));
 const pick = (text) => {
   const cell = el("span", "pick", text);
   cell.title = "Filter by this";
@@ -91,7 +92,7 @@ const drawLog = () => {
   body.replaceChildren();
   const shown = log.filter((e) => (!verdict || e.verdict === verdict) && (mode === "mark" || named(e)));
   for (const e of shown.slice().reverse())
-    body.append(el("tr", mode === "mark" && filter && named(e) ? "marked" : "", el("td", "num", e.time), el("td", "", pick(`${e.domain}/${e.workspace}`)), el("td", "", el("span", `pill ${Object.hasOwn(VERDICTS, e.verdict) ? VERDICTS[e.verdict] : "gray"}`, e.verdict)), el("td", "", pick(e.host), e.port === null ? "" : `:${e.port}`), el("td", "mono", e.secrets.join(", "))));
+    body.append(el("tr", mode === "mark" && filter && named(e) ? "marked" : "", el("td", "num", e.time), el("td", "", pick(`${e.domain}/${e.workspace}`)), el("td", "", el("span", `pill ${Object.hasOwn(VERDICTS, e.verdict) ? VERDICTS[e.verdict] : "gray"}`, e.verdict)), el("td", "", e.host, e.port === null ? "" : `:${e.port}`), el("td", "mono", e.secrets.join(", "))));
   document.getElementById("log-count").textContent = `${shown.length} of ${log.length}`;
 };
 

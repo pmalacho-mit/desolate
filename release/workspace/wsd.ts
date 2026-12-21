@@ -567,7 +567,8 @@ export const portsService = (
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
-        queue = queue.then(() => request(socket, line));
+        // A request that throws (a /proc that cannot be read) ends its connection, not wsd.
+        queue = queue.then(() => request(socket, line)).catch(() => void socket.destroy());
       }
       if (buffer.length > REQUEST_MOST) socket.destroy();
     });

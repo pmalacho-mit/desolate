@@ -17,7 +17,7 @@ import { shownInside } from "../shared/monitor.ts";
 import { run } from "../shared/run.ts";
 import { LIMA_HOME } from "./vm/lima.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
-import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
 /** How often a round is taken while a monitor page is open: every 3 s. A CPU number is an
  *  average over the round, which reads steadily at 3 s and is gone before it is read at 1 s;
@@ -61,23 +61,38 @@ declare namespace vzProcesses {
   >;
 }
 
-/** Which VM a process runs, from lsof's names of its open files (`-Fn`): the folder under Lima's
- *  home its disk is in. null: none of this stack's (another Lima home's, Colima's). */
-export const vmOfFiles = (lsof: string, home: string): string | null => {
-  for (const line of lsof.split("\n"))
+/** Which VM a process runs, from lsof's answer (`-Fn`, the names of its open files): the folder
+ *  under Lima's home its disk is in. null: none of this stack's (another Lima home's, Colima's);
+ *  undefined: lsof did not answer (the process ending, or starting), to ask again. */
+export const vmOfFiles = (lsof: { code: number; stdout: string }, home: string) => {
+  if (lsof.code !== 0 || !lsof.stdout.includes("\nn/")) return undefined;
+  for (const line of lsof.stdout.split("\n"))
     if (line.startsWith(`n${home}/`)) return line.slice(home.length + 2).split("/")[0]!;
   return null;
 };
 
 declare namespace vmOfFiles {
-  /** the VM whose folder holds its disk */
-  export type Named = Expect<
-    Invoke<
-      typeof vmOfFiles,
-      [lsof: "p14910\nn/usr/lib/dyld\nn/h/lima/dsl-main-root/disk\n", home: "/h/lima"]
-    >,
-    "=",
-    "dsl-main-root"
+  /** the VM whose folder holds its disk; another home's is none; a failed lsof is not known,
+   *  though what it printed names a VM (the control: the same, answered) */
+  export type Named = Table<
+    typeof vmOfFiles,
+    [
+      [
+        args: [
+          lsof: { code: 0; stdout: "p1\nn/usr/lib/dyld\nn/h/lima/dsl-main-root/disk\n" },
+          home: "/h/lima",
+        ],
+        expected: "dsl-main-root",
+      ],
+      [
+        args: [lsof: { code: 0; stdout: "p1\nn/c/_lima/colima/disk\n" }, home: "/h/lima"],
+        expected: null,
+      ],
+      [
+        args: [lsof: { code: 1; stdout: "p1\nn/h/lima/dsl-main-root/disk\n" }, home: "/h/lima"],
+        expected: undefined,
+      ],
+    ]
   >;
 }
 
@@ -95,8 +110,10 @@ export const askOnce = (open: () => Duplex, question: string, most = 64 * 1024) 
     const timer = setTimeout(() => done(null), ASK_MS);
     stream.on("error", () => done(null));
     stream.on("close", () => done(null));
-    stream.on("data", (chunk: Buffer) => {
-      text += chunk.toString("utf8");
+    // Decoded as a stream: a character split across two chunks is one character.
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => {
+      text += chunk;
       const end = text.indexOf("\n");
       if (end < 0) return text.length > most ? done(null) : undefined;
       try {
@@ -131,11 +148,11 @@ export const macUse = () => {
     // A call long after the last (a monitor opened again) is a first: no CPU across it.
     const span = now - last.at < 30_000 ? (now - last.at) / 1000 : 0;
     for (const p of procs) {
-      if (!vmOf.has(p.pid))
-        vmOf.set(
-          p.pid,
-          vmOfFiles((await run("lsof", ["-a", "-p", String(p.pid), "-Fn"])).stdout, LIMA_HOME),
-        );
+      if (!vmOf.has(p.pid)) {
+        // Kept once lsof answered; one that did not is asked again next round.
+        const vm = vmOfFiles(await run("lsof", ["-a", "-p", String(p.pid), "-Fn"]), LIMA_HOME);
+        if (vm !== undefined) vmOf.set(p.pid, vm);
+      }
       const vm = vmOf.get(p.pid);
       const then = last.seconds.get(p.pid);
       if (vm)

@@ -19,8 +19,10 @@ import type { Expect, Invoke, Repeat, Table } from "../../suede.nests/dsl.import
  *  more there are. A VM with a devcontainer and an editor runs about 150; the forty at the top
  *  are what Activity Monitor's first screen shows. */
 export const PROCESSES_MOST = 40;
-/** The most characters of a command the VM sends (each argument's whole, until this), and
- *  then the page shows, masked. Enough for a program, its flags and a URL. */
+/** The most characters of a command a VM sends and the host takes, its arguments whole until
+ *  then (cutArgv): masked whole, before it is cut to be shown. */
+export const ARGV_CHARS = 4096;
+/** The most characters of a command shown: a program, its flags and a URL. */
 export const COMMAND_CHARS = 300;
 /** Linux's clock ticks a second in /proc (USER_HZ), which is 100 on every architecture. */
 const HZ = 100;
@@ -31,11 +33,42 @@ export type Proc = {
   rssKiB: number;
   where: "vm" | "container";
   argv: string[];
+  cut: boolean;
 };
+
+/** Arguments as a VM sends them and the host takes them: whole, until ARGV_CHARS in all (each
+ *  counts one more, for its separator); the one that crosses it cut there and those after it
+ *  left out, which `cut` says. */
+export const cutArgv = (args: string[]): { argv: string[]; cut: boolean } => {
+  const argv: string[] = [];
+  let room = ARGV_CHARS;
+  for (const arg of args) {
+    if (arg.length >= room) return { argv: [...argv, arg.slice(0, room)], cut: true };
+    argv.push(arg);
+    room -= arg.length + 1;
+  }
+  return { argv, cut: false };
+};
+
+declare namespace cutArgv {
+  /** a command whole up to 4 KiB, a token after 4,000 characters of path kept whole (it is
+   *  masked before it is cut to be shown); past it, the argument cut and said to be */
+  export type Bound = [
+    Expect<
+      Invoke<
+        typeof cutArgv,
+        [args: ["tool", Repeat<"x", 4000>, "0123456789abcdef0123456789abcdef"]]
+      >,
+      "matches",
+      { argv: ["tool", Repeat<"x", 4000>, "0123456789abcdef0123456789abcdef"]; cut: false }
+    >,
+    Expect<Invoke<typeof cutArgv, [args: ["tool", Repeat<"x", 5000>]]>, "matches", { cut: true }>,
+  ];
+}
 
 /** A process of the VM as /proc says it: its stat, status, cmdline and cgroup files. CPU as
  *  ticks used so far; memory as its resident set; in a container (Docker's, which a
- *  devcontainer is) or in the VM itself, by its cgroup; its argv cut to COMMAND_CHARS. A kernel
+ *  devcontainer is) or in the VM itself, by its cgroup; its argv as cutArgv takes it. A kernel
  *  thread, with no command line, is its name in brackets, as ps shows it. null: not a stat. */
 export const procOf = (
   stat: string,
@@ -53,19 +86,12 @@ export const procOf = (
     return null;
   const args = cmdline.split("\0");
   if (args.at(-1) === "") args.pop();
-  const argv: string[] = [];
-  let room = COMMAND_CHARS;
-  for (const arg of args.length ? args : [`[${stat.slice(open + 1, close)}]`]) {
-    if (room <= 0) break;
-    argv.push(arg.slice(0, room));
-    room -= arg.length + 1;
-  }
   return {
     pid,
     ticks,
     rssKiB: Number(/^VmRSS:\s*(\d+) kB$/m.exec(status)?.[1] ?? 0),
     where: /docker|containerd|libpod/.test(cgroup) ? "container" : "vm",
-    argv,
+    ...cutArgv(args.length ? args : [`[${stat.slice(open + 1, close)}]`]),
   };
 };
 
@@ -90,6 +116,7 @@ declare namespace procOf {
           rssKiB: 51200;
           where: "container";
           argv: ["node", "server.js"];
+          cut: false;
         },
       ],
       [
@@ -99,7 +126,14 @@ declare namespace procOf {
           cmdline: "",
           cgroup: "0::/\n",
         ],
-        expected: { pid: 9; ticks: 10; rssKiB: 0; where: "vm"; argv: ["[kworker/0:1]"] },
+        expected: {
+          pid: 9;
+          ticks: 10;
+          rssKiB: 0;
+          where: "vm";
+          argv: ["[kworker/0:1]"];
+          cut: false;
+        },
       ],
       [args: [stat: "garbage", status: "", cmdline: "", cgroup: ""], expected: null],
     ]
@@ -110,13 +144,13 @@ declare namespace procOf {
  *  (`before`, each pid's ticks then, `seconds` ago; null for one that is new, or with no last
  *  round), most first, then memory; at most PROCESSES_MOST, and how many more there are. */
 export const busiest = (procs: Proc[], before: Record<number, number>, seconds: number) => {
-  const shown = procs.map(({ pid, ticks, rssKiB, where, argv }) => {
+  const shown = procs.map(({ pid, ticks, rssKiB, where, argv, cut }) => {
     const then = Object.hasOwn(before, pid) ? before[pid] : undefined;
     const cpu =
       then === undefined || seconds <= 0 || ticks < then
         ? null
         : Math.round(((ticks - then) / HZ / seconds) * 1000) / 10;
-    return { pid, cpu, rssKiB, where, argv };
+    return { pid, cpu, rssKiB, where, argv, cut };
   });
   shown.sort((a, b) => (b.cpu ?? 0) - (a.cpu ?? 0) || b.rssKiB - a.rssKiB);
   return {
@@ -133,8 +167,8 @@ declare namespace busiest {
       typeof busiest,
       [
         procs: [
-          { pid: 1; ticks: 500; rssKiB: 10; where: "vm"; argv: ["make"] },
-          { pid: 2; ticks: 9; rssKiB: 99; where: "vm"; argv: ["new"] },
+          { pid: 1; ticks: 500; rssKiB: 10; where: "vm"; argv: ["make"]; cut: false },
+          { pid: 2; ticks: 9; rssKiB: 99; where: "vm"; argv: ["new"]; cut: false },
         ],
         before: { 1: 350 },
         seconds: 3,
@@ -145,99 +179,237 @@ declare namespace busiest {
   >;
 }
 
+// MASKING IS BEST EFFORT. A command line is the workspace's own, and any user of its VM reads
+// it; what is masked here is what a person typed or a program was given, so that the page (and
+// a screen share of it) does not show it. It cannot find every form: a workspace holds secrets'
+// names, not their values (the proxy puts the value in on the way out), so what a command line
+// can hold is the person's own short-lived typing, and a form missed here shows that only.
+// Two kinds of rule: a value's shape (a long run of letters mixed with digits, a UUID), and a
+// name that says the next value is a credential (a flag, `name=`, `"name":`, a header, a URL's
+// password, the -p and -a of mysql, sshpass and redis-cli). Every pattern is linear: nothing
+// here can be made to take long by what a workspace writes.
 const MASK = "•••";
-/** A name that says its value is a credential: of a flag, an assignment, a header, a URL's
- *  query parameter. */
-const SECRET_NAME =
-  /pass(?:word|wd|phrase)?|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|auth|credential|cookie|session|signature|bearer/i;
-/** A value that is a credential by its shape, whatever names it: the key prefixes of GitHub,
- *  GitLab, Slack, OpenAI and Anthropic, Stripe, AWS and Google, and a JWT. */
-const SECRET_SHAPE =
-  /(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-|sk_(?:live|test)_|rk_live_|AKIA|ASIA|AIza|ya29\.|eyJ)[\w.+/=-]{8,}/g;
-/** A run of 32 or more letters, digits and `_+=-` with two digits and two letters in it: a hex
- *  or base64 key named by nothing (desolate's own tokens are 48 hex digits). A commit's id or
- *  a container's is hidden with it. A slash ends a run, so that a path stays readable: a base64
- *  key with one in it, given unnamed, can show in pieces of under 32. */
-const LONG_RUN = /[A-Za-z0-9_+=-]{32,}/g;
+/** In a name, the word that makes its value a credential. Only names of at most 64 are tried. */
+const CREDENTIAL = /pass|pw|secret|token|tkn|key|auth|credential|cookie|session|sig/i;
+const named = (name: string) => name.length <= 64 && CREDENTIAL.test(name);
+/** Where an argument is cut into pieces: anything but letters, digits and `_+%~`. */
+const SEPARATORS = /([^A-Za-z0-9_+%~]+)/;
+/** A separator that ends a value given by name (`sig=a/b+c` is one; `&`, a space, a quote end it). */
+const ENDS_VALUE = /[\s"'&,;{}()]/;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** An Authorization or Cookie header anywhere in an argument: its value is to the next quote. */
+const HEADER = /(?:authorization|cookie)["']?\s*[:=]\s*["']?/gi;
+/** Programs whose password follows a flag: attached to mysql's -p, the next argument after
+ *  sshpass's -p and redis-cli's -a. */
+const ATTACHED = new Set(["mysql", "mariadb", "mysqldump"]);
+const NEXT: Record<string, string> = { sshpass: "-p", "redis-cli": "-a" };
 
-/** One argument, its credential masked: `<name>=<value>` and `<Header>: <value>` by the name;
- *  in any argument a URL's password and query values by their names, and values by their shape. */
-const maskedArg = (arg: string): string =>
-  arg
-    .replace(/^(--?[\w.-]+|[A-Za-z_][\w.]*)=.*$/s, (whole, name: string) =>
-      SECRET_NAME.test(name) ? `${name}=${MASK}` : whole,
-    )
-    .replace(/^([\w-]+)\s*:\s*\S.*$/s, (whole, name: string) =>
-      SECRET_NAME.test(name) ? `${name}: ${MASK}` : whole,
-    )
-    .replace(/(\w+:\/\/[^\s/:@]*):[^\s/@]*@/g, `$1:${MASK}@`)
-    .replace(/([?&;#][^=&\s#]*=)([^&\s#]*)/g, (whole, name: string) =>
-      SECRET_NAME.test(name) ? `${name}${MASK}` : whole,
-    )
-    .replace(SECRET_SHAPE, MASK)
-    .replace(LONG_RUN, (run) =>
-      (run.match(/\d/g)?.length ?? 0) >= 2 && (run.match(/[A-Za-z]/g)?.length ?? 0) >= 2
-        ? MASK
-        : run,
-    );
+/** One argument, masked: a header's value, a URL's password, any piece shaped like a key, and
+ *  the value after a credential's name. `cut`: it was cut (cutArgv), so its last piece may be
+ *  part of one: masked. */
+const maskedArg = (arg: string, cut: boolean): string => {
+  let text = "";
+  let at = 0;
+  arg = arg.replace(UUID, MASK);
+  for (const m of arg.matchAll(HEADER)) {
+    if (m.index < at) continue;
+    let end = m.index + m[0].length;
+    text += arg.slice(at, end) + MASK;
+    while (end < arg.length && arg[end] !== '"' && arg[end] !== "'") end++;
+    at = end;
+  }
+  text += arg.slice(at);
+  // A URL's password: from the first colon after `://` to the last `@` before a space or a
+  // quote, so that one holding `/` or `@` is masked whole.
+  for (let from = text.indexOf("://"); from >= 0; from = text.indexOf("://", from)) {
+    let end = from + 3;
+    while (end < text.length && !/[\s"']/.test(text[end]!)) end++;
+    const authority = text.slice(from + 3, end);
+    const [colon, last] = [authority.indexOf(":"), authority.lastIndexOf("@")];
+    if (colon >= 0 && last > colon)
+      text = `${text.slice(0, from + 4 + colon)}${MASK}${text.slice(from + 3 + last)}`;
+    from = end - (last > colon && colon >= 0 ? last - colon - 1 - MASK.length : 0);
+  }
+  const parts = text.split(SEPARATORS);
+  for (let i = 0; i < parts.length; i += 2) {
+    const piece = parts[i]!;
+    const shaped = piece.length >= 16 && /\d/.test(piece) && /[A-Za-z]/.test(piece);
+    // `user=me:pw` (curl's --user=): the password after the colon.
+    const user =
+      parts[i - 1] === ":" && /=/.test(parts[i - 3] ?? "") && /^u(ser)?$/i.test(parts[i - 4] ?? "");
+    if (shaped || user) parts[i] = MASK;
+    else if (
+      i >= 2 &&
+      /^\W{0,3}[:=]\W{0,3}$/.test(parts[i - 1]!) &&
+      named(parts[i - 2]!) &&
+      piece
+    ) {
+      parts[i] = MASK;
+      for (; i + 2 < parts.length && !ENDS_VALUE.test(parts[i + 1]!); i += 2)
+        parts[i + 1] = parts[i + 2] = "";
+    }
+  }
+  if (cut) parts[parts.length - 1] = MASK;
+  return parts.join("");
+};
 
-/** A command line as the page may show it: each argument masked (maskedArg), and the one after
- *  a flag that names a credential (`--password x`, `--token x`) masked whole, and curl's
- *  `-u user:password` past its colon; then printable (a control character is a visible `?`)
- *  and cut to COMMAND_CHARS, its cut marked. What is not a list of strings shows nothing. */
-export const shownCommand = (argv: unknown): string => {
-  if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) return "";
-  const shown = (argv as string[]).map((arg, i) => {
-    const flag = i > 0 ? (argv[i - 1] as string) : "";
+/** A command line as the page may show it (this file's head says what is masked, and why): the
+ *  arguments as cutArgv takes them (`cut`: the VM said it cut them), each masked (maskedArg),
+ *  and the one after a flag that names a credential (`--password x`, `--db.password x`) or
+ *  after a program's password flag masked whole, and `-u user:password`'s password; then
+ *  printable (a control character is a visible `?`) and cut to COMMAND_CHARS, its cut marked.
+ *  What is not a list of strings shows nothing. */
+export const shownCommand = (given: unknown, cut = false): string => {
+  if (!Array.isArray(given) || !given.every((arg) => typeof arg === "string")) return "";
+  const { argv, cut: cutHere } = cutArgv(given as string[]);
+  let program = "";
+  const shown = argv.map((arg, i) => {
+    const flag = argv[i - 1] ?? "";
+    const last = i === argv.length - 1 && (cut || cutHere);
+    const base = arg.slice(arg.lastIndexOf("/") + 1);
+    if (ATTACHED.has(base) || Object.hasOwn(NEXT, base)) program = base;
+    if (ATTACHED.has(program) && /^-p./.test(arg)) return `-p${MASK}`;
+    if (Object.hasOwn(NEXT, program) && flag === NEXT[program]) return MASK;
     if (/^(-u|--user)$/.test(flag)) return arg.replace(/:.*$/s, `:${MASK}`);
-    if (/^--?[\w-]+$/.test(flag) && SECRET_NAME.test(flag)) return MASK;
-    return maskedArg(arg);
+    if (/^--?[\w.-]+$/.test(flag) && named(flag)) return MASK;
+    return maskedArg(arg, last);
   });
-  return printable(shown.join(" "), COMMAND_CHARS);
+  return printable(`${shown.join(" ")}${cut || cutHere ? " …" : ""}`, COMMAND_CHARS);
 };
 
 declare namespace shownCommand {
-  /** each way a credential is typed on a command line, masked, and what is around it kept;
-   *  the controls: a flag, a path, a URL and a short value that name nothing are shown whole */
+  /** each way a credential is typed on a command line that the masking knows, masked, and what
+   *  is around it kept */
   export type Masked = Table<
     typeof shownCommand,
     [
       [
-        args: [argv: ["curl", "-H", "Authorization: Bearer abc123", "https://api.example/v1"]],
+        args: [given: ["curl", "-H", "Authorization: Bearer abc123", "https://api.example/v1"]],
         expected: "curl -H Authorization: ••• https://api.example/v1",
       ],
       [
-        args: [argv: ["psql", "--password=hunter2", "--host=db", "--port", "5432"]],
+        args: [given: ["psql", "--password=hunter2", "--host=db", "--port", "5432"]],
         expected: "psql --password=••• --host=db --port 5432",
       ],
       [
-        args: [argv: ["gh", "--token", "plain", "-u", "me:hunter2", "--user", "you"]],
+        args: [given: ["gh", "--token", "plain", "-u", "me:hunter2", "--user", "you"]],
         expected: "gh --token ••• -u me:••• --user you",
       ],
       [
-        args: [argv: ["env", "GITHUB_TOKEN=abc", "PATH=/usr/bin", "node", "/srv/app/main.js"]],
+        args: [given: ["env", "GITHUB_TOKEN=abc", "PATH=/usr/bin", "node", "/srv/app/main.js"]],
         expected: "env GITHUB_TOKEN=••• PATH=/usr/bin node /srv/app/main.js",
       ],
       [
         args: [
-          argv: ["git", "clone", "https://me:hunter2@host.example/r.git?x=1&access_token=t0k"],
+          given: ["git", "clone", "https://me:hunter2@host.example/r.git?x=1&access_token=t0k"],
         ],
         expected: "git clone https://me:•••@host.example/r.git?x=1&access_token=•••",
       ],
       [
         args: [
-          argv: [
+          given: [
             "agent",
             "ghp_abcdefghij0123456789",
-            "sk-ant-api03-abcdefgh",
+            "sk-ant-api03-Ab3dEf6hIj9kLm2nOp5q",
             "0123456789abcdef0123456789abcdef0123456789abcdef",
             "node_modules/typescript/lib/tsserver.js",
           ],
         ],
-        expected: "agent ••• ••• ••• node_modules/typescript/lib/tsserver.js",
+        expected: "agent ••• sk-ant-api03-••• ••• node_modules/typescript/lib/tsserver.js",
       ],
-      [args: [argv: "rm -rf /"], expected: ""],
+      [args: [given: ["curl", "--user=me:hunter2", "x"]], expected: "curl --user=me:••• x"],
+      [args: [given: ["mysql", "-phunter2", "app"]], expected: "mysql -p••• app"],
+      [args: [given: ["sshpass", "-p", "hunter2", "ssh", "h"]], expected: "sshpass -p ••• ssh h"],
+      [args: [given: ["redis-cli", "-a", "hunter2", "ping"]], expected: "redis-cli -a ••• ping"],
+      [
+        args: [given: ["x", "--pw", "hunter2", "--db.password", "hunter2"]],
+        expected: "x --pw ••• --db.password •••",
+      ],
+      [
+        args: [
+          given: ["docker", "run", "--env=GITHUB_TOKEN=shorttok", "-e", "GH_TOKEN=abc", "img"],
+        ],
+        expected: "docker run --env=GITHUB_TOKEN=••• -e GH_TOKEN=••• img",
+      ],
+      [
+        args: [given: ["docker", "build", "--build-arg=NPM_TOKEN=shorttok", "."]],
+        expected: "docker build --build-arg=NPM_TOKEN=••• .",
+      ],
+      [
+        args: [given: ["curl", "--header=Authorization: Bearer shorttok", "x"]],
+        expected: "curl --header=Authorization: ••• x",
+      ],
+      [
+        args: [given: ["bash", "-c", "curl -H 'Authorization: Bearer shorttok' https://x"]],
+        expected: "bash -c curl -H 'Authorization: •••' https://x",
+      ],
+      [
+        args: [given: ["curl", "-d", '{"password":"hunter2"}', "x"]],
+        expected: 'curl -d {"password":"•••"} x',
+      ],
+      [
+        args: [
+          given: ["git", "-c", "http.extraheader=AUTHORIZATION: basic dXNlcjpodW50ZXIy", "fetch"],
+        ],
+        expected: "git -c http.extraheader=AUTHORIZATION: ••• fetch",
+      ],
+      [
+        args: [
+          given: [
+            "azcopy",
+            "copy",
+            "https://a.blob.core.windows.net/c?sv=2022-11-02&sig=AbCdEfGh%2BIjKlMnOpQr%2FStUvWxYz0123456789ab%3D",
+          ],
+        ],
+        expected: "azcopy copy https://a.blob.core.windows.net/c?sv=2022-11-02&sig=•••",
+      ],
+      [
+        args: [given: ["git", "clone", "https://me:hun/ter2@host/r"]],
+        expected: "git clone https://me:•••@host/r",
+      ],
+      [
+        args: [given: ["git", "clone", "https://me:p@ss@host/r"]],
+        expected: "git clone https://me:•••@host/r",
+      ],
+      [
+        args: [given: ["node", "-e", "fetch(u,{headers:{authorization:'Bearer shorttok'}})"]],
+        expected: "node -e fetch(u,{headers:{authorization:'•••'}})",
+      ],
+      [
+        args: [given: ["open", "http://h:3000/?tkn=abcdef"]],
+        expected: "open http://h:3000/?tkn=•••",
+      ],
     ]
+  >;
+  /** the controls: ordinary commands, a port, a path, a container's name, stay readable; what
+   *  is not a list of strings shows nothing */
+  export type Readable = Table<
+    typeof shownCommand,
+    [
+      [
+        args: [given: ["node", "server.js", "--port", "3000"]],
+        expected: "node server.js --port 3000",
+      ],
+      [args: [given: ["npm", "run", "dev"]], expected: "npm run dev"],
+      [
+        args: [given: ["python", "-m", "http.server", "8080"]],
+        expected: "python -m http.server 8080",
+      ],
+      [args: [given: ["/usr/bin/git", "status"]], expected: "/usr/bin/git status"],
+      [
+        args: [
+          given: ["docker", "run", "--name", "dsl-main-95f4640a2a", "-p", "8080:80", "nginx:1.27"],
+        ],
+        expected: "docker run --name dsl-main-95f4640a2a -p 8080:80 nginx:1.27",
+      ],
+      [args: [given: "rm -rf /"], expected: ""],
+    ]
+  >;
+  /** a command the VM cut (cutArgv): its last piece may be part of a token, and is masked; the
+   *  cut is said */
+  export type Cut = Table<
+    typeof shownCommand,
+    [[args: [given: ["tool", "--opt", "0123abcd"], cut: true], expected: "tool --opt ••• …"]]
   >;
   /** text from a workspace arrives as text: markup as itself, a terminal's escape made a
    *  visible `?` */
@@ -245,46 +417,70 @@ declare namespace shownCommand {
     typeof shownCommand,
     [
       [
-        args: [argv: ["<img src=x onerror=alert(1)>", "\u001b[2J\u001b]0;owned\u0007"]],
+        args: [given: ["<img src=x onerror=alert(1)>", "\u001b[2J\u001b]0;owned\u0007"]],
         expected: "<img src=x onerror=alert(1)> ?[2J?]0;owned?",
       ],
     ]
   >;
-  /** a line of 10,000 is cut to 300, its cut marked */
+  /** a command of 4,000 characters is taken whole, masked, and shown cut to 300, its cut
+   *  marked (a longer one is cut where it is taken: Cut) */
   export type Long = Expect<
-    Invoke<typeof shownCommand, [argv: [Repeat<"x", 10000>]]>,
+    Invoke<typeof shownCommand, [given: [Repeat<"x", 4000>]]>,
     "matches",
     "^x{299}…$"
   >;
 }
 
-type Cut = { usedKiB: number; totalKiB: number } | null;
-const usage = (value: unknown): Cut => {
+/** A number a workspace said, if it is one from 0 to `most`: else none. Linux's own bounds
+ *  (pid_max, 2^22), a CPU's share of 1,024 cores, 1 PiB. */
+const within = (value: unknown, most: number): number | null =>
+  typeof value === "number" && value >= 0 && value <= most ? value : null;
+const usage = (value: unknown) => {
   const { usedKiB, totalKiB } = (value ?? {}) as Record<string, unknown>;
-  return [usedKiB, totalKiB].every((n) => Number.isFinite(n) && Number(n) >= 0)
-    ? { usedKiB: Number(usedKiB), totalKiB: Number(totalKiB) }
-    : null;
+  const [used, total] = [within(usedKiB, 2 ** 40), within(totalKiB, 2 ** 40)];
+  return used === null || total === null ? null : { usedKiB: used, totalKiB: total };
 };
 
 /** What the host takes of a workspace's own answer (workspace/wsd.ts, `processes`), which is
- *  not trusted: its memory and disk as numbers, and each of at most PROCESSES_MOST processes
- *  with its command masked and made printable (shownCommand). Any other field is left behind. */
+ *  not trusted: its memory and disk, and each of at most PROCESSES_MOST processes with its
+ *  command masked and made printable (shownCommand), every number within its bound (within).
+ *  Any other field is left behind. */
 export const shownInside = (reply: Record<string, unknown>) => ({
   memory: usage(reply.memory),
   disk: usage(reply.disk),
   processes: (Array.isArray(reply.processes) ? reply.processes : [])
     .slice(0, PROCESSES_MOST)
     .map((p: Record<string, unknown>) => ({
-      pid: Number.isSafeInteger(p?.pid) ? Number(p.pid) : 0,
-      cpu: Number.isFinite(p?.cpu) ? Number(p.cpu) : null,
-      rssKiB: Number.isFinite(p?.rssKiB) ? Number(p.rssKiB) : 0,
+      pid: within(p?.pid, 2 ** 22) ?? 0,
+      cpu: within(p?.cpu, 100 * 1024),
+      rssKiB: within(p?.rssKiB, 2 ** 40) ?? 0,
       where: p?.where === "container" ? "container" : "vm",
-      command: shownCommand(p?.argv),
+      command: shownCommand(p?.argv, p?.cut === true),
     })),
-  more: Number.isSafeInteger(reply.more) ? Number(reply.more) : 0,
+  more: within(reply.more, 2 ** 22) ?? 0,
 });
 
 declare namespace shownInside {
+  /** a number past its bound, or below 0, is none (or 0); the control: one within it stays */
+  export type Bounds = Expect<
+    Invoke<
+      typeof shownInside,
+      [
+        reply: {
+          processes: [
+            { pid: -1; cpu: 1e9; rssKiB: -5; argv: ["x"] },
+            { pid: 7; cpu: 0.5; rssKiB: 9 },
+          ];
+          more: 1e12;
+        },
+      ]
+    >,
+    "matches",
+    {
+      processes: [{ pid: 0; cpu: null; rssKiB: 0 }, { pid: 7; cpu: 0.5; rssKiB: 9 }];
+      more: 0;
+    }
+  >;
   /** a process's command arrives as printable text with its credential masked, and only the
    *  fields named: what the VM added (its environment) is not passed on */
   export type Hostile = Expect<

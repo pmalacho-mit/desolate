@@ -26,13 +26,12 @@ let kept: Shown[] = [];
 let round = "";
 /** Where each domain's log was read to (auditLines' `from`). */
 const positions = new Map<string, { name: string; at: number }>();
-const followed = new Map<
-  string,
-  { look: ReturnType<typeof paced>; watcher: fs.FSWatcher | null }
->();
+const followed = new Map<string, { look: ReturnType<typeof paced>; watcher: fs.FSWatcher }>();
 
 /** How many monitor pages are open. */
 export const monitorPages = () => pages.size;
+/** The domains whose log is followed now. */
+export const following = () => [...followed.keys()];
 
 /** What a domain's log has said since it was last read here: at first, the end of its newest
  *  file. A line that names another domain than the log it is in is not believed (auditLog's
@@ -169,17 +168,20 @@ const follow = () => {
       undefined,
       100,
     );
-    let watcher: fs.FSWatcher | null = null;
+    let watcher: fs.FSWatcher;
     try {
       // One directory, never a tree, and a listener for its errors (stated.ts, watchDomains).
       watcher = fs.watch(auditDir(domain), () => look.poke());
-      watcher.on("error", () => {
-        watcher?.close();
-        followed.delete(domain);
-      });
     } catch {
-      /* not there yet: tried again at the next round */
+      // Not watchable now (gone, or no watch left): tried again at the next round.
+      look.close();
+      continue;
     }
+    watcher.on("error", () => {
+      watcher.close();
+      look.close();
+      followed.delete(domain);
+    });
     followed.set(domain, { look, watcher });
     look.poke();
   }
@@ -188,7 +190,7 @@ const follow = () => {
 const stop = () => {
   for (const { look, watcher } of followed.values()) {
     look.close();
-    watcher?.close();
+    watcher.close();
   }
   followed.clear();
   positions.clear();

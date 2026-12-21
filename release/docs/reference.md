@@ -97,7 +97,7 @@ VMs. A VM's CPU (of one core, over 3 s) and memory on the Mac are the Mac's `ps`
 memory, disk and processes (in the VM or a container) are its own `/proc`, with any argument
 that looks like a credential shown as `•••`. Below, every domain's proxy log as it is written:
 time, workspace, verdict, host and port, the names of the secrets sent (never a path, a query
-or a value), filtered or highlighted by host, domain, workspace or verdict. Nothing is sampled
+or a value), filtered or highlighted by domain, workspace or verdict. Nothing is sampled
 unless a monitor tab is open and shown. The page only reads.
 
 **After a push: its pull request, and noticing the merge.** A branch offered with
