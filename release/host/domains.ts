@@ -1517,7 +1517,7 @@ export const domainCommand = async (
       return out(
         switched.on
           ? `${name} is ${stateOf(switched)}${switched.secondsLeft !== undefined ? ", then off" : ""}.`
-          : `${name} is OFF: its value goes nowhere, and a request that carries its name toward ${switched.hosts.join(", ")} is refused. To switch it on: desolate domain ${first} secret on ${name} [--ttl 30m]`,
+          : `${name} is OFF: its value goes nowhere, and a request that carries its name toward ${switched.hosts.join(", ")} is sent with the name as it is. To switch it on: desolate domain ${first} secret on ${name} [--ttl 30m]`,
       );
     }
     if (action === "show") {

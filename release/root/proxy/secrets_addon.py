@@ -23,10 +23,12 @@ tests/v3/t2/07-secrets.test.ts here):
                       and audited.
   HEADERS             a secret with `headers` is substituted in those request headers and
                       nowhere else; without, in the path, the headers and the body.
-  SWITCHED OFF        a secret can be switched off, or on for a while (`off`, `until`). A
-                      request that carries the name of a secret that is off is refused: the
-                      name is not sent in the value's place. A switch that cannot be read
-                      is off.
+  SWITCHED OFF        a secret can be switched off, or on for a while (`off`, `until`). The
+                      name of a secret that is off is passed through UNSUBSTITUTED, as under
+                      ALLOWLIST, and audited: the destination learns a name, not a value.
+                      A name that lands in an agent's conversation is sent again in every
+                      later turn, which a refusal would end. A switch that cannot be read is
+                      off.
   SCRUB               a value echoed back in a response (headers, body, websocket frames
                       from the server) is replaced by its name before the workspace sees it.
   HELD OR STREAMED    a body is held whole (to look inside it) up to the domain's bound
@@ -686,19 +688,18 @@ class DesolateSecrets:
     def _verdict(self, flow, proven, found):
         """What may be done with a request that carries the placeholders `found`: (reason,
         names) when it is refused, else (None, the names to put in, the names passed as they
-        are toward a host their secret does not name)."""
+        are: toward a host their secret does not name, or their secret switched off)."""
         if found:
             claims = self.claimed_names(flow)
             if len(flow.request.headers.get_all("host")) > 1 or any(name != proven for name in claims):
                 return (f"the request names {sorted(set(claims))} as its destination, not only the TLS destination "
                         f"'{proven}'; refusing to substitute a secret", found), set(), set()
-        suspect = {name for name in found if not self._host_matches(proven, self.secrets[name]["hosts"])}
-        found = found - suspect
-        switched_off = sorted(name for name in found if not self.is_on(name))
-        if switched_off:
-            return (f"secret {switched_off} is switched off; on the host: "
-                    f"desolate domain {self.domain} secret on {switched_off[0]} [--ttl 30m]", switched_off), set(), set()
-        return None, found, suspect
+        hosted = {name for name in found if self._host_matches(proven, self.secrets[name]["hosts"])}
+        off = {name for name in hosted if not self.is_on(name)}
+        # Kept for the audit: a streamed body's comes at its end, after a reload may have
+        # removed the secret.
+        flow.metadata.setdefault("desolate-off", set()).update(off)
+        return None, hosted - off, (found - hosted) | off
 
     def _put_in_head(self, flow, found):
         """Each placeholder in `found` replaced by its value in the request's headers (only
@@ -729,12 +730,15 @@ class DesolateSecrets:
                 body = body.replace(name.encode(), self.secrets[name]["value"].encode())
         return body
 
-    def _audit_done(self, flow, proven, found, suspect):
-        if suspect:
-            self.audit(flow, "leak-suspect", proven, suspect, "a placeholder was sent toward a host its secret does not name; passed unsubstituted")
+    def _audit_done(self, flow, proven, found, passed):
+        off = passed & flow.metadata.get("desolate-off", set())
+        if passed - off:
+            self.audit(flow, "leak-suspect", proven, passed - off, "a placeholder was sent toward a host its secret does not name; passed unsubstituted")
+        if off:
+            self.audit(flow, "passed", proven, off, "its secret is switched off; passed unsubstituted")
         if found:
             self.audit(flow, "substituted", proven, found)
-        elif not suspect:
+        elif not passed:
             self.audit(flow, "allowed", proven)
 
     def requestheaders(self, flow: http.HTTPFlow):

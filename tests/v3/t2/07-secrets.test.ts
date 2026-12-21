@@ -531,30 +531,23 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.equal(logs.stdout.trim(), "searched", "no log, audit or inbox file holds a value");
   });
 
-  it("a secret can be switched off, and on for a while: off, its name is refused, never sent in its place", async () => {
+  it("a secret can be switched off, and on for a while: off, its name passes as it is, never its value", async () => {
     stack.step("switching a secret off and on");
-    const count = upstream().length;
     const off = stack.desolate("domain", "dev", "secret", "off", "MYAPP-API-KEY");
     assert.match(
       off.stdout,
-      /MYAPP-API-KEY is OFF: its value goes nowhere, and a request that carries its name toward api\.example\.test is refused/,
+      /MYAPP-API-KEY is OFF: its value goes nowhere, and a request that carries its name toward api\.example\.test is sent with the name as it is/,
     );
     assert.match(
       stack.desolate("domain", "dev", "secret", "list").stdout,
       /^MYAPP-API-KEY {2}-> {2}api\.example\.test {2}\(headers: authorization\) {2}\[OFF\]$/m,
     );
-    const refused = curl(
-      "dev/w1",
-      "https://api.example.test/off -H 'Authorization: Bearer MYAPP-API-KEY'",
-    );
-    assert.match(
-      refused.stdout,
-      /desolate: secret \['MYAPP-API-KEY'\] is switched off; on the host: desolate domain dev secret on MYAPP-API-KEY \[--ttl 30m\]/,
-    );
-    assert.equal(
-      upstream().length,
-      count,
-      "nothing reached the upstream: neither the value nor the name",
+    // An agent's conversation that holds the name sends it on every turn: it goes on as a name.
+    curl("dev/w1", "https://api.example.test/off -H 'Authorization: Bearer MYAPP-API-KEY'");
+    assert.deepEqual(
+      [last().path, last().authorization],
+      ["/off", "Bearer MYAPP-API-KEY"],
+      "the name reached the upstream, and not the value",
     );
     // CONTROL: the other secret, still on, is substituted on the same host; and a request
     // that carries no secret's name goes through.
@@ -569,17 +562,13 @@ describe("T2 phase 4: a domain's secrets", () => {
     );
     assert.deepEqual([last().path, last().authorization], ["/on-for-a-while", `Bearer ${VALUE}`]);
     await new Promise((resolve) => setTimeout(resolve, 5000));
-    assert.match(
-      curl("dev/w1", "https://api.example.test/expired -H 'Authorization: Bearer MYAPP-API-KEY'")
-        .stdout,
-      /is switched off/,
-    );
+    curl("dev/w1", "https://api.example.test/expired -H 'Authorization: Bearer MYAPP-API-KEY'");
+    assert.deepEqual([last().path, last().authorization], ["/expired", "Bearer MYAPP-API-KEY"]);
     assert.match(
       stack.quiet("domain", "dev", "secret", "list").stdout,
       /MYAPP-API-KEY .*\[OFF\]/,
       "the list says so too, with nothing having been switched",
     );
-    assert.notEqual(last().path, "/expired");
     for (const bad of [
       ["on", "MYAPP-API-KEY", "--ttl", "soon"],
       ["off", "MYAPP-API-KEY", "--ttl", "5m"],
@@ -595,11 +584,11 @@ describe("T2 phase 4: a domain's secrets", () => {
     assert.ok(
       log("dev").some(
         (e) =>
-          e.verdict === "refused" &&
+          e.verdict === "passed" &&
           /is switched off/.test(e.reason ?? "") &&
           e.secrets?.join() === "MYAPP-API-KEY",
       ),
-      "the refusal is on record, by name",
+      "the name passed is on record, by name",
     );
   });
 
