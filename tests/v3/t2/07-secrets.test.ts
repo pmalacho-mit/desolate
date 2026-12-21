@@ -471,9 +471,9 @@ describe("T2 phase 4: a domain's secrets", () => {
     // in a plain build of it fails its certificate check.
     const plain = inWs(
       "built/w1",
-      `printf 'FROM ${IMAGE}\\nRUN curl -sS -m 20 https://api.example.test/plain-build\\n' | docker build --no-cache -q - 2>&1; echo "exit $?"`,
+      `printf 'FROM ${IMAGE}\\nRUN curl -sS -m 20 https://api.example.test/plain-build\\n' | docker build --no-cache --progress=plain - 2>&1; echo "exit $?"`,
     );
-    assert.match(plain.stdout, /certificate/i, plain.stdout.slice(-600));
+    assert.match(plain.stdout, /SSL certificate problem/, plain.stdout.slice(-600));
     assert.match(plain.stdout, /exit [1-9]/);
     assert.equal(stack.quiet("stop", "built/w1").code, 0);
     const count = upstream().length;
