@@ -6,7 +6,7 @@
 [subrepo]
 	remote = https://github.com/pmalacho-mit/isolated-devcontainers-suede
 	branch = release
-	commit = 8a4be57329086d61e8dd3b232ba15c1260473699
-	parent = 41d64144162d37f49c378b0b8a2ef170765d58c3
+	commit = e6d20875358f7da8bd12bbf3c3cf05fbf06d89e3
+	parent = f431b60651798ab1c72b5574aae3d63301f2434e
 	method = merge
 	cmdver = 0.4.9
