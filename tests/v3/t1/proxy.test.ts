@@ -124,7 +124,7 @@ describe("a domain's audit log, written by several proxies at once", () => {
 describe("the secrets add-on's streams (Python, without mitmproxy)", () => {
   const python = spawnSync("python3", ["--version"]).status === 0;
   it(
-    "a value or a placeholder cut anywhere between chunks is seen; a named body past the bound is refused",
+    "a value or a placeholder cut anywhere between chunks is seen; a named body past the bound is refused; a switched-off secret's name passes, its value never (control: one on gets its value)",
     { skip: python ? false : "no python3 here: the add-on's streams were not tried" },
     () => {
       const run = spawnSync(
