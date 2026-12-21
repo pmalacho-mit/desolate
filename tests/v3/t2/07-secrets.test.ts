@@ -844,11 +844,13 @@ describe("T2 phase 4: a domain's secrets", () => {
       "--exclude",
       "MYAPP-COPY-HELT",
     );
+    assert.equal(typo.code, 1, typo.stdout);
     assert.match(
       typo.stderr,
       /the domain src has no secret named MYAPP-COPY-HELT, so nothing was copied/,
     );
     const same = stack.desolate("domain", "two", "secret", "copy", "--all", "--from", "two");
+    assert.equal(same.code, 64, same.stdout);
     assert.match(same.stderr, /'two' is not another domain/);
     assert.equal(names("two"), "MYAPP-COPY-HELD", "nothing was copied by a refusal");
     // Every one but the one excluded: its own value stays, the others carry theirs, and an

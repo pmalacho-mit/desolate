@@ -1551,15 +1551,22 @@ export const domainCommand = async (
         );
       if (!isSlug(from) || from === first)
         refuse(`'${from}' is not another domain`, usageAll, EXIT.usage);
-      const theirs = (await secretOps.list(from)) as Listed[];
+      const names = ((await secretOps.list(from)) as Listed[])
+        .map((s) => s.name)
+        .filter((n) => !exclude.includes(n));
       const { choicesToCopy, rememberCopied } = await import("./env-import.ts");
-      const choices = choicesToCopy(from, first, exclude);
+      const choices = choicesToCopy(from, first, names);
       const applied = (await changeSecrets(first, "copy-all", { from, exclude })) as Listed[];
-      rememberCopied(first, choices);
+      // The secrets are copied by now: a choice that cannot be written is said, not thrown,
+      // since running the copy again would be refused on every name it now holds.
+      let unwritten = "";
+      try {
+        rememberCopied(first, choices);
+      } catch (error) {
+        unwritten = (error as Error).message;
+      }
       await trustCa(first);
-      const copied = applied.filter(
-        (s) => !exclude.includes(s.name) && theirs.some((t) => t.name === s.name),
-      );
+      const copied = applied.filter((s) => names.includes(s.name));
       if (json) return out(JSON.stringify({ copied, choices: Object.keys(choices).sort() }));
       out(
         `copied ${copied.length} secret${copied.length === 1 ? "" : "s"} from ${from} to ${first}, inside the root (no value went anywhere else):`,
@@ -1570,7 +1577,9 @@ export const domainCommand = async (
         );
       if (Object.keys(choices).length > 0)
         out(
-          `and ${from}'s remembered .env import choices for ${Object.keys(choices).sort().join(", ")} (keys and hosts, never a value)`,
+          unwritten
+            ? `${from}'s remembered .env import choices were not copied (${unwritten}): ${first}'s next import asks about ${Object.keys(choices).sort().join(", ")}`
+            : `and ${from}'s remembered .env import choices for ${Object.keys(choices).sort().join(", ")}: the hosts each goes to, never a value`,
         );
       return out(
         `A .env that names these secrets works in ${first}'s workspaces as it is: the names do not depend on the domain.`,

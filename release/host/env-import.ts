@@ -61,17 +61,19 @@ const remember = (domain: string, decided: Record<string, Decision>) => {
 };
 
 /** What `secret copy --all --from <from>` brings of the domain `from`'s remembered choices:
- *  each key this domain has not decided, but a key whose secret is excluded. A key this
- *  domain remembers otherwise is refused, before anything is copied: a copy adds, it never
- *  replaces. Nothing is written here; `rememberCopied` writes what this answers. */
+ *  the hosts chosen for a key whose secret is among those copied (`names`), which this domain
+ *  has not decided. Only those: a choice to keep a key's value in the workspace's .env is the
+ *  domain's own to make, at its own import. A key this domain remembers otherwise is refused,
+ *  before anything is copied: a copy adds, it never replaces. Nothing is written here;
+ *  `rememberCopied` writes what this answers. */
 export const choicesToCopy = (
   from: string,
   domain: string,
-  exclude: string[],
+  names: string[],
 ): Record<string, Decision> => {
   const mine = rememberedOf(domain);
   const theirs = Object.entries(rememberedOf(from)).filter(
-    ([key]) => !exclude.includes(secretName(key)),
+    ([key, decision]) => decision.kind === "secret" && names.includes(secretName(key)),
   );
   const differ = theirs
     .filter(
@@ -82,7 +84,7 @@ export const choicesToCopy = (
   if (differ.length > 0)
     refuse(
       `the domain ${domain} remembers other .env import choices than ${from} for ${differ.join(", ")}, so nothing was copied`,
-      `--exclude ${differ.map(secretName).join(" --exclude ")} (if ${from} has ${differ.length > 1 ? "those secrets" : "that secret"}), or forget ${domain}'s remembered choices, so its next import asks again: rm ${choicesFile(domain)}`,
+      `desolate domain ${domain} secret copy --all --from ${from} --exclude ${differ.map(secretName).join(" --exclude ")}, or forget ${domain}'s remembered choices, so its next import asks again: rm ${choicesFile(domain)}`,
     );
   return Object.fromEntries(theirs.filter(([key]) => !(key in mine)));
 };
@@ -99,16 +101,35 @@ declare namespace choicesToCopy {
       text: '{"OPENAI_API_KEY":{"kind":"secret","hosts":["api.openai.com"],"headers":["authorization"]},"MAPS_KEY":{"kind":"secret","hosts":["maps.example.com"],"headers":null},"PORT":{"kind":"local"}}',
     ]
   >;
-  /** each key the domain has not decided, but the one whose secret is excluded; one it decided
-   *  the same way is no conflict */
+  /** the hosts of each copied secret's key the domain has not decided: not a key whose secret
+   *  is not copied (MAPS_KEY), nor a choice to keep a value (PORT); one decided the same way
+   *  is no conflict */
   export type Adds = Given<
     [
       Invoke<typeof emptyHome>,
       Remembered,
-      Invoke<typeof writeState, [name: "env-import/acme.json", text: '{"PORT":{"kind":"local"}}']>,
+      Invoke<
+        typeof writeState,
+        [
+          name: "env-import/acme.json",
+          text: '{"OPENAI_API_KEY":{"kind":"secret","hosts":["api.openai.com"],"headers":["authorization"]}}',
+        ]
+      >,
     ],
     Expect<
-      Invoke<typeof choicesToCopy, [from: "beta", domain: "acme", exclude: ["MAPS-KEY"]]>,
+      Invoke<
+        typeof choicesToCopy,
+        [from: "beta", domain: "acme", names: ["OPENAI-API-KEY", "PORT"]]
+      >,
+      "=",
+      {}
+    >
+  >;
+  /** the hosts of a copied secret's key the domain has not decided */
+  export type AddsNew = Given<
+    [Invoke<typeof emptyHome>, Remembered],
+    Expect<
+      Invoke<typeof choicesToCopy, [from: "beta", domain: "acme", names: ["OPENAI-API-KEY"]]>,
       "=",
       {
         OPENAI_API_KEY: { kind: "secret"; hosts: ["api.openai.com"]; headers: ["authorization"] };
@@ -132,7 +153,7 @@ declare namespace choicesToCopy {
       Expect<
         Invoke<
           typeof refusalOf,
-          [f: typeof choicesToCopy, args: [from: "beta", domain: "acme", exclude: []]]
+          [f: typeof choicesToCopy, args: [from: "beta", domain: "acme", names: ["OPENAI-API-KEY"]]]
         >,
         "matches",
         {

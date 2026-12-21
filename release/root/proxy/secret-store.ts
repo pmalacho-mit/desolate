@@ -535,7 +535,7 @@ export const copyAll = (
   if (held.length > 0)
     refuse(
       `the domain ${domain} has a secret named ${held.join(", ")} already, so nothing was copied`,
-      `${held.map((name) => `--exclude ${name}`).join(" ")} to keep ${held.length > 1 ? "them" : "it"} as ${held.length > 1 ? "they are" : "it is"}, or remove ${held.length > 1 ? "them" : "it"} first: desolate domain ${domain} secret rm <NAME>`,
+      `desolate domain ${domain} secret copy --all --from ${from} ${held.map((name) => `--exclude ${name}`).join(" ")}   (keeps ${domain}'s own), or first: desolate domain ${domain} secret rm <NAME>`,
     );
   let next = store;
   for (const name of copied) {
@@ -608,7 +608,7 @@ declare namespace copyAll {
     "=",
     {
       message: "the domain acme has a secret named APP-MAPS-KEY, APP-SLACK-TOKEN already, so nothing was copied";
-      fix: "--exclude APP-MAPS-KEY --exclude APP-SLACK-TOKEN to keep them as they are, or remove them first: desolate domain acme secret rm <NAME>";
+      fix: "desolate domain acme secret copy --all --from beta --exclude APP-MAPS-KEY --exclude APP-SLACK-TOKEN   (keeps acme's own), or first: desolate domain acme secret rm <NAME>";
       code: 1;
     }
   >;
