@@ -1,10 +1,14 @@
 // Finding a command by what it is for: the dashboard's Commands page filters by it, and
 // `desolate help <words>` prints what it finds. Lexical, and all here: nothing leaves the Mac
 // and nothing is downloaded. Each query word is cut to its stem and matched against each
-// command's words, its other names (aka), its summary and its description, weighted in that
-// order and by how rare the word is among the commands. `search` is the one way in, so another
+// command's words, its summary and its description, weighted in that order and by how rare the
+// word is among the commands; and against what people would type to find it
+// (command-queries.json, written by hand from each command's schema), where the one written
+// query that shares the most of the words asked counts. `search` is the one way in, so another
 // way of ranking can take its place.
-import { COMMANDS, type Command } from "./commands.ts";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { COMMANDS, usage, type Command } from "./commands.ts";
 import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
 const STOP = new Set(
@@ -53,8 +57,28 @@ export const terms = (text: string): string[] =>
     .filter((w) => w.length > 1 && !STOP.has(w))
     .map(stem);
 
-/** Each command's terms, each with the weight of every field it is in: its words 4, its other
- *  names 3, its summary 2, its description and the names of its arguments and flags 1. */
+/** What a command's written queries were written from: its words, its usage line, its summary
+ *  and its description. Each command's entry in command-queries.json carries this as it was
+ *  then, so a change to any of these shows that its queries are due to be written again (T1,
+ *  tests/v3/t1/commands.test.ts, lists every one that is). */
+export const writtenFrom = (c: Command): string =>
+  createHash("sha256")
+    .update([c.id, usage(c), c.summary, c.about].join("\n"))
+    .digest("hex")
+    .slice(0, 16);
+
+/** What people would type to find each command, by its id, and the writtenFrom it was written
+ *  against. */
+export type Written = Record<string, { from: string; queries: string[] }>;
+export const WRITTEN = (
+  JSON.parse(fs.readFileSync(new URL("./command-queries.json", import.meta.url), "utf8")) as {
+    commands: Written;
+  }
+).commands;
+
+/** Each command's terms, each with the weight of every field it is in: its words 4, its summary
+ *  2, its description and the names of its arguments and flags 1; and the terms of each of its
+ *  written queries. */
 const INDEX = COMMANDS.map((c) => {
   const weights = new Map<string, number>();
   const named = c.parts.flatMap((p) =>
@@ -62,19 +86,23 @@ const INDEX = COMMANDS.map((c) => {
   );
   for (const [text, weight] of [
     [`${c.id} ${c.verbs.join(" ")}`, 4],
-    [c.aka, 3],
     [c.summary, 2],
     [`${c.about} ${named.join(" ")}`, 1],
   ] as const)
     for (const term of new Set(terms(text))) weights.set(term, (weights.get(term) ?? 0) + weight);
-  return { c, weights };
+  const written = (WRITTEN[c.id]?.queries ?? []).map((query) => new Set(terms(query)));
+  return { c, weights, written };
 });
 const RARITY = (() => {
   const counts = new Map<string, number>();
-  for (const { weights } of INDEX)
-    for (const term of weights.keys()) counts.set(term, (counts.get(term) ?? 0) + 1);
+  for (const { weights, written } of INDEX)
+    for (const term of new Set([...weights.keys(), ...written.flatMap((query) => [...query])]))
+      counts.set(term, (counts.get(term) ?? 0) + 1);
   return (term: string) => Math.log(1 + INDEX.length / (counts.get(term) ?? INDEX.length));
 })();
+/** How much the written query that best fits what was asked counts beside the fields: as much
+ *  as a word of the command's summary and description together. */
+const WRITTEN_WEIGHT = 3;
 
 /** The commands a query finds, best first, by id; every command, in the help's order, for an
  *  empty one. A query word that is a command's word in part (`secr`, as it is typed) counts
@@ -82,8 +110,19 @@ const RARITY = (() => {
 export const search = (query: string, limit = Infinity): string[] => {
   const asked = [...new Set(terms(query))];
   if (!asked.length) return COMMANDS.slice(0, limit).map((c) => c.id);
-  return INDEX.map(({ c, weights }, order) => {
+  return INDEX.map(({ c, weights, written }, order) => {
     let score = 0;
+    let best = 0;
+    for (const query of written) {
+      let shared = 0;
+      let all = 0;
+      for (const term of asked) if (query.has(term)) shared += RARITY(term);
+      for (const term of query) all += RARITY(term);
+      // A written query asked whole ("start a new workspace", for up) counts twice what one
+      // that only shares its words does: it is what the person meant, as they would say it.
+      if (all) best = Math.max(best, shared * (1 + shared / all));
+    }
+    score += WRITTEN_WEIGHT * best;
     for (const term of asked) {
       const whole = weights.get(term);
       if (whole !== undefined) score += whole * RARITY(term);
@@ -118,9 +157,10 @@ declare namespace search {
 }
 
 /** Queries a person might type, each with the commands that answer it. The first 25 were
- *  written from the docs' how-tos and getting-started, and the commands' other names were
- *  written with them in view; the 10 after were written before the search was, and not tuned
- *  against: they say how it does on words it was not shaped by. */
+ *  written from the docs' how-tos and getting-started, and the written queries
+ *  (command-queries.json) with them in view; the 10 after were written before the search was,
+ *  and both before the written queries. How it does on words it was not shaped by is measured
+ *  on a set it never reads (tests/v3/t1/command-search-held-out.json, commands.test.ts). */
 export const QUERIES: Record<"tuned" | "unseen", [query: string, answers: string[]][]> = {
   tuned: [
     ["copy secrets to another domain", ["domain secret copy --all", "domain secret copy"]],

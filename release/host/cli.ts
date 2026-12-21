@@ -3,7 +3,15 @@
 import { forTerminal } from "../shared/text.ts";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { COMMANDS, helpFor, helpLines, helpText, parse, VERBS } from "../shared/commands.ts";
+import {
+  COMMANDS,
+  helpFor,
+  helpLines,
+  helpText,
+  parse,
+  riskLines,
+  VERBS,
+} from "../shared/commands.ts";
 import { EXIT, meant, Refusal, refuse } from "../shared/exit.ts";
 import { parseRepo } from "../shared/names.ts";
 import { openInBrowser } from "./browser.ts";
@@ -81,8 +89,8 @@ const main = async (argv: string[]): Promise<number> => {
         "desolate help   (every command, with what each is for)",
         EXIT.usage,
       );
-    for (const id of found)
-      for (const line of helpLines(COMMANDS.find((c) => c.id === id)!)) out(line);
+    for (const c of found.map((id) => COMMANDS.find((each) => each.id === id)!))
+      for (const line of [...helpLines(c), ...riskLines(c)]) out(line);
     return EXIT.ok;
   }
   if (!verb || verb === "help" || verb === "--help" || verb === "-h") {
@@ -675,6 +683,17 @@ declare namespace main {
       >["stdout"],
       "startsWith",
       "  desolate domain <domain> secret import"
+    >,
+    Expect<
+      Invoke<
+        typeof printed,
+        [
+          run: typeof main,
+          args: [argv: ["help", "remove", "a", "domain", "with", "its", "secrets"]],
+        ]
+      >["stdout"],
+      "includes",
+      "      ! cannot be undone: Deletes the domain's clones"
     >,
     Expect<
       Invoke<typeof refusalOf, [f: typeof main, args: [argv: ["help", "zebra", "quartz"]]]>,

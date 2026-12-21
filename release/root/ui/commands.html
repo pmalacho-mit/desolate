@@ -22,9 +22,24 @@
     <input type="search" id="find" class="filter" placeholder="What do you want to do?" aria-label="find a command by what it does" autocomplete="off">
     <ul id="found" class="found" aria-label="commands"></ul>
   </section>
+  <div class="side">
   <section id="chosen" class="card chosen" aria-live="polite">
-    <p class="sub">Choose a command: its form makes the command line, for you to copy and run in a terminal on this Mac.</p>
+    <p class="sub">Choose a command: its form makes the command line, for you to copy and run in a terminal on this Mac. What a command risks is said above its form.</p>
   </section>
+  <!-- Every statement here is the public docs', and links the doc it is from. -->
+  <details class="card safely">
+    <summary><h3>Using desolate safely</h3></summary>
+    <p>What desolate protects, and what it does not.</p>
+    <ul>
+      <li><strong>Your Mac and the root VM hold what is worth stealing.</strong> Never run code you have not read in either: run it in a workspace. In the root, and in the git VM, you look and decide; you do not build, install or run a branch's tests there. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/README.md#the-one-rule-you-keep" target="_blank" rel="noopener noreferrer">The one rule</a></li>
+      <li><strong>A workspace, and an agent in it:</strong> what runs there (a dependency, an agent, you) can do anything inside its own VM, and reach every checkout of its domain: anything one workspace in a domain can do, assume every workspace in it can. It holds no key and cannot push. Two domains share no checkout, branch, secret or network rule. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/README.md#the-shape-of-it" target="_blank" rel="noopener noreferrer">The shape of it</a></li>
+      <li><strong>Every push waits for you.</strong> A git push in a workspace only offers the branch; it reaches the remote only when you approve the exact commit, on this Mac. A forge token you make a domain's secret is outside this: every workspace of the domain can then write through the forge's API as you, with no approval. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/README.md#principles" target="_blank" rel="noopener noreferrer">Principles</a></li>
+      <li><strong>Secrets: names in the workspace, values in the root.</strong> A workspace holds a secret's name; the root puts the value in on the way to the hosts it names. That hands every workspace of the domain the use of the credential at those hosts, not its value: a token that can write somewhere lets them write there as you. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/docs/reference.md" target="_blank" rel="noopener noreferrer">Secrets, in the reference</a></li>
+      <li><strong>Open or enforced network.</strong> A domain starts open: its workspaces reach any public host by name, on ports 80 and 443, and nothing internal. <code>net enforce</code> limits it to the hosts on its list. The list bounds which servers a workspace talks to, not what it sends them: a listed host that takes uploads can carry data out. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/docs/reference.md" target="_blank" rel="noopener noreferrer">What a workspace can reach</a></li>
+      <li><strong>What removing deletes.</strong> Removing a workspace deletes its VM, with its Docker volumes and the editor's extensions; its checkouts and branches stay. Removing a domain deletes its clones, secrets and network rules, only if nothing would be lost unless you say <code>--discard</code>. <code>destroy</code> keeps your checkouts, keys and secrets; <code>destroy --all</code> deletes them all, and the deploy keys stay on GitHub until you delete them there. <a href="https://github.com/pmalacho-mit/desolate/blob/main/release/docs/home.md#what-removes-what" target="_blank" rel="noopener noreferrer">What removes what</a></li>
+    </ul>
+  </details>
+  </div>
 </main>
 <script src="/page-key.js"></script>
 <script src="/commands.js"></script>

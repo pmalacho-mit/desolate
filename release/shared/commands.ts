@@ -70,13 +70,18 @@ export type Command = {
   parts: Part[];
   summary: string;
   about: string;
-  /** Other words a person might search with. */
-  aka: string;
+  /** What running it can lose or expose, for a person who is not an engineer; none for a
+   *  command that only reads. */
+  risks: Risk[];
   /** Takes --json. */
   json: boolean;
   /** Flags of which it needs one, and only one. */
   oneOf: string[];
 };
+/** One thing to know before running a command. Two levels, said in words wherever a risk is
+ *  shown (never by colour alone): what cannot be undone once it is done, and what is worth
+ *  knowing. */
+export type Risk = { level: "cannot be undone" | "know this"; text: string };
 const WORD = /^[a-z][a-z0-9-]*$/;
 
 /** One placeholder, `<shown>`, `<shown:kind>` or either with `@field` (a secret's or a
@@ -197,9 +202,13 @@ declare namespace read {
 
 // Every command, in the help's order, under its heading (`# ...`): its usage line (carried on at
 // four spaces), then `= ` its summary, the help's line; what it does and when to use it, in the
-// person's words; `aka:` other words a person might look for it by. `id:` names one whose words
+// person's words; then what running it risks, for a person who is not an engineer: `risk!:` what
+// cannot be undone, `risk:` what to know (carried on at four spaces), or `risks: none`. Each
+// says what can be lost or exposed, whether it can be undone, and who else is affected, and is
+// true of the code as it is: a command that only reads has none. `id:` names one whose words
 // another has too, `also:` another spelling of its verb, `hidden:` flags it takes that its help
 // line leaves out, `one of:` flags of which it needs exactly one. `[--json]`: it answers as JSON.
+// What a person would type to find each is in command-queries.json (command-search.ts).
 const SPECS = `
 # Every day: a workspace, your work in it, and its push:
 
@@ -212,47 +221,53 @@ up <domain> [--name <workspace:name>] [--branch <branch>] [--fetch] [--base <ref
   repositories, on a branch of its own, with an editor. Give a command after -- and it runs in the
   workspace once it is up, kept running like desolate agent start. Its size comes from this Mac, or
   the domain's size; --cpus, --memory and --disk change it for this one.
-  aka: start new create make begin launch spin workspace vm task branch agent
+  risk: What runs in the workspace (the project's code and its dependencies, an agent, the command
+    after --) can read and change every checkout of the domain, use the domain's secrets at their
+    hosts, and reach what the domain's network rules let through. It cannot push without you.
+  risk: It uses this Mac's memory, CPUs and disk while it runs.
 
 list [<domain>] [--json]
   = every domain and workspace, and the branch each checkout is on
   Lists every domain and its workspaces: whether each is running, and the branch each checkout has
   now. Name a domain to see only its workspaces.
-  aka: ls show workspaces all overview
+  risks: none
 
 editor <workspace> [--open] [--json]
   = the address of its editor, for your browser
   Prints the address of a workspace's editor (VS Code in the browser). --open opens it in your
   browser on this Mac.
-  aka: vscode code ide open browser
+  risks: none
 
 editor defaults [--json]
   = every editor's default settings
   Shows the settings every workspace's editor starts from. An editor's own settings, the project's
   devcontainer and the repository's .vscode/settings.json override them.
-  aka: vscode settings preferences theme
+  risks: none
 
 editor defaults set <setting> <value:text>
   = change one of every editor's default settings
   Sets one default setting for every workspace's editor, as VS Code names it (workbench.colorTheme,
   files.autoSave). Running editors take it when their tab is reloaded.
-  aka: vscode theme color dark font autosave preference configure
+  risk: It changes the editor of every workspace, in every domain, the next time each editor's tab
+    is reloaded.
 
 editor defaults unset <setting>
   = remove one of every editor's default settings
   Takes one setting out of every workspace's editor's defaults.
-  aka: vscode remove delete preference
+  risks: none
 
 editor defaults replace
   = every editor's default settings, from a JSON object on stdin
   Replaces every editor's default settings with the JSON object given on stdin, as in desolate
   editor defaults replace <<< '{"files.autoSave": "off"}'.
-  aka: vscode settings json import
+  risk!: Every default you had is replaced by the ones given; desolate keeps no copy of the old
+    ones.
+  risk: It changes the editor of every workspace, in every domain.
 
 editor defaults reset
   = every editor's default settings, back to desolate's own
   Puts every editor's default settings back to the ones desolate comes with.
-  aka: vscode restore original
+  risk!: Every default you set is replaced by desolate's own; desolate keeps no copy of yours.
 
 exec <workspace> [--checkout <repo>] [--vm] -- <command>
   = a command in its devcontainer (bash: a shell there)
@@ -260,123 +275,135 @@ exec <workspace> [--checkout <repo>] [--vm] -- <command>
   gives you a shell there. --vm runs it in the workspace's VM itself instead, as does a workspace
   with no devcontainer. --checkout picks the checkout of one repository when the workspace has
   several.
-  aka: run shell terminal ssh command bash inside console
+  risk: The command runs with the workspace's reach: it can change or delete files in the domain's
+    checkouts, which are your work on this Mac.
 
 ports [<workspace>] [--json]
   = what is forwarded, at which URL; what is reserved
   Lists each running workspace's forwarded ports: a dev server listening in it is reachable from
   your browser at the URL shown here. A port that could not be forwarded says why.
-  aka: url address dev server forward listen localhost web preview
+  risks: none
 
 stop <workspace>
   = stop a workspace's VM (nothing is removed)
   Stops a workspace's VM. Its checkouts, commits and uncommitted work stay on your Mac; desolate
   start brings it back.
-  aka: halt pause shut down suspend
+  risk: Programs running in it (a dev server, an agent) end, and are not started again when the
+    workspace starts.
 
 start <workspace>
   = start a stopped workspace again
   Starts a stopped workspace, or makes its VM again from its checkouts when the VM is gone (after
   desolate destroy, or a VM removed by hand).
-  aka: resume restart boot again
+  risks: none
 
 rm <workspace> [--if-clean] [--if-pushed]
   id: rm workspace
   = remove a workspace's VM (its branches stay in the domain)
   Removes a workspace's VM. Its branches stay in the domain's clones. --if-clean removes it only if
   nothing in it would be lost; --if-pushed, only if its commits are on the remote too.
-  aka: remove delete workspace discard destroy throw away
+  risk!: Deletes the workspace's VM and what it kept on its own disk: its Docker containers and
+    volumes (a dev database, say) and the editor's extensions. Its checkouts and branches stay.
+  risk: Without --if-clean it does not look for unsaved work first, and programs running in it end.
 
 resize <workspace> [--cpus <n:number>] [--memory <8g:size>] [--disk <60g:size>]
   = a stopped workspace's size (no flags: what it has, and its project asks)
   Changes a stopped workspace's CPUs, memory or disk. With no flags, says what it has and what its
   project asks for. A disk only grows.
-  aka: bigger larger grow more memory ram cpu disk space size
+  risk!: A disk made bigger cannot be made smaller again.
 
 ui [--open] [--link] [--json]
   = the dashboard's address; --open signs your browser in to every page
   Prints the addresses of the dashboard and the approval page. --open signs your browser in to all
   of desolate's pages at once and opens the dashboard; --link prints that sign-in link, for another
   browser.
-  aka: dashboard web page browser sign in login website
+  risk: The sign-in link (--link) signs a browser in to every page of desolate's, the approval page
+    included: anyone who opens it first, within a minute, can approve pushes. Give it to no one.
 
 offers [<domain>] [--json]
   = what workspaces have offered: needs you
   Lists the branches workspaces have offered for you to review and push: a git push in a workspace
   offers the branch, it does not reach the remote.
-  aka: needs you waiting pushed git push review pending why
+  risks: none
 
 offers dismiss <domain> <repo> <branch@domain>
   = not this one: off "Needs you" (the branch stays)
   Takes an offered branch off "Needs you" without pushing it. The branch stays in the domain;
   offering it again brings it back.
-  aka: ignore hide skip reject decline
+  risks: none
 
 branches [<domain>] [--json]
   = every branch each domain has (offered or not)
   Lists every branch each domain's clones have, offered or not, and what each is at.
-  aka: git branch list refs
+  risks: none
 
 issues [--json]
   = GitHub issues workspaces offered: edit them on the dashboard
   Lists the GitHub issues workspaces have offered. Nothing reaches GitHub until you publish one.
-  aka: github issue tickets bugs
+  risks: none
 
 issue publish <id>
   = create an offered issue on GitHub, as you
   Creates an offered issue on GitHub, as you, once you have read it.
-  aka: github issue create file open
+  risk!: Creates the issue on GitHub as you, for everyone who can see the repository to read
+    (everyone, if it is public). desolate cannot take it back.
 
 issue refuse <id>
   = drop an offered issue
   Drops an offered issue: nothing reaches GitHub.
-  aka: github issue reject decline dismiss
+  risks: none
 
 review <domain> <repo> <branch@domain> [--diff] [--against <origin|domain>] [--json]
   = what a push would send; --diff: the diff itself
   Shows what pushing a branch would send: its commits and the files they change, against the
   remote's default branch as the mirror has it (--against domain: the domain's own copy of it).
   --diff shows the diff itself.
-  aka: diff changes commits look inspect see what would send
+  risks: none
 
 push <domain> <repo> <branch@domain> --expect <commit> [--squash] [--replace]
   = to the remote; you approve it here, on your terminal
   Pushes a domain's branch to the remote, once you approve that exact commit on this Mac's terminal.
   --squash pushes its commits as one; --replace pushes a branch that does not build on the remote's,
   which it then replaces.
-  aka: send upload publish github remote approve why cannot push
+  risk!: Sends the branch's commits to the remote, as you, where everyone with access to the
+    repository sees them. desolate cannot take a push back.
+  risk!: --replace replaces the remote's branch: commits on it that yours does not have are no
+    longer on that branch.
 
 approve [--squash]
   = approve a push waiting for you, here on the terminal
   Approves a push that is waiting for you (from the dashboard, the git terminal or the root shell),
   on this Mac's terminal.
-  aka: accept allow confirm waiting push
+  risk!: The push you approve goes to the remote and cannot be taken back by desolate: read what it
+    sends first.
 
 approve --web [--open]
   id: approve --web
   = the approval page's address, for one click
   Prints the address of the approval page, where a waiting push is approved with one click. --open
   opens it.
-  aka: accept confirm browser page click
+  risk: Treat the address it prints like a password: anyone on this Mac who has it can approve a
+    push.
 
 approve --selftest
   id: approve --selftest
   = check that approving works on this Mac
   Checks that this Mac can approve a push, without approving anything.
-  aka: test check approver
+  risks: none
 
 git [<repo>] [--open]
   = a shell in the git VM, in your browser: your own clones, git only
   Opens a terminal in the git VM, in your browser: your own clones of your repositories, with git
   and nothing else. A push from there waits for your approval.
-  aka: terminal shell clone commit rebase
+  risk: The git VM reads every domain's branches and can deliver to any domain: use git there, and
+    never build, install or run a branch's code (npm install, its tests).
 
 status <place> [--json]
   also: board
   = how each checkout says its work is going
   Shows the status each checkout in a domain or a workspace has set (desolate status set, from
   inside it): what it is doing, and whether it needs you.
-  aka: progress board how going state agent
+  risks: none
 
 # Your repositories and domains:
 
@@ -387,132 +414,146 @@ clone <repo> [--no-push] [--anonymous] [--domain <domain:name>] [--no-domain] [-
   root's clone, and a domain named owner--repo for it (--domain: another name; --no-domain: none).
   --no-push registers a read key only; --anonymous, no key at all. --keys-by-hand prints the keys
   for the repository's admin to add.
-  aka: add repository github import git lfs large files mirror
+  risk: Adds deploy keys to the repository on GitHub, as you: a read key, and a write key unless
+    --no-push (--keys-by-hand prints them for an admin to add; --anonymous adds none). The write key
+    pushes only what you approve on this Mac.
+  risk: Its new domain starts open: its workspaces reach any public host by name until you run
+    desolate domain <domain> net enforce.
 
 fetch <repo> [--json]
   = the remote, into the mirror
   Brings a repository's mirror up to date with its remote, LFS files included.
-  aka: pull update refresh sync latest remote mirror
+  risks: none
 
 repos [--json]
   = the repositories desolate holds
   Lists the repositories desolate holds, and whether each can be pushed.
-  aka: repositories list
+  risks: none
 
 keys [<repo>] [--json]
   = which keys the root holds; a key's public half
   Lists the deploy keys the root holds; name a repository to see its keys' public halves.
-  aka: deploy key ssh github public
+  risks: none
 
 keys [<repo>] --check [--json]
   id: keys --check
   = ask GitHub (your gh) whether the repository has its keys
   Asks GitHub, through your gh, whether each repository has the deploy keys desolate holds for it: a
   push that fails for want of its key shows up here.
-  aka: deploy key github verify why cannot push
+  risks: none
 
 keys <repo> --renew
   id: keys --renew
   = a new key pair for a repository, on GitHub too
   Makes a new pair of deploy keys for a repository in place of the old, on GitHub too.
-  aka: rotate deploy key replace github
+  risk: Replaces the repository's deploy keys on GitHub, as you: every domain with the repository
+    uses the new ones. A fetch or a push under way may fail, and is run again.
 
 domain create <slug:name> [--title <title:text>] [--repo <repo>]... [--json]
   = a trust boundary: repositories and secrets
   Makes a new domain: a trust boundary whose workspaces share its repositories, secrets and network
   rules, and see nothing of another domain's. --repo puts repositories in it at once.
-  aka: new make domain trust boundary
+  risk: A new domain starts open: its workspaces reach any public host by name until you run
+    desolate domain <domain> net enforce.
 
 domain <domain> show [--json]
   = a domain's repositories and workspaces
   Shows a domain's title, its repositories and its workspaces.
-  aka: info details
+  risks: none
 
 domain <domain> add --repo <repo>... [--json]
   hidden: [--secret <NAME>] [--hosts <hosts:text>] [--headers <headers:text>] [--anywhere]
   = give the domain a repository
   Puts another repository in a domain: every workspace made in it after this gets a checkout of it
   too.
-  aka: another repository more include
+  risk: Every workspace of the domain, and any agent in one, gets the repository's code, with the
+    domain's secrets and network rules.
 
 domain <domain> remove --repo <repo> [--discard]
   = take a repository out, if nothing of it would be lost
   Takes a repository out of a domain, if nothing of it would be lost (its workspaces stopped).
   --discard loses what would be lost.
-  aka: delete repository drop
+  risk!: With --discard, the domain's clone of the repository is deleted with what was not pushed.
 
 domain <domain> size [--cpus <n:number>] [--memory <8g:size>] [--disk <60g:size>] [--clear] [--json]
   = what its new workspaces get (shown: the effective size)
   Sets the CPUs, memory and disk a domain's new workspaces get; --clear goes back to this Mac's
   defaults. Existing workspaces keep what they were made with.
-  aka: more memory cpu disk default new workspaces
+  risks: none
 
 domain <domain> spawn [--max <n|none:text>] [--json]
   = limit the workspaces its workspaces start (none: no limit; 0: off)
   Limits how many workspaces a domain's workspaces (an agent in one) may have started at once. none:
   no limit, the default; 0: they cannot start any.
-  aka: agents limit quota how many children
+  risk: With no limit (none, the default), an agent in a workspace may start more workspaces, each
+    one a VM on this Mac, until the running ones are given most of its memory (the setting
+    spawn.memoryPercent).
 
 domain <domain> stats [--json]
   = its workspaces, who started each, its limit, this Mac
   Shows a domain's workspaces, which workspace started each, its limit, and this Mac's room.
-  aka: statistics usage
+  risks: none
 
 domain <domain> env [--from <repo>] [--json]
   = whose devcontainer.json its workspaces run
   Says whose devcontainer.json a domain's workspaces run; --from picks one repository's for its new
   workspaces.
-  aka: devcontainer environment docker image
+  risks: none
 
 domain <domain> net [--json]
   = the domain's network rules
   Shows a domain's network rules: open (any public host) or enforce (only the listed hosts), the
   hosts listed, and the services on the Mac it reaches.
-  aka: network rules proxy firewall internet egress
+  risks: none
 
 domain <domain> net open
   = its workspaces reach any public host
   Lets a domain's workspaces reach any public host. They still reach nothing internal.
-  aka: network internet unrestricted allow all
+  risk: Its workspaces, and any code or agent in them, can then send what they can read (your code,
+    say) to any public host.
 
 domain <domain> net enforce
   = its workspaces reach only the listed hosts
   Lets a domain's workspaces reach only the hosts on its list; everything else is refused.
-  aka: network restrict lock down block only allowlist firewall
+  risk: Anything in its workspaces that needs a host not on the list stops working (an install, an
+    API): desolate net log shows what was refused.
 
 domain <domain> net allow <host>...
   = put hosts on its list
   Puts hosts on a domain's list, so its workspaces can reach them when the domain is enforced:
   registry.npmjs.org for npm, pypi.org for pip.
-  aka: network reach let access permit npm pip registry internet host whitelist
+  risk: A listed host that takes uploads can carry data out of the workspaces. A wildcard on a
+    shared hosting service's name (*.github.io) lets through everything hosted there.
 
 domain <domain> net deny <host>...
   = take hosts off its list
   Takes hosts off a domain's list.
-  aka: network block remove forbid
+  risks: none
 
 domain <domain> net hold <size|default:size>
   = how big a body its secrets proxy holds whole
   How big a request body a domain's secrets proxy holds whole to put secrets in; default goes back
   to the stack's.
-  aka: network proxy body limit upload
+  risk: Each request or response held whole takes that much of the root VM's memory, at most 1 GiB.
 
 domain <domain> net recommend [--all]
   = what it reached that is not on its list
   Lists the hosts a domain's workspaces reached, or tried to, that are not on its list.
-  aka: network suggest hosts missing
+  risks: none
 
 domain <domain> net local <service:name> <port|off:text>
   = its workspaces reach the Mac's 127.0.0.1:<port> as http://<service>.mac.internal/
   Lets a domain's workspaces reach a service listening on this Mac's 127.0.0.1:<port>, as
   http://<service>.mac.internal/. off ends it.
-  aka: network mac localhost service host machine database model
+  risk: The service acts for the workspaces: what it does when asked (fetch from the internet, write
+    files, run things), they can do through it, past net enforce and with nothing in net log.
+  risk: One port given to two domains is a way between them, through that service.
 
 net log [<domain>] [--last <n:number>] [--json]
   = what each workspace asked to reach, and the verdict
   Shows what each workspace asked to reach on the network, and whether it was let through: where to
   look when something in a workspace cannot reach a host.
-  aka: network requests blocked refused denied why cannot reach connect
+  risks: none
 
 domain <domain> secret set <NAME:secret> --hosts <hosts:text> [--headers <headers:text>]
     [--anywhere] [--json]
@@ -521,45 +562,54 @@ domain <domain> secret set <NAME:secret> --hosts <hosts:text> [--headers <header
   Gives a domain a secret, such as an API key or a token: you paste the value, its workspaces use
   the name, and the proxy puts the value in place on the way to the hosts named (comma-separated),
   in the headers named (authorization), or --anywhere.
-  aka: api key token password credential add new environment variable
+  risk: Every workspace of the domain, and any agent in one, can use the secret at its hosts as you,
+    without asking: a token that can write (to a forge, a registry, a payment account) lets them
+    write.
+  risk: With --anywhere, a host that sends back what it is sent, changed in any way, hands the value
+    to the workspace.
+  risk!: A secret of that name in the domain already is replaced, and its old value is gone.
 
 domain <domain> secret copy <NAME:secret@--from> --from <domain> [--json]
   = one secret of another domain, copied inside the root
   Copies one secret from another domain to this one, inside the root: its value goes nowhere else.
-  aka: duplicate share secret api key another domain
+  risk: This domain's workspaces can then use it at its hosts, as the other domain's can.
+  risk!: A secret of that name in this domain already is replaced, and its old value is gone.
 
 domain <domain> secret copy --all --from <domain> [--exclude <NAME:secret@--from>]... [--json]
   id: domain secret copy --all
   = every secret of another domain, copied inside the root
   Copies every secret of another domain to this one, inside the root (--exclude leaves some out),
   with the hosts each goes to. Refused whole if this domain already has one of the names.
-  aka: duplicate share secrets all every another domain
+  risk: This domain's workspaces can then use every one of them at its hosts, as the other domain's
+    can.
 
 domain <domain> secret list [--json]
   = the domain's secrets, by name
   Lists a domain's secrets by name, with the hosts each goes to and whether it is on.
-  aka: secrets api keys tokens show
+  risks: none
 
 domain <domain> secret off <NAME:secret>
   = switch a secret off: its name is sent as it is, nothing put in its place
   Switches a secret off: its name is sent as it is, and nothing is put in its place, until it is
   on again.
-  aka: disable pause stop secret temporarily
+  risks: none
 
 domain <domain> secret on <NAME:secret> [--ttl <30m:duration>]
   = switch a secret on (--ttl: for a while)
   Switches a secret on again; --ttl switches it off by itself after that long.
-  aka: enable secret temporarily while
+  risks: none
 
 domain <domain> secret rm <NAME:secret>
   = remove a secret
   Removes a secret from a domain.
-  aka: delete secret api key
+  risk!: Deletes the secret's value from desolate: unless you have it somewhere else, it cannot be
+    got back.
 
 domain <domain> secret show <NAME:secret> [--json]
   = a secret's value, to this terminal
   Prints a secret's value to this terminal: the one way back out of the root.
-  aka: reveal print value read secret
+  risk: Prints the value in clear text on this terminal: anyone who sees your screen or its
+    scrollback sees it.
 
 domain <domain> secret import <.env:path> [--dry-run] [--print-env] [--in-place]
     [--choose <KEY=...:text>]...
@@ -567,14 +617,17 @@ domain <domain> secret import <.env:path> [--dry-run] [--print-env] [--in-place]
   Reads a project's .env: its API keys become the domain's secrets, and the .env holds their names
   in place of their values (--print-env prints it, --in-place rewrites the file). --dry-run shows
   what it would do; --choose says what one key is, as KEY=secret:<host>[@<header>] or KEY=value.
-  aka: dotenv env file environment variables api keys
+  risk: Values it keeps as values (a signing key, a database password) stay readable in the domain's
+    workspaces.
+  risk: --in-place rewrites your .env file, with each secret's name in place of its value.
 
 rm <domain> [--discard]
   id: rm domain
   = the domain and its clones, only if nothing would be lost
   Removes a domain and its clones, only if nothing in them would be lost; --discard removes them
   anyway, losing what was not pushed.
-  aka: remove delete domain force clone destroy
+  risk!: Deletes the domain's clones, its secrets' values and its network rules. It refuses while
+    something would be lost, as last seen; --discard deletes them anyway, with what was not pushed.
 
 # Programs kept running in a workspace (a dev server, a watcher, a coding agent):
 
@@ -582,28 +635,30 @@ agent start <workspace> [--name <n:name>] [--checkout <repo>] -- <command> [--js
   = a program kept running in a workspace, with its terminal; no tmux
   Starts a program that keeps running in a workspace (a dev server, a watcher, a coding agent), with
   a terminal you can attach to later. --name tells several apart.
-  aka: run background keep running dev server watcher daemon coding agent claude
+  risk: The program runs on its own, with nobody watching, and has the workspace's reach: every
+    checkout of the domain, its secrets at their hosts, the hosts its network rules let through.
 
 agent attach <workspace> [--name <n:name>]
   = your terminal on it; Ctrl-] detaches
   Puts your terminal on a kept-running program; Ctrl-] detaches and leaves it running.
-  aka: connect terminal tmux screen
+  risk: What you type goes to the program: Ctrl-C there is sent to it, and most programs end on it.
+    Ctrl-] lets go and leaves it running.
 
 agent log <workspace> [--name <n:name>] [--all] [--lines <n:number>] [--since <10m|date:text>]
     [--raw]
   = what it printed; --raw keeps its escapes
   Shows what a kept-running program printed: the last lines, --all, or --since a time.
-  aka: output logs printed see read
+  risks: none
 
 agent stop <workspace> [--name <n:name>] [--kill]
   = Ctrl-C, then asks; --kill ends it at once
   Stops a kept-running program: Ctrl-C first, then asks; --kill ends it at once.
-  aka: kill end halt terminate
+  risk: --kill ends it at once: it gets no chance to finish or save what it was doing.
 
 agent list [<place>] [--json]
   = the running ones; a workspace named: its every one
   Lists the kept-running programs, in every workspace or the one named.
-  aka: running programs processes
+  risks: none
 
 # Hearing about it, and scripting it:
 
@@ -611,27 +666,29 @@ notify
   = notifications on this Mac: a push waiting, an offer, a workspace asking for you
   Shows a notification on this Mac when a push waits for you, a workspace offers a branch or asks
   for you, or a push is done, until stopped.
-  aka: notification alert tell me waiting
+  risks: none
 
 events [--replay <n:number>]
   = what happens, as JSON lines, until stopped
   Prints what happens as JSON lines, until stopped, for a script to act on: pushed, offered, status,
   approval-waiting, workspace-up, and more.
-  aka: script automation stream json watch hook
+  risks: none
 
 # Suede dependencies:
 
 suede changed <repo> <commit> [--from <commit>] [--json]
   = which vendored suede dependencies a commit changed
   Says which vendored suede dependencies a commit changed.
-  aka: vendored dependency
+  risks: none
 
 upstream <consumer:repo> <dependency-dir:path> <dependency:repo> [--from <domain/branch:text>]
     [--no-wait] [--remote <url:text>]
   = a consumer's change to a vendored suede dependency, proposed to it
   Proposes a consumer's change to a vendored suede dependency to the dependency itself, as a pull
   request: you approve the push, and it waits for the pull request.
-  aka: suede vendored dependency pull request contribute
+  risk!: Once you approve its push, the change goes to the dependency's repository and a pull
+    request is opened there, for its maintainers (everyone, if it is public) to see. desolate cannot
+    take it back.
 
 # The stack itself:
 
@@ -640,108 +697,181 @@ bootstrap [--forge <github:text>]
   = from nothing to a working stack (and after a git pull: the new code)
   Makes the whole stack from nothing, or brings it back after desolate down or a restart, and runs
   the new code after you update desolate with git pull.
-  aka: install setup update upgrade restart begin first time
+  risk: The first run downloads the VMs' images: about 15 GB of disk, with your repositories'
+    mirrors.
 
 doctor [--json]
   = check it; every failure names its fix
   Checks the whole stack, and says what to run for each thing that is wrong.
-  aka: check health diagnose broken fix works problem
+  risks: none
 
 version
   = which desolate this is: its commit, and whether it has local changes
   Says which desolate this is: its commit, and whether it has local changes.
-  aka: commit release
+  risks: none
 
 down
   = stop every VM and the daemon; remove nothing
   Stops every VM and the daemon, and removes nothing; desolate bootstrap brings it back.
-  aka: stop shut down all everything halt
+  risk: Every program running in a workspace (a dev server, an agent) ends, and none is started
+    again when the workspaces start. The dashboard and the approval page are gone until desolate
+    bootstrap.
 
 destroy [--all]
   = remove the VMs (--all: and ~/.desolate)
   Removes every VM; your clones, keys and secrets stay, and the next bootstrap puts them back. --all
   removes ~/.desolate too: mirrors, clones and the root's keys.
-  aka: uninstall remove delete everything wipe clean
+  risk!: Deletes every VM, and what each workspace kept on its own disk: Docker containers and
+    volumes (a dev database, say) and editor extensions. Your checkouts, keys and secrets are kept
+    for the next bootstrap.
+  risk!: --all also deletes ~/.desolate, without asking: every domain's checkouts with the work not
+    pushed, the mirrors, the root's keys and secrets. The deploy keys stay on GitHub until you
+    delete them there.
 
 settings [--json]
   = what depends on this Mac or on you: each one's value, default and why
   Lists the settings that depend on this Mac or on you (VM sizes, how many of things), each with its
   value, its default and why.
-  aka: configuration config options preferences
+  risks: none
 
 settings set <setting> <value:text>
   = change a setting
   Changes one of desolate's settings on this Mac.
-  aka: configure config option change
+  risks: none
 
 settings unset <setting>
   = a setting back to its default
   Puts one of desolate's settings back to its default.
-  aka: configure reset default
+  risks: none
 
 root shell
   = the root's terminal: git on the root clones
   Opens a terminal in the root VM, with git on the root clones.
-  aka: terminal shell admin
+  risk: The root VM holds the keys that write to your remotes: use git there, and never build,
+    install or run a branch's code (npm install, its tests).
 
 host-key <vm>
   = a VM whose ssh host key was lost: take the one it shows once, then a new one
   For a VM that holds no ssh host key desolate recorded: takes the key it shows, once, and gives it
   a new one. desolate doctor names such a VM.
-  aka: ssh fingerprint known hosts
+  risk: The VM's next start trusts, once, the key it shows. A running workspace is stopped and
+    started again, so programs running in it end.
 
 completion
   = tab completion for zsh and bash
   Prints tab completion for zsh and bash: echo 'source <(desolate completion)' >> ~/.zshrc names
   your domains and workspaces as you type.
-  aka: tab complete shell zsh bash
+  risks: none
 
 help [<words:text>]...
   = this text; with words, the commands they find
   Prints this help; with words, only the commands that match them best.
-  aka: usage commands find search
+  risks: none
 `;
 
-/** Each command as the code takes it, read from SPECS. */
+/** One command's block of SPECS, as the code takes it. Throws on a block that says nothing of
+ *  its risks: `risks: none` is written, never assumed, so a command added without a thought for
+ *  them is the code's mistake, found as this module loads. */
+export const commandOf = (block: string, group = ""): Command => {
+  const [first = "", ...after] = block.split("\n");
+  const carried = after.findIndex((line) => !line.startsWith("    "));
+  const use = [first, ...after.slice(0, carried < 0 ? after.length : carried)]
+    .join(" ")
+    .replace(/\s+/g, " ");
+  // The rest, each line with what is carried on under it at four spaces.
+  const lines: string[] = [];
+  for (const line of carried < 0 ? [] : after.slice(carried))
+    if (line.startsWith("    ") && lines.length)
+      lines[lines.length - 1] = `${lines[lines.length - 1]} ${line.trim()}`;
+    else lines.push(line);
+  const said = (key: string) =>
+    lines.find((line) => line.startsWith(`  ${key} `))?.slice(key.length + 3);
+  const hidden = said("hidden:");
+  const parts = [
+    ...read(use.replace(" [--json]", "")),
+    ...(hidden ? read(hidden).map((p) => ({ ...p, hidden: true }) as Part) : []),
+  ];
+  const words = parts.flatMap((p) => ("word" in p ? [p.word] : []));
+  const id = said("id:") ?? words.join(" ");
+  const risks = lines.flatMap((line): Risk[] => {
+    const risk = /^ {2}risk(!?): (.+)$/.exec(line);
+    return risk ? [{ level: risk[1] ? "cannot be undone" : "know this", text: risk[2]! }] : [];
+  });
+  if (!risks.length && said("risks:") !== "none")
+    throw new Error(`desolate ${id} says nothing of its risks: risk: <what>, or risks: none`);
+  if (risks.length && said("risks:") !== undefined)
+    throw new Error(`desolate ${id} has risks and says risks: none`);
+  const also = said("also:");
+  return {
+    id,
+    verbs: [words[0]!, ...(also ? [also] : [])],
+    group,
+    parts,
+    summary: said("=") ?? "",
+    about: lines
+      .filter(
+        (line) =>
+          /^  [^ ]/.test(line) && !/^  (= |(?:id|also|hidden|risk!?|risks|one of): )/.test(line),
+      )
+      .map((line) => line.trim())
+      .join(" "),
+    risks,
+    json: use.includes(" [--json]"),
+    oneOf: said("one of:")?.split(" ") ?? [],
+  };
+};
+
+declare namespace commandOf {
+  /** a block's usage carried on at four spaces, its description, and its risks at both levels,
+   *  each carried on as the usage is */
+  export type Reads = Expect<
+    Invoke<
+      typeof commandOf,
+      [
+        block: "rm <domain> [--discard]\n    [--json]\n  = the domain\n  Removes a domain.\n  risk!: Deletes its clones,\n    with what was not pushed.\n  risk: Its secrets go too.",
+      ]
+    >,
+    "matches",
+    {
+      id: "rm";
+      summary: "the domain";
+      about: "Removes a domain.";
+      json: true;
+      risks: [
+        { level: "cannot be undone"; text: "Deletes its clones, with what was not pushed." },
+        { level: "know this"; text: "Its secrets go too." },
+      ];
+    }
+  >;
+  /** a command that risks nothing says so; one that says nothing of its risks, or says both,
+   *  is refused */
+  export type Says = [
+    Expect<
+      Invoke<typeof commandOf, [block: "list\n  = every domain\n  Lists them.\n  risks: none"]>,
+      "matches",
+      { about: "Lists them."; risks: [] }
+    >,
+    Throws<
+      Invoke<typeof commandOf, [block: "list\n  = every domain\n  Lists them."]>,
+      "desolate list says nothing of its risks"
+    >,
+    Throws<
+      Invoke<
+        typeof commandOf,
+        [block: "list\n  = every domain\n  Lists them.\n  risk: one.\n  risks: none"]
+      >,
+      "desolate list has risks and says risks: none"
+    >,
+  ];
+}
+
+/** Each command as the code takes it, read from SPECS, under its heading. */
 export const COMMANDS: Command[] = (() => {
   const all: Command[] = [];
   let group = "";
-  for (const block of SPECS.trim().split(/\n\n+/)) {
-    if (block.startsWith("# ")) {
-      group = block.slice(2);
-      continue;
-    }
-    const lines = block.split("\n");
-    const said = (key: string) =>
-      lines.find((line) => line.startsWith(`  ${key} `))?.slice(key.length + 3);
-    const use = lines
-      .filter((line) => !line.startsWith("  ") || line.startsWith("    "))
-      .join(" ")
-      .replace(/\s+/g, " ");
-    const hidden = said("hidden:");
-    const parts = [
-      ...read(use.replace(" [--json]", "")),
-      ...(hidden ? read(hidden).map((p) => ({ ...p, hidden: true }) as Part) : []),
-    ];
-    const words = parts.flatMap((p) => ("word" in p ? [p.word] : []));
-    const also = said("also:");
-    all.push({
-      id: said("id:") ?? words.join(" "),
-      verbs: [words[0]!, ...(also ? [also] : [])],
-      group,
-      parts,
-      summary: said("=") ?? "",
-      about: lines
-        .filter(
-          (line) => /^  [^ ]/.test(line) && !/^  (= |(?:id|also|hidden|aka|one of): )/.test(line),
-        )
-        .map((line) => line.trim())
-        .join(" "),
-      aka: said("aka:") ?? "",
-      json: use.includes(" [--json]"),
-      oneOf: said("one of:")?.split(" ") ?? [],
-    });
-  }
+  for (const block of SPECS.trim().split(/\n\n+/))
+    if (block.startsWith("# ")) group = block.slice(2);
+    else all.push(commandOf(block, group));
   return all;
 })();
 
@@ -800,9 +930,20 @@ export const helpText = (): string =>
     )
     .join("\n\n");
 
-/** The help's lines for one verb's commands, or none. */
+/** A command's risks, for the help of that command alone: each a line of its own under it,
+ *  its level in words, wrapped at 100 columns. */
+export const riskLines = (c: Command): string[] =>
+  c.risks.flatMap((risk) => {
+    const lines = [`      ! ${risk.level}:`];
+    for (const word of risk.text.split(" "))
+      if (lines[lines.length - 1]!.length + 1 + word.length > 100) lines.push(`        ${word}`);
+      else lines[lines.length - 1] += ` ${word}`;
+    return lines;
+  });
+
+/** The help's lines for one verb's commands, each with its risks, or none. */
 export const helpFor = (verb: string): string[] =>
-  COMMANDS.filter((c) => c.verbs.includes(verb)).flatMap(helpLines);
+  COMMANDS.filter((c) => c.verbs.includes(verb)).flatMap((c) => [...helpLines(c), ...riskLines(c)]);
 
 declare namespace helpFor {
   /** each of the verb's commands, its other spelling too; an unknown verb has none */
@@ -824,13 +965,18 @@ declare namespace helpFor {
     >,
     Expect<Invoke<typeof helpFor, [verb: "nope"]>, "=", []>,
   ];
-  /** a long usage is carried on at column 14, its summary on a line of its own at 6 */
+  /** a long usage is carried on at column 14, its summary on a line of its own at 6, and each
+   *  risk under it with its level in words, carried on at 8 */
   export type Wraps = Expect<
     Invoke<typeof helpFor, [verb: "push"]>,
     "=",
     [
       "  desolate push <domain> <owner/repo> <branch> --expect <commit> [--squash] [--replace]",
       "      to the remote; you approve it here, on your terminal",
+      "      ! cannot be undone: Sends the branch's commits to the remote, as you, where everyone with",
+      "        access to the repository sees them. desolate cannot take a push back.",
+      "      ! cannot be undone: --replace replaces the remote's branch: commits on it that yours does not",
+      "        have are no longer on that branch.",
     ]
   >;
 }
@@ -1489,6 +1635,7 @@ export const jsonSchema = (id: string) => {
     required,
     additionalProperties: false,
     "x-summary": c.summary,
+    "x-risks": c.risks,
     "x-usage": `desolate ${usage(c)}`,
     "x-order": order,
     "x-group": c.group.replace(/:$/, ""),

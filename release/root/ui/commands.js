@@ -151,6 +151,20 @@ const showLine = async (form, output, needs, copy) => {
   }
 };
 
+/** What running the command risks, above its form: each risk with its level in words (and a
+ *  mark and border of its own), so that nothing rests on colour alone. None: nothing drawn. */
+const risksOf = (schema) => {
+  const risks = schema["x-risks"] || [];
+  if (!risks.length) return null;
+  return el("section", { class: "risks", "aria-label": "what it risks" },
+    el("h4", {}, "Before you run it"),
+    el("ul", {}, ...risks.map((risk) => {
+      const undone = risk.level === "cannot be undone";
+      return el("li", { class: undone ? "risk undone" : "risk know" },
+        el("strong", {}, undone ? "Cannot be undone: " : "Know this: "), risk.text);
+    })));
+};
+
 const choose = (schema) => {
   chosen = schema;
   for (const button of document.querySelectorAll("#found button")) button.setAttribute("aria-current", String(button.dataset.id === idOf(schema)));
@@ -179,6 +193,7 @@ const choose = (schema) => {
     el("p", { class: "sub" }, schema["x-summary"]),
     el("p", {}, schema.description),
     el("code", { class: "usage" }, schema["x-usage"]),
+    risksOf(schema),
     form,
     el("div", { class: "line" }, output, copy),
     needs,

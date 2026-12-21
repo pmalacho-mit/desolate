@@ -35,3 +35,18 @@ ul.suggest li:hover, ul.suggest li[aria-selected="true"] { background: var(--hov
   .finder { position: static; }
   ul.found { max-height: 40vh; }
 }
+/* A command's risks: each says its level in words, and the two levels differ in their mark and
+   border as well as their colour. */
+.risks { display: grid; gap: var(--s2); }
+.risks h4 { margin: 0; font-size: 13px; }
+.risks ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.risk { padding: var(--s2) var(--s3); border-radius: 8px; background: var(--raise); font-size: 13px; line-height: 1.5; }
+.risk::before { font-weight: 700; margin-right: var(--s1); }
+.risk.undone { border: 2px solid var(--red); }
+.risk.undone::before { content: "\26A0"; color: var(--red); }
+.risk.know { border: 1px dashed var(--orange); }
+.risk.know::before { content: "i"; font-style: italic; font-family: serif; color: var(--orange); }
+.side { display: grid; gap: var(--s4); align-content: start; min-width: 0; }
+details.safely > summary { cursor: pointer; list-style-position: inside; }
+details.safely > summary h3 { display: inline; }
+details.safely ul { margin: var(--s2) 0 0; padding-left: var(--s4); display: grid; gap: var(--s2); font-size: 13px; line-height: 1.5; }
