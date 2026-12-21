@@ -1021,7 +1021,9 @@ export const trustedBase = async (
   signal: AbortSignal,
 ): Promise<{ image: string; note?: string }> => {
   const docker = (args: string[]) => run("docker", args, { idleMs: UP_QUIET_MS, signal });
-  const inspect = () => docker(["image", "inspect", "-f", "{{.Id}} {{.Config.User}}", image]);
+  // `with`: an image made by `docker import` has no User at all, and `.Config.User` fails.
+  const inspect = () =>
+    docker(["image", "inspect", "-f", "{{.Id}} {{with .Config}}{{.User}}{{end}}", image]);
   let seen = await inspect();
   // Not here yet: pulled now, as `up` would. One that cannot be is up's to say why.
   if (seen.code !== 0 && (await docker(["pull", image])).code === 0) seen = await inspect();
