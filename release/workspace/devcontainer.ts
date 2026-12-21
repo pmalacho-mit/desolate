@@ -1042,7 +1042,7 @@ export const trustedBase = async (
   if (!dockerfile)
     return {
       image,
-      note: `its image ${shown} has no trust store desolate can add the domain's CA to (Debian's, Ubuntu's, Alpine's or the RHEL family's), so a build step that fetches from a secret's host fails its certificate check: base it on one of those, or remove that secret`,
+      note: `its image ${shown} has no trust store desolate can add the domain's CA to (Debian's, Ubuntu's, Alpine's or the RHEL family's), so a build step that fetches from a secret's host fails its certificate check: base it on one of those, or make that fetch in postCreateCommand, which runs in the container that trusts the CA`,
     };
   const tag = trustTag(domain, ca, id, dockerfile, user);
   if ((await docker(["image", "inspect", "-f", "{{.Id}}", tag])).code === 0) return { image: tag };
