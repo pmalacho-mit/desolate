@@ -81,21 +81,6 @@ export const LOG_MOST = define<number | null>({
   why: "The most of an agent's output its log keeps, in MiB: past it the oldest is dropped, and the log says so. Unset, a twentieth of its workspace's disk.",
 });
 
-/** The flags of each `desolate agent` verb (host/cli.ts parses them with these). */
-export const FLAGS = {
-  start: { name: { type: "string" }, checkout: { type: "string" } },
-  attach: { name: { type: "string" } },
-  list: {},
-  log: {
-    name: { type: "string" },
-    all: { type: "boolean" },
-    lines: { type: "string" },
-    since: { type: "string" },
-    raw: { type: "boolean" },
-  },
-  stop: { name: { type: "string" }, kill: { type: "boolean" } },
-} as const;
-
 /** The most this process keeps of what the holder in the VM says (an answer, an error), as
  *  an exec's `maxBytes` or gathered from a stream: the VM is not trusted (an agent is root there), and
  *  what this process holds is bounded by what it is for. A holder's answer is a line of JSON,

@@ -1658,7 +1658,7 @@ declare namespace push {
  *  facts (every VM's state and ports, a few kilobytes each) or an issue's text (64 KiB,
  *  shared/issues.ts), and 256 KiB is four of the larger. */
 const BODY_BYTES = 256 * 1024;
-const body = (req: IncomingMessage): Promise<unknown> =>
+const body = (req: IncomingMessage, as: "json" | "text" = "json"): Promise<unknown> =>
   new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -1677,7 +1677,7 @@ const body = (req: IncomingMessage): Promise<unknown> =>
     req.on("end", () => {
       try {
         const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text ? JSON.parse(text) : {});
+        resolve(as === "text" ? text : text ? JSON.parse(text) : {});
       } catch (error) {
         reject(error as Error);
       }
@@ -1720,6 +1720,10 @@ const STATIC: Record<string, [string, string]> = {
   "/shown-text.js": ["../../shared/ui/shown-text.js", "text/javascript; charset=utf-8"],
   // An offered issue's preview: Markdown built as elements, never as HTML.
   "/markdown.js": ["../../shared/ui/markdown.js", "text/javascript; charset=utf-8"],
+  // Every desolate command, a form for each, and the command line it makes (shared/commands.ts).
+  "/commands": ["commands.html", "text/html; charset=utf-8"],
+  "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
+  "/commands.css": ["commands.css", "text/css; charset=utf-8"],
 };
 
 // The dashboard's sign-in codes, the last page of `desolate ui --open`'s chain
@@ -1862,6 +1866,26 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     );
   if (req.method === "GET" && url.pathname === "/state")
     return send(res, 200, "application/json; charset=utf-8", last || JSON.stringify(snapshot()));
+  // The Commands page: each command's JSON Schema, the search over them, and the command line a
+  // form makes. Text to copy only: none of these runs anything or reads the stack.
+  if (req.method === "GET" && url.pathname === "/commands.json") {
+    const { COMMANDS, jsonSchema } = await import("../shared/commands.ts");
+    return json(
+      res,
+      200,
+      COMMANDS.map((c) => jsonSchema(c.id)),
+    );
+  }
+  if (req.method === "GET" && url.pathname === "/commands/search") {
+    const { search } = await import("../shared/command-search.ts");
+    return json(res, 200, search(url.searchParams.get("q") ?? ""));
+  }
+  if (req.method === "POST" && url.pathname === "/commands/line") {
+    const { lineAsked } = await import("../shared/commands.ts");
+    // Its text, read as lineAsked reads it: a body that is not JSON is a bad request.
+    const [status, answer] = lineAsked((await body(req, "text")) as string);
+    return json(res, status, answer);
+  }
   if (req.method === "GET" && url.pathname === "/events") {
     res.writeHead(200, {
       "content-type": "text/event-stream",
