@@ -12,27 +12,6 @@ const STOP = new Set(
     " ",
   ),
 );
-/** Words a person uses for the same thing, said one way. */
-const SAME: Record<string, string> = {
-  delet: "remov",
-  rm: "remov",
-  eras: "remov",
-  creat: "new",
-  mak: "new",
-  view: "show",
-  see: "show",
-  display: "show",
-  bigger: "grow",
-  larger: "grow",
-  increas: "grow",
-  enlarg: "grow",
-  machin: "vm",
-  ram: "memory",
-  apikey: "key",
-  token: "key",
-  dotenv: "env",
-};
-
 /** A word's stem: enough of English's endings cut that a word and its forms meet (remove,
  *  removes, removed, removing). */
 export const stem = (word: string): string => {
@@ -72,8 +51,7 @@ export const terms = (text: string): string[] =>
     .replace(/\b(?:can't|cannot|can not|won't|don't|doesn't|isn't)\b/g, " not ")
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length > 1 && !STOP.has(w))
-    .map(stem)
-    .map((w) => SAME[w] ?? w);
+    .map(stem);
 
 /** Each command's terms, each with the weight of every field it is in: its words 4, its other
  *  names 3, its summary 2, its description and the names of its arguments and flags 1. */

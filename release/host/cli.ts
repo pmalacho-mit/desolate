@@ -71,7 +71,7 @@ const main = async (argv: string[]): Promise<number> => {
   if (verb === "help" && rest.length) {
     // `desolate help <words>`: the commands those words find (shared/command-search.ts).
     const { search } = await import("../shared/command-search.ts");
-    const found = search(rest.join(" "), 5);
+    const found = search(rest.join(" "), 3);
     if (!found.length)
       refuse(`no command matches '${rest.join(" ")}'`, "desolate help   (every command)");
     for (const id of found)

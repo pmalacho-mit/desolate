@@ -961,8 +961,8 @@ declare namespace parse {
     Throws<Invoke<typeof parse, [argv: ["up", "acme", "--name"]]>, "argument missing">,
   ];
   /** the words narrow it: --ttl is a secret's, not a domain's show; the control, the same flag
-   *  on `secret on`, is read. Words that fit no command keep every flag of the verb, for the
-   *  verb to refuse the words in its own way */
+   *  on `secret on`, is read. Words that fit no command (one it has not, or more than it
+   *  takes) keep every flag of the verb, for the verb to refuse the words in its own way */
   export type Narrows = [
     Expect<
       Invoke<
@@ -980,6 +980,11 @@ declare namespace parse {
       Invoke<typeof parse, [argv: ["domain", "acme", "secret", "on", "KEY", "--ttl", "30m"]]>,
       "=",
       { values: { ttl: "30m" }; positionals: ["acme", "secret", "on", "KEY"]; rest: null }
+    >,
+    Expect<
+      Invoke<typeof parse, [argv: ["domain", "acme", "show", "extra", "--ttl", "30m"]]>,
+      "=",
+      { values: { ttl: "30m" }; positionals: ["acme", "show", "extra"]; rest: null }
     >,
     Expect<
       Invoke<typeof parse, [argv: ["domain", "acme", "frob", "--ttl", "30m"]]>,
