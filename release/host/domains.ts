@@ -8,6 +8,7 @@ import { ANYWHERE_COST } from "./envfile.ts";
 import type { PlanRow } from "./envfile.ts";
 import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
+import { isSlug } from "../shared/names.ts";
 import { printable } from "../shared/text.ts";
 import { guest, paths } from "./paths.ts";
 import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
@@ -1400,7 +1401,7 @@ export const domainCommand = async (
       on: boolean;
       secondsLeft?: number;
     };
-    const usage = `desolate domain ${first} secret list | set <NAME> --hosts <host>[,...] --headers <header>[,...] (or --anywhere) | copy <NAME> --from <domain> | off <NAME> | on <NAME> [--ttl 30m] | rm <NAME> | show <NAME> | import <.env> [--dry-run] [--print-env | --in-place]`;
+    const usage = `desolate domain ${first} secret list | set <NAME> --hosts <host>[,...] --headers <header>[,...] (or --anywhere) | copy <NAME> --from <domain> | copy --all --from <domain> [--exclude <NAME>]... | off <NAME> | on <NAME> [--ttl 30m] | rm <NAME> | show <NAME> | import <.env> [--dry-run] [--print-env | --in-place]`;
     const left = (seconds: number) =>
       seconds >= 7200
         ? `${Math.round(seconds / 3600)} h`
@@ -1532,6 +1533,55 @@ export const domainCommand = async (
         );
       return out(value);
     }
+    const exclude = Array.isArray(values.exclude) ? values.exclude.map(String) : [];
+    if (action === "copy" && values.all === true) {
+      // desolate domain <d> secret copy --all --from <other> [--exclude <NAME>]...: every
+      // secret of another domain, values staying in the root, and the .env import's remembered
+      // choices, which are the Mac's. Whole or not at all: a name or a choice this domain has
+      // already is refused, before anything changes.
+      const usageAll = `desolate domain ${first} secret copy --all --from <domain> [--exclude <NAME>]...`;
+      const from = typeof values.from === "string" ? values.from : "";
+      if (name || !from)
+        refuse(
+          name
+            ? "--all copies every secret: name none, or --exclude it"
+            : "copy from which domain?",
+          usageAll,
+          EXIT.usage,
+        );
+      if (!isSlug(from) || from === first)
+        refuse(`'${from}' is not another domain`, usageAll, EXIT.usage);
+      const theirs = (await secretOps.list(from)) as Listed[];
+      const { choicesToCopy, rememberCopied } = await import("./env-import.ts");
+      const choices = choicesToCopy(from, first, exclude);
+      const applied = (await changeSecrets(first, "copy-all", { from, exclude })) as Listed[];
+      rememberCopied(first, choices);
+      await trustCa(first);
+      const copied = applied.filter(
+        (s) => !exclude.includes(s.name) && theirs.some((t) => t.name === s.name),
+      );
+      if (json) return out(JSON.stringify({ copied, choices: Object.keys(choices).sort() }));
+      out(
+        `copied ${copied.length} secret${copied.length === 1 ? "" : "s"} from ${from} to ${first}, inside the root (no value went anywhere else):`,
+      );
+      for (const s of copied)
+        out(
+          `  ${s.name}  ->  ${s.hosts.join(", ")}${s.headers ? `  (headers: ${s.headers.join(", ")})` : ""}${stateOf(s) === "on" ? "" : `  [${stateOf(s)}]`}`,
+        );
+      if (Object.keys(choices).length > 0)
+        out(
+          `and ${from}'s remembered .env import choices for ${Object.keys(choices).sort().join(", ")} (keys and hosts, never a value)`,
+        );
+      return out(
+        `A .env that names these secrets works in ${first}'s workspaces as it is: the names do not depend on the domain.`,
+      );
+    }
+    if (exclude.length > 0 || values.all === true)
+      refuse(
+        "--all and --exclude go with secret copy",
+        `desolate domain ${first} secret copy --all --from <domain> [--exclude <NAME>]...`,
+        EXIT.usage,
+      );
     if (action === "copy") {
       // desolate domain <d> secret copy <NAME> --from <other>: the value stays in the root.
       if (!name || typeof values.from !== "string")
