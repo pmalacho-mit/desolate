@@ -19,7 +19,9 @@
 //     in it is a listener in the VM, which is what the host's forwarder publishes;
 //   - the mirrors (read-only), the inbox (read-only), the outbox, desolate's own CLI and
 //     status script, the editor's server (read-only), and the trust store that holds the
-//     domain's CA.
+//     domain's CA;
+//   - in a domain with secrets, images that trust that CA in place of the ones its build
+//     starts from (trustingSpec), so the build's own fetches from a secret's host verify.
 // A compose spec gets the same, in its primary service (`service`), with two differences:
 //   - its network stays its own: the services find each other by name. Instead svcnet.ts
 //     runs in the primary service, and the VM's wsd mirrors each of its listeners, and each

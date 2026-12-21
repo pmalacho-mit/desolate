@@ -425,13 +425,16 @@ and a service on the Mac you name for its domain (below).
   1/256 of the root VM's disk (`DESOLATE_PROXY_AUDIT_MIB`), the oldest let go first.
 - **That CA is trusted in the VM and in the devcontainer** (the VM's bundle, and
   `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and
-  `GIT_SSL_CAINFO` pointed at it), **not in a container building an image.** So a build step
-  that talks to a secret's host (a private registry whose token is a desolate secret, used by
-  `npm install` in a Dockerfile or by a devcontainer feature) fails TLS. Do that install in
-  the devcontainer's `postCreateCommand` instead, which runs in the container that trusts it.
-  Trusting the CA in image builds too is v2 code ([`release/proxy/container/`](https://github.com/pmalacho-mit/desolate/tree/4f32c77/release/proxy/container)
-  at `4f32c77`), worth porting when
-  someone needs a private registry during a build, and not before.
+  `GIT_SSL_CAINFO` pointed at it), **and in the devcontainer's build.** In a domain with
+  secrets, each image the build starts from (the spec's `image`, each `FROM` of its
+  Dockerfile) is first made into one that adds the CA to its system store (Debian, Ubuntu,
+  Alpine, the RHEL family) and names it in `NODE_EXTRA_CA_CERTS`: a feature's install or a
+  `RUN` that fetches from a secret's host goes through the secrets proxy like everything else,
+  substituted and audited. The made image is named by the domain, its CA, the base and the
+  recipe, so a new CA (or another base) makes a new one, and the next start a new container.
+  A base with none of those stores is built from as it is, and the devcontainer's note says
+  so. A compose spec's images are built as they are: do a fetch from a secret's host in its
+  `postCreateCommand` instead, which runs in the container that trusts the CA.
 
 **Git in a workspace.** Ordinary git, with what a workspace cannot do handled for it. Each
 clone's `origin` is two small git remote helpers (`workspace/git-remote-desolate-mirror` and
