@@ -328,7 +328,8 @@ A project with a `.env` full of keys: `desolate domain you--app secret import pa
 --print-env > workspace.env` makes its API keys secrets and writes the `.env` the workspace
 uses, with their names (or **Import a .env** on the secrets page). A key it cannot place,
 such as a GitHub token, is left out of that `.env` unless you choose. The reference says what
-can be a secret and what cannot.
+can be a secret and what cannot. Another domain with the same repository takes every secret
+with `desolate domain <new> secret copy --all --from <old>`, and the same `.env` works there.
 
 then, for each task:
 
