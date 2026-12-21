@@ -509,6 +509,43 @@ describe("T2 phase 4: a domain's secrets", () => {
       `docker run --rm --entrypoint sh $(docker inspect -f '{{.Image}}' ${container}) -c 'cat /usr/local/share/ca-certificates/desolate-domain.crt; grep -rl PRIVATE /usr/local/share/ca-certificates /etc/ssl/certs; true'`,
     );
     assert.equal(image.stdout, inWs("built/w1", "cat /desolate/inbox/ca.pem").stdout);
+    // A Dockerfile: its bases get named build contexts, but for two it cannot be sure of,
+    // built as main builds them: one a FROM gives a platform, one a stage is named after
+    // (BuildKit would take the context in place of that stage, and skip its steps, so the
+    // later stage's check of the file it made would fail).
+    const spec = inWs(
+      "built/w1",
+      [
+        `docker tag ${IMAGE} devplat:1 && docker tag ${IMAGE} devbase`,
+        "cd $(jq -r .checkout /run/desolate/devcontainer.json)/.devcontainer",
+        `echo '{"build": {"dockerfile": "Dockerfile"}, "remoteUser": "dev"}' > devcontainer.json`,
+        "cat > Dockerfile <<'D'",
+        "FROM --platform=$BUILDPLATFORM devplat:1 AS plat",
+        "RUN touch /plat",
+        "FROM devbase AS devbase",
+        "RUN touch /made",
+        "FROM devbase AS checked",
+        "RUN test -f /made",
+        `FROM ${IMAGE}`,
+        "COPY --from=plat /plat /plat",
+        "COPY --from=checked /made /made",
+        "RUN curl -sS -m 20 https://api.example.test/dockerfile -H 'Authorization: Bearer MYAPP-API-KEY' > /etc/fetched-in-the-build",
+        "D",
+      ].join("\n"),
+    );
+    assert.equal(spec.code, 0, spec.stderr);
+    assert.equal(stack.quiet("stop", "built/w1").code, 0);
+    const rebuilt = stack.quiet("start", "built/w1");
+    assert.match(
+      rebuilt.stdout,
+      /^  devcontainer up \([^)]*, user dev\); note: its base devplat:1 is built as it is, without the domain's CA \(a FROM of it names a platform\).*; its base devbase is built as it is, without the domain's CA \(a stage has its name\)/m,
+      `${rebuilt.stdout}${inWs("built/w1", "tail -c 3000 ~/.desolate-devcontainer/up.log").stdout}`,
+    );
+    assert.equal(
+      inWs("built/w1", `docker exec ${container} cat /etc/fetched-in-the-build`).stdout.trim(),
+      "upstream https host=api.example.test path=/dockerfile",
+    );
+    assert.equal(last().authorization, `Bearer ${VALUE}`, "its RUN's fetch was substituted");
     assert.equal(stack.quiet("rm", "built/w1").code, 0);
   });
 
