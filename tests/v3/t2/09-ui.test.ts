@@ -328,6 +328,7 @@ describe("T2 section 4.8: the root UI", () => {
       ["GET", "/"],
       ["GET", "/state"],
       ["GET", "/events"],
+      ["GET", "/monitor/events"],
       ["GET", "/ui.js"],
       ["GET", "/diff?domain=web&repo=acme%2Fapp&branch=x"],
       ["POST", "/action"],
@@ -368,7 +369,12 @@ describe("T2 section 4.8: the root UI", () => {
     // The cookie alone (what a program on another port of this name is sent): the page and
     // its scripts, which hold nothing, and nothing else.
     assert.equal((await http("GET", "/", { key: null })).status, 200, "the page, by the cookie");
-    for (const target of ["/state", "/events", "/diff?domain=web&repo=acme%2Fapp&branch=x"])
+    for (const target of [
+      "/state",
+      "/events",
+      "/monitor/events",
+      "/diff?domain=web&repo=acme%2Fapp&branch=x",
+    ])
       assert.equal(
         (await http("GET", target, { key: null })).status,
         401,

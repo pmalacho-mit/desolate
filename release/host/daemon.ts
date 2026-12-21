@@ -47,6 +47,7 @@ import {
   ROOT_UI,
 } from "../shared/names.ts";
 import { handler as approvePage } from "./approve-web.ts";
+import { askOnce, macUse, monitor } from "./monitor.ts";
 import { signClicked } from "./approver.ts";
 import { codeOf, DAEMON_LOCK, LOG, PIDFILE, SOCKET } from "./daemon-client.ts";
 import { secretOps } from "./domains.ts";
@@ -3202,6 +3203,26 @@ const serving = async () => {
   };
   void collect();
 
+  // The monitor page's rounds (host/monitor.ts), taken only while the root's state says a
+  // monitor page is open, so they start and stop with the next state below.
+  const monitoring = monitor({
+    running: async () =>
+      (await b.list())
+        .filter((vm) => vm.status === "running")
+        .map((vm) => {
+          const entry = entries.get(vm.name);
+          return {
+            vm: vm.name,
+            domain: entry?.domain ?? null,
+            workspace: entry?.workspace ?? null,
+            asks: entry !== undefined,
+          };
+        }),
+    ask: (vm) => askOnce(() => dial(vm, WSD_SOCKET), "processes", WSD_MOST),
+    mac: macUse(),
+    send: (round) => toState.ask("monitor", round),
+    log,
+  });
   // `desolate events`: the root's state, as it changes (its word: events.ts).
   const followState = async () => {
     let tag = "";
@@ -3209,6 +3230,7 @@ const serving = async () => {
     for (let failures = 0; ;) {
       try {
         const { tag: next, state } = await toState.ask("state", { since: tag }, 70_000);
+        monitoring.want((state.monitors ?? 0) > 0);
         // The first state is where things stand, not news.
         if (before) for (const e of stateEvents(before, state)) events.publish(e);
         // A dashboard opened: each workspace's daemon is asked to look now (its watch line
@@ -3223,6 +3245,8 @@ const serving = async () => {
         await sleep(250);
         failures = 0;
       } catch {
+        // A root not answering has no monitor page open on it.
+        monitoring.want(false);
         await again(++failures);
       }
     }

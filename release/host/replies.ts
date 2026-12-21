@@ -1247,7 +1247,8 @@ const record = <K extends string, F extends Fields = {}>(keys: K[], parts?: F) =
 const records = <K extends string, F extends Fields = {}>(keys: K[], parts?: F) =>
   maybe(list(record(keys, parts)));
 /** The root's state as `desolate events` reads it (shared/events.ts stateEvents), and how many
- *  dashboards were opened (each asks every workspace's daemon for a look). An offer's `now` is
+ *  dashboards were opened (each asks every workspace's daemon for a look), and how many monitor
+ *  pages are open (the host samples its VMs while one is: host/monitor.ts). An offer's `now` is
  *  the commit its branch is at now (the approval page names only one still there). */
 const rootState = shape({
   offers: records(["domain", "workspace", "repo", "branch", "commit", "now"]),
@@ -1263,6 +1264,7 @@ const rootState = shape({
     }),
   }),
   lookAsked: maybe(count),
+  monitors: maybe(count),
 });
 
 /** Every operation the Mac asks of the root, and what it takes of the answer. */
@@ -1459,6 +1461,7 @@ const REPLIES = {
   // said back with, as the service makes one. One whose id is not is left out.
   "stated.facts": ignored,
   "stated.nudge": ignored,
+  "stated.monitor": ignored,
   "stated.signin": ignored,
   "stated.progress": ignored,
   "stated.state": of(shape({ tag: matching(/^[0-9a-f]{16}$/), state: rootState })),

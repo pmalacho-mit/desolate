@@ -92,6 +92,14 @@ shell when a push waits: `git push`, then Approve, in one tab. Only the git term
 origin may frame it; there the pointer over the frame counts as your attention, and in Chrome
 Approve arms only while the browser reports the button visible and uncovered.
 
+**The monitor** (the dashboard's **Monitor**, `/monitor`): Activity Monitor for the running
+VMs. A VM's CPU (of one core, over 3 s) and memory on the Mac are the Mac's `ps`; a workspace's
+memory, disk and processes (in the VM or a container) are its own `/proc`, with any argument
+that looks like a credential shown as `•••`. Below, every domain's proxy log as it is written:
+time, workspace, verdict, host and port, the names of the secrets sent (never a path, a query
+or a value), filtered or highlighted by domain, workspace or verdict. Nothing is sampled
+unless a monitor tab is open and shown. The page only reads.
+
 **After a push: its pull request, and noticing the merge.** A branch offered with
 `desolate offer --base <branch>` is for that branch; otherwise for the repository's default.
 When its push lands, desolate gives GitHub's page for opening the pull request, filled in:

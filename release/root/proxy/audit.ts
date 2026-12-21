@@ -143,27 +143,41 @@ export const auditWriter = (dir: string, budget: number) => {
 
 /** Each line of the log in `dir`, oldest first, read as a stream: as much of it is held as
  *  one line, never the whole log. A line that is not JSON, or is over AUDIT_LINE_BYTES, is
- *  not one a proxy wrote, and is skipped. */
-export async function* auditLines(dir: string): AsyncGenerator<Record<string, unknown>> {
-  for (const name of auditFiles(dir)) {
+ *  not one a proxy wrote, and is skipped.
+ *
+ *  `from`, to follow the log (the monitor page, root/monitor.ts): only what is after it, the
+ *  file it names and a byte in it (the line it is inside of skipped), and it is moved past
+ *  each whole line read. A last line with no newline yet is being written, and is left for
+ *  the next read. A file no longer there was let go: the series is read from its oldest. */
+export async function* auditLines(
+  dir: string,
+  from?: { name: string; at: number },
+): AsyncGenerator<Record<string, unknown>> {
+  const names = auditFiles(dir);
+  for (const name of names.slice(from ? Math.max(0, names.indexOf(from.name)) : 0)) {
     // The directory is the domain's proxies': a plain file there, as long as it was when
     // opened, and never one a link leads to or a FIFO that would hold the read.
     let stream: fs.ReadStream;
+    let start = 0;
     try {
       const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
       const fd = fs.openSync(path.join(dir, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
       const info = fs.fstatSync(fd);
-      if (!info.isFile() || info.size === 0) {
+      const after = from?.name === name && from.at <= info.size ? from.at : 0;
+      // From the byte before it: when that is a newline, only it is skipped.
+      start = Math.max(0, after - 1);
+      if (from) [from.name, from.at] = [name, after];
+      if (!info.isFile() || info.size <= start) {
         fs.closeSync(fd);
         continue;
       }
-      stream = fs.createReadStream("", { fd, end: info.size - 1 });
+      stream = fs.createReadStream("", { fd, start, end: info.size - 1 });
     } catch {
       continue;
     }
     let pending: Buffer[] = [];
     let held = 0;
-    let skipping = false;
+    let skipping = start > 0;
     const parse = (bytes: Buffer) => {
       try {
         const entry = JSON.parse(bytes.toString("utf8")) as unknown;
@@ -175,9 +189,11 @@ export async function* auditLines(dir: string): AsyncGenerator<Record<string, un
       }
     };
     try {
+      let base = start;
       for await (const chunk of stream as AsyncIterable<Buffer>) {
         let at = 0;
         for (let end = chunk.indexOf(10, at); end !== -1; end = chunk.indexOf(10, at)) {
+          if (from) from.at = base + end + 1;
           if (!skipping && held + end - at <= AUDIT_LINE_BYTES) {
             const entry = parse(Buffer.concat([...pending, chunk.subarray(at, end)]));
             if (entry) yield entry;
@@ -187,6 +203,7 @@ export async function* auditLines(dir: string): AsyncGenerator<Record<string, un
           skipping = false;
           at = end + 1;
         }
+        base += chunk.length;
         if (skipping) continue;
         held += chunk.length - at;
         if (held > AUDIT_LINE_BYTES) {
@@ -194,7 +211,7 @@ export async function* auditLines(dir: string): AsyncGenerator<Record<string, un
           skipping = true;
         } else pending.push(chunk.subarray(at));
       }
-      if (!skipping && held > 0) {
+      if (!from && !skipping && held > 0) {
         const entry = parse(Buffer.concat(pending));
         if (entry) yield entry;
       }
