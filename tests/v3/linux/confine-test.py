@@ -620,7 +620,8 @@ def main():
     # Lima's environment in the namespace, and the virtiofsd it finds there, beside what the
     # same variables lead it to outside.
     own = {"HOME": os.path.join(t, "home"), "LIMA_HOME": os.path.dirname(vm), "XDG_CACHE_HOME": t,
-           f"QEMU_SYSTEM_{arch.upper()}": f"/run/desolate/bin/qemu-system-{arch}", "PATH": f"/run/desolate/bin:{os.environ['PATH']}"}
+           f"QEMU_SYSTEM_{arch.upper()}": f"/run/desolate/bin/qemu-system-{arch}", "PATH": f"/run/desolate/bin:{os.environ['PATH']}",
+           "LC_CTYPE": "C.UTF-8"}
     check(runs["env"] == own, f"Lima's environment is exactly the namespace's own: no TMPDIR, XDG_, QEMU_ or desolate's ({runs['env']})")
     check("DESOLATE_TEST_CANARY" in plain_env, f"control: the stand-in run as it is sees the variable desolate was given ({plain_env})")
     for run in ("ro", "rw", "qemu", "img"):

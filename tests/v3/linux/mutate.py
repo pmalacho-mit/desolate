@@ -7,7 +7,7 @@ F = sys.argv[2] if len(sys.argv) > 2 else "release/host/vm/confine.py"
 M = {
     "uring-allowed": [("**{nr: ENOSYS for nr in IO_URING}, ", "")],
     "lima-env-passed": [('    env = {**cfg["env"], "PATH"', '    env = {**os.environ, **cfg["env"], "PATH"')],
-    "jail-env-passed": [('json.dumps(plan), "--"] + cmd, {})', 'json.dumps(plan), "--"] + cmd, os.environ)')],
+    "jail-env-passed": [("    os.execve(cmd[0], cmd, {})", "    os.execve(cmd[0], cmd, os.environ)")],
     "writable-keeps": [("                syscall(MOUNT_SETATTR, ", "                0 and syscall(MOUNT_SETATTR, ")],
     "qemu-img-unjailed": [(', ("qemu-img", "qemu-img", img_real)]', "]")],
     "virtiofsd-not-watched": [('    exit_as(watched(lambda: jail("virtiofsd", vm, plan, out), [s.detach(), fd], agent))',

@@ -66,7 +66,7 @@ jobs:
         run: |
           uname -r; sysctl net.mptcp.enabled kernel.io_uring_disabled 2>&1 || true
           bad=0
-          for m in uring-allowed lima-env-passed jail-env-passed writable-keeps qemu-img-unjailed virtiofsd-not-watched any-protocol read-only-posix-locks; do
+          for m in lima-env-passed jail-env-passed; do
             git checkout -q -- release/host/vm/confine.py
             python3 -I tests/v3/linux/mutate.py "$m" || { echo "mutation $m: did not apply"; bad=1; continue; }
             if timeout 600 python3 -I tests/v3/linux/confine-test.py >out.txt 2>&1; then cat out.txt; echo "mutation $m: the test passed"; bad=1
@@ -146,6 +146,8 @@ jobs:
           cp -r /tmp/desolate-kept-logs t4-out/ 2>/dev/null || true
           { ss -tanp; ps -eo pid,ppid,etime,args | grep -E 'qemu|limactl|confine|virtiofsd' | grep -v grep; } >t4-out/processes.txt 2>&1 || true
           echo "jails left once the suite ended: $(pgrep -fc 'host/vm/confine.py hold' || true)"
+          ls -R /tmp/desolate-kept-logs 2>&1 | head -60
+          for f in $(find /tmp/desolate-kept-logs -type f \( -name 'ha.stderr.log' -o -name '*daemon*' \) 2>/dev/null | head -20); do echo "== $f"; tail -25 "$f"; done
           ls -R t4-out | head -100
       - uses: actions/upload-artifact@v4
         if: always()

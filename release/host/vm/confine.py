@@ -316,10 +316,11 @@ def enter(vm, cmd):
     # tokens): what Lima 2.3.0 reads that leads to a QEMU, a virtiofsd or their files, set to
     # what this namespace holds, every path as it really is ($HOME: the vhost-user files and
     # the firmware; $XDG_CACHE_HOME: the images; $LIMA_HOME); $PATH, by which it finds limactl,
-    # ssh and qemu-img, this folder's first. Of the others it reads, none is needed (its debug
-    # and deprecated settings, an editor, a pager, a GitHub token for templates).
+    # ssh and qemu-img, this folder's first; and LC_CTYPE, which Python sets to this itself in
+    # a C locale (measured). Of the others it reads, none is needed (its debug and deprecated
+    # settings, an editor, a pager, a GitHub token for templates).
     env = {**cfg["env"], "PATH": f"{RUN}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}",
-           f"QEMU_SYSTEM_{ARCH.upper()}": f"{RUN}/bin/qemu-system-{ARCH}"}
+           f"QEMU_SYSTEM_{ARCH.upper()}": f"{RUN}/bin/qemu-system-{ARCH}", "LC_CTYPE": "C.UTF-8"}
     if "DESOLATE_SSH_FD" in os.environ:
         env["DESOLATE_SSH_FD"] = os.environ["DESOLATE_SSH_FD"]
     drop = ["/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--"]
@@ -401,13 +402,12 @@ def run(cmd):
 def jail(kind, vm, plan, cmd):
     """cmd in a jail of its own (`hold`): a user, mount and pid namespace made by the launcher,
     whose child ends when the launcher does (--kill-child), and with it everything in the jail;
-    and but for a VM's QEMU, whose network is the VM's, a network namespace of its own. With no
-    environment: nothing of Lima's or desolate's reaches it."""
+    and but for a VM's QEMU, whose network is the VM's, a network namespace of its own."""
     launcher = load(RUN)["launcher"]
     ns = [launcher, "--user", "--map-current-user", "--mount", "--pid", "--fork", "--kill-child", "--keep-caps"]
     if plan["net"] == NO_NET:
         ns.insert(-1, "--net")
-    os.execve(launcher, ns + ["--", sys.executable, "-I", HERE, "hold", kind, vm, json.dumps(plan), "--"] + cmd, {})
+    os.execv(launcher, ns + ["--", sys.executable, "-I", HERE, "hold", kind, vm, json.dumps(plan), "--"] + cmd)
 
 
 def watched(start, given, agent=None):
@@ -443,7 +443,8 @@ def exit_as(code):
 
 def hold(kind, vm, plan, cmd):
     """In the jail, as its pid 1, with the capabilities of its own user namespace: a new root
-    holding only what `kind` needs, then no capabilities, Landlock, seccomp, and cmd.
+    holding only what `kind` needs, then no capabilities, Landlock, seccomp, and cmd, with no
+    environment.
 
     Each: /usr and /etc to read and run, /sys to read, a /proc of the jail's own processes,
     /dev with null, zero, random and urandom, a private /dev/pts, and the files `plan` names
@@ -536,7 +537,7 @@ def hold(kind, vm, plan, cmd):
         seccomp({**{nr: EROFS for nr in METADATA}, NR["flock"]: EPERM}, IOCTLS, LOCKS)
     else:
         seccomp({})
-    os.execv(cmd[0], cmd)
+    os.execve(cmd[0], cmd, {})  # no environment: nothing of Lima's or desolate's
 
 
 def same(share):
