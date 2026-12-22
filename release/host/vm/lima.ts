@@ -38,7 +38,15 @@ import { INSTANCE, paths, RELEASE_DIR } from "../paths.ts";
 import { runStreamed } from "./stream.ts";
 import { socatAddress } from "./types.ts";
 import { shareRefused } from "./shares.ts";
-import { confineJson, endOf, hostPlaces, linuxNeeds, runsConfined, HELPER } from "./linux.ts";
+import {
+  confineJson,
+  endOf,
+  hostPlaces,
+  jailedPid,
+  linuxNeeds,
+  runsConfined,
+  HELPER,
+} from "./linux.ts";
 import type { Backend, Check, ExecOptions, VmInfo, VmSpec, VmStatus } from "./types.ts";
 import type {
   Call,
@@ -123,8 +131,10 @@ type Confinement = {
   /** What the start says when a share changed after desolate's check. */
   swapSays: string;
   link: (m: Meta) => { guest: string; hostPort?: number; token?: string };
-  /** The pid file of the process that holds a VM's ssh port on this host's 127.0.0.1. */
+  /** The pid file of the process that holds a VM's ssh port on this host's 127.0.0.1, and
+   *  where the pid it names leads to that process (Linux: QEMU, in its jail). */
   sshHolder: (egress?: string) => string;
+  sshPid?: (pid: string, egress?: string) => string;
   lsof: string;
   /** doctor and bootstrap: what it needs of this machine. */
   needs: () => Promise<Check[]>;
@@ -2314,6 +2324,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
           // With no egress, the helper's bridge holds it, outside the VM's network namespace;
           // with egress, QEMU's own forward.
           sshHolder: (egress) => (egress === "none" ? "bridge.pid" : "qemu.pid"),
+          sshPid: (pid, egress) => (egress === "none" ? pid : jailedPid(pid)),
           lsof: "/usr/bin/lsof",
           needs: linuxNeeds,
           endOf,
@@ -2449,10 +2460,12 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   const notItself = async (name: string): Promise<string | null> => {
     const port = sshPortOf(name);
     if (port === null) return `${name}'s ssh.config names no port on 127.0.0.1`;
-    const holder = confinement.sshHolder(meta(name)?.spec.egress);
+    const egress = meta(name)?.spec.egress;
+    const holder = confinement.sshHolder(egress);
     let pid = "";
     try {
       pid = fs.readFileSync(path.join(LIMA_HOME, name, holder), "utf8").trim();
+      pid = confinement.sshPid?.(pid, egress) ?? pid;
     } catch {
       /* said below */
     }

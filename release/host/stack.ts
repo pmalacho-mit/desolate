@@ -40,10 +40,13 @@ export const useBackend = (b: Backend) => {
   loaded = b;
 };
 
-/** Which backend this invocation uses: vz, the one there is, unless a test run loaded its
- *  stand-in into this very command (section 13.2). `fake` is never a default, and no
- *  variable or setting selects it, so a stack cannot quietly be the unisolated kind. */
-export const backendKind = (testsLoaded = loaded?.kind): Config["backend"] => {
+/** Which backend this invocation uses: Lima's, vz on a Mac and qemu on Linux, unless a test
+ *  run loaded its stand-in into this very command (section 13.2). `fake` is never a default,
+ *  and no variable or setting selects it, so a stack cannot quietly be the unisolated kind. */
+export const backendKind = (
+  testsLoaded = loaded?.kind,
+  platform: string = process.platform,
+): Config["backend"] => {
   const stored = config()?.backend;
   if (stored === "fake" && testsLoaded !== "fake")
     refuse(
@@ -55,12 +58,12 @@ export const backendKind = (testsLoaded = loaded?.kind): Config["backend"] => {
       `the tests' fake backend is loaded, but this stack was bootstrapped on ${stored}`,
       "unset NODE_OPTIONS",
     );
-  return testsLoaded === "fake" ? "fake" : "vz";
+  return testsLoaded === "fake" ? "fake" : platform === "darwin" ? "vz" : "qemu";
 };
 
 declare namespace backendKind {
   /** the fake backend (no isolation at all) only when a test run loaded it into this command;
-   *  the control: vz, whatever DESOLATE_BACKEND (no longer read) says */
+   *  the controls: vz on a Mac whatever DESOLATE_BACKEND (no longer read) says, qemu on Linux */
   export type FakeOnlyLoaded = [
     Given<
       [Invoke<typeof emptyHome>],
@@ -68,7 +71,11 @@ declare namespace backendKind {
     >,
     Given<
       [Invoke<typeof emptyHome>, Invoke<typeof setEnv, [name: "DESOLATE_BACKEND", value: "fake"]>],
-      Expect<Invoke<typeof backendKind>, "=", "vz">
+      Expect<Invoke<typeof backendKind, [testsLoaded: undefined, platform: "darwin"]>, "=", "vz">
+    >,
+    Given<
+      [Invoke<typeof emptyHome>],
+      Expect<Invoke<typeof backendKind, [testsLoaded: undefined, platform: "linux"]>, "=", "qemu">
     >,
     Given<
       [

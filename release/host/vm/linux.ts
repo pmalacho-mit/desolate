@@ -10,7 +10,7 @@ import { run } from "../../shared/run.ts";
 import { printable } from "../../shared/text.ts";
 import { paths, RELEASE_DIR } from "../paths.ts";
 import type { Check } from "./types.ts";
-import type { Expect, Invoke } from "../../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Invoke, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 
 /** A root-owned copy of util-linux's unshare, which Ubuntu's AppArmor profile lets make user
  *  namespaces: since 24.04 Ubuntu refuses them to every other unprivileged program (measured:
@@ -109,52 +109,117 @@ declare namespace confineJson {
 }
 
 /** Where a VM's confine.json is to say that its processes see their folders: the homes it
- *  hides, Lima's image cache and the release, as they really are. */
+ *  hides and the release, as they really are, and Lima's image cache where Lima looks for it
+ *  (Go's os.UserCacheDir, then lima), which the helper follows to the folder it is. */
 export const hostPlaces = () => {
   const real = (p: string) => fs.realpathSync.native(p);
-  const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
   return {
     hide: [...new Set([real(os.homedir()), real(paths.home)])],
-    cache: path.join(fs.existsSync(cache) ? real(cache) : cache, "lima"),
+    cache: path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "lima"),
     release: real(RELEASE_DIR),
   };
 };
 
-/** Whether a running VM's QEMU (its qemu.pid) runs as the helper starts it: in a mount
- *  namespace not this process's, with no egress in a network namespace not this one's either,
- *  and with no_new_privs, which Landlock sets. null: the kernel could not be asked. A VM that
- *  Lima itself started shares this process's namespaces. */
+/** A VM's QEMU, from the pid Lima keeps (qemu.pid): the helper's wrapper, whose one child is
+ *  the launcher of QEMU's jail, whose one child is QEMU. "" if it is not so. */
+export const jailedPid = (pid: string): string => {
+  for (let hop = 0; hop < 2 && /^[1-9][0-9]*$/.test(pid); hop++) {
+    const children = fs
+      .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
+      .split(" ")
+      .filter(Boolean);
+    pid = children.length === 1 ? children[0]! : "";
+  }
+  return /^[1-9][0-9]*$/.test(pid) ? pid : "";
+};
+
+/** Whether a running VM's QEMU runs as the helper starts it: in a jail whose mount and pid
+ *  namespaces are not this process's, with no egress in a network namespace not this one's
+ *  either, under no_new_privs (which Landlock sets) and a seccomp filter. null: the kernel
+ *  could not be asked. A VM that Lima itself started has no such chain of processes. */
 export const runsConfined = (dir: string, egress: "open" | "none"): boolean | null => {
   try {
-    const pid = fs.readFileSync(path.join(dir, "qemu.pid"), "utf8").trim();
-    if (!/^[1-9][0-9]*$/.test(pid)) return false;
+    const pid = jailedPid(fs.readFileSync(path.join(dir, "qemu.pid"), "utf8").trim());
+    if (!pid) return false;
     const ns = (of: string, kind: string) => fs.readlinkSync(`/proc/${of}/ns/${kind}`);
-    if (ns(pid, "mnt") === ns("self", "mnt")) return false;
-    if (egress === "none" && ns(pid, "net") === ns("self", "net")) return false;
-    return /^NoNewPrivs:\s*1$/m.test(fs.readFileSync(`/proc/${pid}/status`, "utf8"));
+    for (const kind of egress === "none" ? ["mnt", "pid", "net"] : ["mnt", "pid"])
+      if (ns(pid, kind) === ns("self", kind)) return false;
+    const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+    return /^NoNewPrivs:\s*1$/m.test(status) && /^Seccomp:\s*2$/m.test(status);
   } catch {
     return null;
   }
 };
 
-/** What waits until every process of a VM has ended: each one naming a file in its folder
- *  (QEMU its pid file, each virtiofsd its socket). Lima's delete kills QEMU and the host
- *  agent; the virtiofsd end a moment after (measured: still there as destroy returned). */
-export const endOf = (dir: string): (() => Promise<unknown>) => {
-  const named = (pid: string) => {
-    try {
-      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(`${dir}/`);
-    } catch {
-      return false;
-    }
-  };
-  return async () => {
-    const pids = fs.readdirSync("/proc").filter((p) => /^[0-9]+$/.test(p) && named(p));
-    return (
-      pids.length && run("/usr/bin/python3", ["-I", HELPER, "wait", ...pids], { timeoutMs: 30_000 })
-    );
-  };
-};
+/** What waits until every jail of a VM has ended (confine.py, `wait`): Lima's delete kills
+ *  QEMU's; each virtiofsd's ends a moment after (measured: still there as destroy returned). */
+export const endOf =
+  (dir: string): (() => Promise<unknown>) =>
+  () =>
+    run("/usr/bin/python3", ["-I", HELPER, "wait", dir], { timeoutMs: 30_000 });
+
+/** doctor's words for the Landlock ABI the helper found (0: none; null: it did not answer).
+ *  ABI 6 (Linux 6.12) is needed: from it a ruleset also keeps a VM's QEMU and virtiofsd from
+ *  signalling any process outside their jail and from reaching an abstract unix socket, which
+ *  the root VM's, in this host's network namespace, could otherwise. */
+export const landlockCheck = (abi: number | null): Check => ({
+  name: "Landlock (holds each VM's QEMU and virtiofsd to what they need)",
+  ok: abi !== null && abi >= 6,
+  detail:
+    abi === null
+      ? `/usr/bin/python3 -I ${HELPER} check did not answer`
+      : abi === 0
+        ? "this kernel has no Landlock (ABI 6 or newer needed, Linux 6.12)"
+        : abi < 6
+          ? `ABI ${abi}: too old to keep a VM's QEMU from signalling this user's processes or reaching their abstract sockets (ABI 6 or newer needed, Linux 6.12)`
+          : `ABI ${abi}: files, signals and abstract sockets`,
+  fix: "a Linux kernel 6.12 or newer with Landlock on (Ubuntu 24.04: sudo apt-get install linux-generic-hwe-24.04, then reboot), and python3",
+});
+
+declare namespace landlockCheck {
+  /** 6 and newer hold; Ubuntu 24.04's own 6.8 (ABI 4) and 5 are refused in words, as is a
+   *  kernel without it and a helper that did not answer */
+  export type Abi = Table<
+    typeof landlockCheck,
+    [
+      [
+        args: [abi: 8],
+        condition: "matches",
+        expected: { ok: true; detail: "ABI 8: files, signals and abstract sockets" },
+      ],
+      [
+        args: [abi: 6],
+        condition: "matches",
+        expected: { ok: true; detail: "ABI 6: files, signals and abstract sockets" },
+      ],
+      [
+        args: [abi: 5],
+        condition: "matches",
+        expected: {
+          ok: false;
+          detail: "ABI 5: too old to keep a VM's QEMU from signalling this user's processes or reaching their abstract sockets (ABI 6 or newer needed, Linux 6.12)";
+        },
+      ],
+      [
+        args: [abi: 4],
+        condition: "matches",
+        expected: {
+          ok: false;
+          detail: "ABI 4: too old to keep a VM's QEMU from signalling this user's processes or reaching their abstract sockets (ABI 6 or newer needed, Linux 6.12)";
+        },
+      ],
+      [
+        args: [abi: 0],
+        condition: "matches",
+        expected: {
+          ok: false;
+          detail: "this kernel has no Landlock (ABI 6 or newer needed, Linux 6.12)";
+        },
+      ],
+      [args: [abi: null], condition: "matches", expected: { ok: false }],
+    ]
+  >;
+}
 
 /** doctor and bootstrap: what this confinement needs of the machine, each said with the
  *  command that gives it. */
@@ -174,7 +239,7 @@ export const linuxNeeds = async (): Promise<Check[]> => {
   }
   const ns = await run(
     NS_LAUNCHER,
-    ["--user", "--map-current-user", "--mount", "--net", "--", "/bin/true"],
+    ["--user", "--map-current-user", "--mount", "--pid", "--fork", "--net", "--", "/bin/true"],
     { timeoutMs: 30_000 },
   );
   const abi = said.abi ?? 0;
@@ -195,21 +260,13 @@ export const linuxNeeds = async (): Promise<Check[]> => {
       detail: `${said.qemu ?? "no qemu-system on PATH"}; ${said.virtiofsd ?? "no virtiofsd named in /usr/share/qemu/vhost-user"}`,
       fix: `sudo apt-get install --no-install-recommends ${packages} qemu-utils ipxe-qemu virtiofsd`,
     },
-    {
-      name: "Landlock (holds each VM's QEMU and virtiofsd to its own folder and shares)",
-      ok: abi >= 3,
-      detail:
-        asked.code === 0
-          ? `ABI ${abi} (3 or newer needed)`
-          : `/usr/bin/python3 -I ${HELPER} check did not answer`,
-      fix: "a Linux kernel with Landlock on, 6.2 or newer (Ubuntu 24.04's), and python3",
-    },
+    landlockCheck(asked.code === 0 ? abi : null),
     {
       name: "namespace launcher (each VM in namespaces of its own)",
       ok: ns.code === 0,
       detail:
         ns.code === 0
-          ? `${NS_LAUNCHER} makes user, mount and network namespaces`
+          ? `${NS_LAUNCHER} makes user, mount, pid and network namespaces`
           : `${NS_LAUNCHER} could not make them: ${printable((ns.stderr || "not there").trim(), 200)}`,
       fix: ADMIN_STEP,
     },

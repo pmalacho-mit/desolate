@@ -281,41 +281,72 @@ PY`,
     });
 
     it(
-      "T4 on Linux, a VM's processes see their own folders and nothing else of either home: not desolate's daemon socket, not the root VM's folder",
+      "T4 on Linux, a VM's QEMU and each virtiofsd see only what they need: not the VM's own Lima files, not desolate's daemon socket, not the root VM's folder, not another share",
       {
         skip:
           process.platform === "linux"
             ? false
-            : "Linux's mount namespace (the Mac's VMs are held by their profile)",
+            : "Linux's jails (the Mac's VMs are held by their profile)",
       },
       () => {
         // Landlock does not govern a pathname unix socket (measured: under its rules alone the
-        // user's systemd ran a command, and Docker's socket answered), so the VM's processes
-        // run in a mount namespace where both homes are empty but for what Lima needs.
+        // user's systemd ran a command, and Docker's socket answered), and QEMU's files in the
+        // VM's folder are read by Lima and desolate later, so each runs in a root of its own
+        // made of what it needs (host/vm/confine.py, `hold`).
         const vm = vmOf("a/w1");
-        const pid = fs.readFileSync(path.join(stack.home, "lima", vm, "qemu.pid"), "utf8").trim();
-        const seen = (p: string) => fs.existsSync(path.join(`/proc/${pid}/root`, p));
-        const theirs = [
-          path.join(stack.home, "lima", vm, "ha.sock"),
-          path.join(stack.home, "domains/a/repos"),
-        ];
+        const dir = path.join(stack.home, "lima", vm);
+        const children = (pid: string) =>
+          fs.readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").split(" ").filter(Boolean);
+        // QEMU: the one child of the launcher, the one child of the wrapper Lima holds.
+        let qemu = fs.readFileSync(path.join(dir, "qemu.pid"), "utf8").trim();
+        for (let hop = 0; hop < 2; hop++) qemu = children(qemu)[0]!;
+        // Each share's virtiofsd: the child of a launcher that holds a virtiofsd for this VM.
+        const virtiofsds = fs
+          .readdirSync("/proc")
+          .filter((pid) => /^\d+$/.test(pid))
+          .filter((pid) => {
+            try {
+              const argv = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+              const at = argv.indexOf("hold");
+              return at > 0 && argv[at + 1] === "virtiofsd" && argv[at + 2] === dir;
+            } catch {
+              return false;
+            }
+          })
+          .map((pid) => children(pid)[0]!);
+        const seen = (pid: string, p: string) => fs.existsSync(path.join(`/proc/${pid}/root`, p));
+        // The VM's shares, as desolate wrote them for its start.
+        const shares = (
+          JSON.parse(fs.readFileSync(path.join(dir, "confine.json"), "utf8")) as {
+            shares: { path: string }[];
+          }
+        ).shares.map((share) => share.path);
         const not = [
+          path.join(dir, "ssh.config"),
+          path.join(dir, "desolate.json"),
+          path.join(dir, "lima.yaml"),
+          path.join(dir, "ha.sock"),
           path.join(stack.home, "state", "daemon.sock"),
           path.join(stack.home, "lima", `dsl-${stack.instance}-root`),
           path.join(os.homedir(), ".bashrc"),
+          "/var/tmp",
         ].filter((p) => fs.existsSync(p));
         assert.ok(
-          not.length >= 2,
-          "control: the daemon's socket and the root VM's folder are there, here",
+          not.length >= 6,
+          "control: the VM's Lima files, the daemon's socket and the root VM's folder are there, here",
         );
-        for (const p of theirs)
-          assert.ok(seen(p), `control: the VM's own ${p} is there, for its QEMU`);
-        for (const p of not) assert.ok(!seen(p), `${p} is not there, for its QEMU`);
-        assert.deepEqual(
-          fs.readdirSync(path.join(`/proc/${pid}/root`, stack.home, "domains")),
-          ["a"],
-          "of the domains, only its own",
-        );
+        assert.ok(seen(qemu, path.join(dir, "disk")), "control: QEMU sees its disk");
+        for (const p of [...not, ...shares])
+          assert.ok(!seen(qemu, p), `${p} is not there, for QEMU`);
+        assert.equal(virtiofsds.length, shares.length, "control: a virtiofsd for each share");
+        for (const pid of virtiofsds) {
+          assert.equal(
+            shares.filter((p) => seen(pid, p)).length,
+            1,
+            "control: each virtiofsd sees its own share, and only it",
+          );
+          for (const p of not) assert.ok(!seen(pid, p), `${p} is not there, for a virtiofsd`);
+        }
       },
     );
 

@@ -32,8 +32,8 @@ desolate <id> (<time>)<changes> from <release>
   ok   lima: limactl version 2.3.0
   ok   KVM: /dev/kvm opens read-write
   ok   QEMU and virtiofsd: /usr/bin/qemu-system-x86_64; /usr/libexec/virtiofsd
-  ok   Landlock (holds each VM's QEMU and virtiofsd to its own folder and shares): ABI 8 (3 or newer needed)
-  ok   namespace launcher (each VM in namespaces of its own): /usr/local/libexec/desolate-ns makes user, mount and network namespaces
+  ok   Landlock (holds each VM's QEMU and virtiofsd to what they need): ABI 8: files, signals and abstract sockets
+  ok   namespace launcher (each VM in namespaces of its own): /usr/local/libexec/desolate-ns makes user, mount, pid and network namespaces
   ok   socket paths fit: the longest fits in 107 bytes
   ok   VMs started confined: every running VM's QEMU runs in namespaces of its own, under desolate's rules
   ok   VMs have ssh host keys of their own: every running VM is known by the key desolate gave it alone
