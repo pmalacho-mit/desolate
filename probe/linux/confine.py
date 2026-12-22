@@ -379,6 +379,9 @@ def virtiofsd_wrapper(real, args):
         out[out.index("--shared-dir") + 1] = f"/proc/self/fd/{fd}"
     if share.get("binary") and os.path.exists(share["binary"]):
         real = share["binary"]
+        # Newer virtiofsd prefers file handles, which reopens the mount point ("/") for
+        # reading: refused by these rules. With descriptors (1.10's way) it needs only the share.
+        out.append("--inode-file-handles=never")
     if share.get("flag"):
         import subprocess
         helptext = subprocess.run([real, "--help"], capture_output=True, text=True).stdout

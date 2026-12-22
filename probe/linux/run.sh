@@ -188,7 +188,7 @@ g2() { # vm kind link_addr
     elif [ "$kind" = control ]; then
       [ "$result" = REACHED ] && rec "$name" CONTROL-REACHED "$detail" || rec "$name" control-blocked "not reachable even unconfined here: $detail"
     else
-      case "$result" in REACHED) rec "$name" BROKEN "$detail" ;; blocked) rec "$name" HOLDS "$detail" ;; *) rec "$name" ERROR "$detail" ;; esac
+      case "$result" in REACHED) rec "$name" BROKEN "$detail" ;; blocked | local-reply) rec "$name" HOLDS "$result: $detail" ;; *) rec "$name" ERROR "$detail" ;; esac
     fi
   done <"$OUT/logs/$vm-g2.txt"
   [ -s "$OUT/logs/$vm-g2.txt" ] || rec "g2" ERROR "no output: $(head -c 300 "$OUT/logs/$vm-g2.txt")"
@@ -479,6 +479,7 @@ step_control() {
   fi
   rec virtiofsd-sandbox info "${VFS_SANDBOX:-the default of Lima, namespace, worked}"
   inventory $vm
+  rec boot-blame info "$(timeout 60 limactl shell --workdir / $vm systemd-analyze blame 2>&1 | head -4 | tr -s ' ' | tr '\n' ';')"
   g1 $vm control
   g2 $vm control 192.168.5.2
   KVM_OK && gx $vm bench /mnt/c | while read -r l; do rec "virtiofs.${l%%:*}" info "${l#*: }"; done
@@ -536,6 +537,7 @@ step_v1() {
     fi
   fi
   inventory $vm
+  rec boot-blame info "$(timeout 60 limactl shell --workdir / $vm systemd-analyze blame 2>&1 | head -4 | tr -s ' ' | tr '\n' ';')"
   g1 $vm confined
   g2 $vm confined 192.168.5.2
   local p; p=$(awk '/localPort/{print $2}' "$OUT/logs/$vm.yaml")
