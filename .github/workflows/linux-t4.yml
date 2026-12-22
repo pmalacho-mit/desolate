@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            qemu-system-x86 ovmf virtiofsd strace
+            qemu-system-x86 ovmf qemu-utils virtiofsd strace
       - name: The one admin step (as desolate doctor prints it)
         run: |
           sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns

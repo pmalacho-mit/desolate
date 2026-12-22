@@ -27,8 +27,10 @@ export const ADMIN_STEP = `sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/b
  *  folder; each share by its location in Lima's lima.yaml, the path its virtiofsd may open
  *  (lima.ts, `sharesAt`) and its access; what the mount namespace hides (the person's home and
  *  desolate's, besides /run and /tmp: desolate's own daemon socket is there, and a pathname
- *  unix socket is not Landlock's to refuse) and the folders it puts back for Lima (its keys,
- *  its image cache, the release desolate runs from; a VM with egress, the host's resolver);
+ *  unix socket is not Landlock's to refuse) and the folders it puts back for Lima to read only
+ *  (its keys, its image cache, the release desolate runs from, the folder of desolate's socket
+ *  for the VM; a VM with egress, the host's resolver) or to write (`write`: the base's image
+ *  cache, which its first start fills; every VM's own folder is written);
  *  where Lima is to find its home, the person's, and its cache (`env`); and for a VM with no
  *  egress its ssh port and its link, which cross into its network namespace (`net`). Every
  *  path as it really is: the namespace is made of real paths, and a link in one would lead
@@ -41,6 +43,7 @@ export const confineJson = (vm: {
   hide: string[];
   cache: string;
   release: string;
+  fills?: boolean;
 }) =>
   JSON.stringify({
     vm: vm.folder,
@@ -53,11 +56,12 @@ export const confineJson = (vm: {
     hide: vm.hide,
     keep: [
       path.join(vm.limaHome, "_config"),
-      vm.cache,
+      ...(vm.fills ? [] : [vm.cache]),
       vm.release,
       ...(vm.net?.socket ? [path.dirname(vm.net.socket)] : []),
       ...(vm.net ? [] : ["/run/systemd/resolve"]),
     ],
+    write: vm.fills ? [vm.cache] : [],
     env: { HOME: vm.hide[0], LIMA_HOME: vm.limaHome, XDG_CACHE_HOME: path.dirname(vm.cache) },
     net: vm.net ? { ssh: vm.net.ssh, link: vm.net.link, socket: vm.net.socket ?? null } : null,
   });
@@ -92,7 +96,7 @@ declare namespace confineJson {
       ]
     >,
     "=",
-    '{"vm":"/h/.desolate/lima/dsl-main-w1","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/h/.desolate/domains/acme/repos","path":"/h/.desolate/domains/acme/repos","writable":true},{"location":"/h/.desolate/mirrors/acme/web.git","path":"/h/.desolate/mirrors/acme/web.git","writable":false}],"hide":["/h","/h/.desolate"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/h/.desolate/run/dsl-main-w1"],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":{"ssh":41022,"link":41023,"socket":"/h/.desolate/run/dsl-main-w1/proxy.sock"}}'
+    '{"vm":"/h/.desolate/lima/dsl-main-w1","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/h/.desolate/domains/acme/repos","path":"/h/.desolate/domains/acme/repos","writable":true},{"location":"/h/.desolate/mirrors/acme/web.git","path":"/h/.desolate/mirrors/acme/web.git","writable":false}],"hide":["/h","/h/.desolate"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/h/.desolate/run/dsl-main-w1"],"write":[],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":{"ssh":41022,"link":41023,"socket":"/h/.desolate/run/dsl-main-w1/proxy.sock"}}'
   >;
   /** the root: egress, so no network namespace, and the host's resolver kept for it; its
    *  share reached by Lima through a link, opened where it really is */
@@ -113,7 +117,7 @@ declare namespace confineJson {
       ]
     >,
     "=",
-    '{"vm":"/h/.desolate/lima/dsl-main-root","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/l/.desolate/domains","path":"/h/.desolate/domains","writable":true}],"hide":["/h"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/run/systemd/resolve"],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":null}'
+    '{"vm":"/h/.desolate/lima/dsl-main-root","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/l/.desolate/domains","path":"/h/.desolate/domains","writable":true}],"hide":["/h"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/run/systemd/resolve"],"write":[],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":null}'
   >;
 }
 
@@ -283,7 +287,12 @@ declare namespace landlockCheck {
  *  command that gives it. */
 export const linuxNeeds = async (): Promise<Check[]> => {
   const asked = await run("/usr/bin/python3", ["-I", HELPER, "check"], { timeoutMs: 30_000 });
-  let said: { abi?: number; qemu?: string | null; virtiofsd?: string | null } = {};
+  let said: {
+    abi?: number;
+    qemu?: string | null;
+    virtiofsd?: string | null;
+    "qemu-img"?: string | null;
+  } = {};
   try {
     said = JSON.parse(asked.stdout);
   } catch {
@@ -315,8 +324,8 @@ export const linuxNeeds = async (): Promise<Check[]> => {
     },
     {
       name: "QEMU and virtiofsd",
-      ok: Boolean(said.qemu && said.virtiofsd),
-      detail: `${said.qemu ?? "no qemu-system on PATH"}; ${said.virtiofsd ?? "no virtiofsd named in /usr/share/qemu/vhost-user"}`,
+      ok: Boolean(said.qemu && said.virtiofsd && said["qemu-img"]),
+      detail: `${said.qemu ?? "no qemu-system on PATH"}; ${said.virtiofsd ?? "no virtiofsd named in /usr/share/qemu/vhost-user"}${said["qemu-img"] ? "" : "; no /usr/bin/qemu-img"}`,
       fix: `sudo apt-get install --no-install-recommends ${packages} qemu-utils ipxe-qemu virtiofsd`,
     },
     landlockCheck(asked.code === 0 ? abi : null),
@@ -324,36 +333,51 @@ export const linuxNeeds = async (): Promise<Check[]> => {
       st ? { uid: st.uid, gid: st.gid, mode: st.mode & 0o7777 } : null,
       process.getgid!(),
       ns.code === 0 ? null : printable((ns.stderr || "nothing said").trim(), 200),
+      st !== undefined && sameBytes(NS_LAUNCHER, "/usr/bin/unshare"),
     ),
   ];
 };
 
+const sameBytes = (a: string, b: string) => {
+  try {
+    return fs.readFileSync(a).equals(fs.readFileSync(b));
+  } catch {
+    return false;
+  }
+};
+
 /** doctor's words for the namespace launcher (`st`: its owner, group and mode; null: not
- *  there): root's, of this user's group (`gid`), which alone may run it (0750), and able to
- *  make the namespaces a VM is held in (`refused`: what it said when it could not). */
+ *  there): root's, of this user's group (`gid`), which alone may run it (0750), able to make
+ *  the namespaces a VM is held in (`refused`: what it said when it could not), and the same
+ *  program as this system's unshare (`current`): a copy, which the system's updates of
+ *  util-linux do not reach. */
 export const launcherCheck = (
   st: { uid: number; gid: number; mode: number } | null,
   gid: number,
   refused: string | null,
+  current = true,
 ): Check => {
   const right = st !== null && st.uid === 0 && st.gid === gid && st.mode === 0o750;
   return {
     name: "namespace launcher (each VM in namespaces of its own)",
-    ok: right && refused === null,
+    ok: right && refused === null && current,
     detail: !st
       ? `${NS_LAUNCHER} is not there`
       : !right
         ? `${NS_LAUNCHER} is uid ${st.uid}, gid ${st.gid}, mode ${st.mode.toString(8)}: it is to be root's, of this user's group (${gid}), mode 750, so that no other user's program may make user namespaces through it`
         : refused !== null
           ? `${NS_LAUNCHER} could not make them: ${refused}`
-          : `${NS_LAUNCHER} makes user, mount, pid and network namespaces, for this user's group alone`,
+          : !current
+            ? `${NS_LAUNCHER} is not this system's /usr/bin/unshare (updated since the copy was made): it is to be copied again`
+            : `${NS_LAUNCHER} makes user, mount, pid and network namespaces, for this user's group alone`,
     fix: ADMIN_STEP,
   };
 };
 
 declare namespace launcherCheck {
-  /** root's, this user's group's, 0750, and working: it holds; open to every user (0755),
-   *  another group's, the user's own, not there, or refused by the kernel: it does not */
+  /** root's, this user's group's, 0750, working and the system's unshare: it holds; open to
+   *  every user (0755), another group's, the user's own, not there, refused by the kernel, or
+   *  older than the system's unshare: it does not */
   export type Installed = Table<
     typeof launcherCheck,
     [
@@ -400,6 +424,14 @@ declare namespace launcherCheck {
         expected: {
           ok: false;
           detail: "/usr/local/libexec/desolate-ns could not make them: unshare failed: Operation not permitted";
+        },
+      ],
+      [
+        args: [st: { uid: 0; gid: 1000; mode: 0o750 }, gid: 1000, refused: null, current: false],
+        condition: "matches",
+        expected: {
+          ok: false;
+          detail: "/usr/local/libexec/desolate-ns is not this system's /usr/bin/unshare (updated since the copy was made): it is to be copied again";
         },
       ],
     ]

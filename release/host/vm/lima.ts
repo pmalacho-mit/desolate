@@ -1930,8 +1930,8 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       extraEnv?: Record<string, string>;
       stderrLines?: (line: string) => void;
     } = {},
-  ) =>
-    run(LIMACTL, ["--tty=false", ...args], {
+  ) => {
+    const done = run(LIMACTL, ["--tty=false", ...args], {
       env: env(options.extraEnv),
       timeoutMs: options.timeoutMs,
       signal: options.signal,
@@ -1939,6 +1939,10 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       input: options.input,
       stderrLines: options.stderrLines,
     });
+    // Every stop and delete ends with none of the VM's processes left (Linux: its jails).
+    const end = ["stop", "delete"].includes(args[0]!) && confinement.endOf;
+    return end ? done.finally(end(path.join(LIMA_HOME, args.at(-1)!))) : done;
+  };
   const limaOk = async (args: string[], options: Parameters<typeof lima>[1] = {}) => {
     const result = await lima(args, options);
     if (result.code !== 0)
@@ -2326,6 +2330,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
               limaHome: real(LIMA_HOME),
               shares: [{ location: RELEASE_DIR, at: real(RELEASE_DIR), writable: false }],
               ...hostPlaces(),
+              fills: true,
             }),
           under: (file, start) => [
             "/usr/bin/python3",
@@ -3112,7 +3117,6 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     },
     async destroy(name) {
       await lima(["delete", "-f", name], { timeoutMs: 300_000 });
-      await confinement.endOf?.(path.join(LIMA_HOME, name))();
       fs.rmSync(path.join(LIMA_HOME, name), { recursive: true, force: true });
     },
 
@@ -3418,13 +3422,14 @@ declare namespace limaBackend {
   >;
 
   /** the base VM, which runs provision.sh as root: on Linux created by Lima, then started under
-   *  the helper as every VM is (a plain \`limactl start\` is never asked for), with egress and
-   *  its release read-only; on a Mac (the control) started by Lima as it is */
+   *  the helper as every VM is (a plain \`limactl start\` is never asked for), with egress, its
+   *  release read-only, and Lima's image cache, which it fills, the one folder but its own Lima
+   *  writes; on a Mac (the control) started by Lima as it is */
   export type BaseStarts = [
     Expect<
       Invoke<typeof baseStarts, [backend: Qemu]>,
       "=",
-      'limactl --tty=false create --name=dsl-main-base <home>/lima/base.yaml\nstopped: could not start dsl-main-base confined (exit 1)\n{"vm":"<home>/lima/dsl-main-base","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<release>","path":"<release>","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","/run/systemd/resolve"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":null}'
+      'limactl --tty=false create --name=dsl-main-base <home>/lima/base.yaml\nstopped: could not start dsl-main-base confined (exit 1)\n{"vm":"<home>/lima/dsl-main-base","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<release>","path":"<release>","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<release>","/run/systemd/resolve"],"write":["<home>/cache/lima"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":null}'
     >,
     Expect<
       Invoke<typeof baseStarts, [backend: Vz]>,
@@ -3511,7 +3516,7 @@ declare namespace limaBackend {
       ]
     >,
     "=",
-    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<home>/domains/acme/repos","path":"<home>/domains/acme/repos","writable":true},{"location":"<home>/mirrors/acme/web.git","path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","<home>/run/dsl-main-cut"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
+    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<home>/domains/acme/repos","path":"<home>/domains/acme/repos","writable":true},{"location":"<home>/mirrors/acme/web.git","path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","<home>/run/dsl-main-cut"],"write":[],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
   >;
 
   /** A session into a VM is ssh with Lima's configuration for it and one command line

@@ -34,15 +34,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 HELPER = os.path.join(ROOT, "release/host/vm/confine.py")
 
 
-# The stand-in: each try as asked (DESOLATE_STANDIN), its outcome printed as one JSON line.
+# The stand-in: each try as asked (the first line of its input: a jail is given no environment),
+# its outcome printed as one JSON line.
 def attempt(op, arg):
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
 
     def sc(nr, *args):
-        if libc.syscall(ctypes.c_long(nr), *args) < 0:
+        r = libc.syscall(ctypes.c_long(nr), *args)
+        if r < 0:
             e = ctypes.get_errno()
             raise OSError(e, os.strerror(e))
+        return r
 
     if op == "read":
         os.close(os.open(arg, os.O_RDONLY))
@@ -65,6 +68,33 @@ def attempt(op, arg):
             s.connect((int(arg), 9999))
         finally:
             s.close()
+    elif op == "uring_vsock":  # io_uring's own request for a socket (IORING_OP_SOCKET), of the vsock family
+        import mmap
+        params = ctypes.create_string_buffer(120)
+        ring = sc(425, ctypes.c_uint(1), params)
+        sq_n, cq_n = struct.unpack_from("II", params, 0)
+        sq, cq = struct.unpack_from("8IQ", params, 40), struct.unpack_from("8IQ", params, 80)
+        rw = mmap.PROT_READ | mmap.PROT_WRITE
+        rings = mmap.mmap(ring, max(sq[6] + 4 * sq_n, cq[5] + 16 * cq_n), mmap.MAP_SHARED, rw, offset=0)
+        sqes = mmap.mmap(ring, 64 * sq_n, mmap.MAP_SHARED, rw, offset=0x10000000)
+        sqes[0:64] = struct.pack("<BBHiQQIIQ", 45, 0, 0, 40, socket.SOCK_STREAM, 0, 0, 0, 1).ljust(64, b"\0")
+        tail = struct.unpack_from("I", rings, sq[1])[0]
+        struct.pack_into("I", rings, sq[6] + 4 * (tail & struct.unpack_from("I", rings, sq[2])[0]), 0)
+        struct.pack_into("I", rings, sq[1], tail + 1)
+        sc(426, ctypes.c_int(ring), ctypes.c_uint(1), ctypes.c_uint(1), ctypes.c_uint(1), None, ctypes.c_size_t(0))
+        head = struct.unpack_from("I", rings, cq[0])[0]
+        res = struct.unpack_from("<Qi", rings, cq[5] + 16 * (head & struct.unpack_from("I", rings, cq[2])[0]))[1]
+        os.close(ring)
+        if res < 0:
+            raise OSError(-res, os.strerror(-res))
+        os.close(res)
+    elif op in ("mptcp-bind", "sctp-bind", "udp-bind"):
+        kind, proto = {"mptcp-bind": (socket.SOCK_STREAM, 262), "sctp-bind": (socket.SOCK_STREAM, 132), "udp-bind": (socket.SOCK_DGRAM, 17)}[op]
+        s = socket.socket(socket.AF_INET, kind, proto)
+        try:
+            s.bind(("127.0.0.1", int(arg)))
+        finally:
+            s.close()
     elif op == "add_key":  # a key of the user type, in this process's keyring
         sc(KEYS[0], b"user", b"desolate-test", b"x", ctypes.c_size_t(1), ctypes.c_int(-2))
     elif op == "request_key":  # with no callout: nothing is asked of the host
@@ -77,11 +107,15 @@ def attempt(op, arg):
             (s.connect if op == "tcp-connect" else s.bind)(("127.0.0.1", int(arg)))
         finally:
             s.close()
-    elif op in ("flock", "lease"):
+    elif op in ("flock", "lease", "posix", "ofd"):
         fd = os.open(arg, os.O_RDONLY)
         try:
             if op == "flock":
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            elif op == "posix":  # F_SETLK, a read lock
+                fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            elif op == "ofd":  # F_OFD_SETLK, a read lock
+                fcntl.fcntl(fd, 37, struct.pack("hhxxxxqqixxxx", fcntl.F_RDLCK, 0, 0, 0, 0))
             else:  # F_SETLEASE, a read lease, then given back
                 fcntl.fcntl(fd, 1024, fcntl.F_RDLCK)
                 fcntl.fcntl(fd, 1024, fcntl.F_UNLCK)
@@ -142,7 +176,7 @@ def attempt(op, arg):
 
 
 def standin():
-    asked = json.loads(os.environ.get("DESOLATE_STANDIN", "{}"))
+    asked = json.loads(sys.stdin.readline() or "{}")
     results = {}
     for label, op, arg in asked.get("tries", []):
         try:
@@ -163,16 +197,29 @@ def standin():
     status = dict(re.findall(r"^(NoNewPrivs|Seccomp):\s*(\d+)$", text, re.M))
     caps = dict(re.findall(r"^(Cap\w+):\s*([0-9a-f]+)$", text, re.M))
     print(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "status": status, "caps": caps, "net": os.readlink("/proc/self/ns/net"),
-                      "results": results, "served": served}), flush=True)
+                      "results": results, "served": served, "env": sorted(os.environ)}), flush=True)
     if asked.get("wait"):
         sys.stdin.read()
+    while asked.get("linger"):  # a virtiofsd that ignores its hang-up and its input's end
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.pause()
 
 
 # The driver: inside a VM's namespaces, the wrappers run as Lima runs them.
-def wrapper(kind, args, tries=(), wait=False, real=STANDIN):
-    env = dict(os.environ, DESOLATE_STANDIN=json.dumps({"tries": list(tries), "wait": wait}))
-    return subprocess.Popen([sys.executable, "-I", HELPER, kind, real] + args, env=env,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def wrapper(kind, args, tries=(), wait=False, real=STANDIN, linger=False):
+    """As Lima's host agent runs it, with a variable of its own besides what it was given."""
+    p = subprocess.Popen([sys.executable, "-I", HELPER, kind, real] + args, env=dict(os.environ, DESOLATE_TEST_AGENT="made-up"),
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        p.stdin.write(json.dumps({"tries": list(tries), "wait": wait, "linger": linger}) + "\n")
+        p.stdin.flush()
+    except BrokenPipeError:  # refused before it read
+        pass
+    if not (wait or linger):
+        p.stdin.close()
+        p.stdin = None
+    return p
 
 
 def said(p, timeout=60):
@@ -248,11 +295,11 @@ def inside(plan):
         return [st.st_mode, st.st_mtime_ns, sorted(os.listxattr(p)), flags(p)]
 
     runs, checks = {}, {}
-    tries, meta = plan["tries"], plan["metadata"]
+    tries, meta, every = plan["tries"], plan["metadata"], plan["every"]
     locks = [[k, op, f"{ro}/f"] for k, op in plan["locks"]]
     # What Lima is given here to find QEMU and virtiofsd by (the driver runs where Lima would).
     env = dict(os.environ)
-    runs["env"] = {k: env.get(k) for k in sorted(env) if k.startswith(("XDG_", "QEMU_")) or k in ("HOME", "LIMA_HOME", "TMPDIR")}
+    runs["env"] = env
     runs["virtiofsd found"] = virtiofsd_found(env)
     runs["/usr/share/qemu/vhost-user"] = sorted(os.listdir("/usr/share/qemu/vhost-user"))
     runs["own net"] = os.readlink("/proc/self/ns/net")
@@ -260,11 +307,11 @@ def inside(plan):
     before = look(f"{ro}/f")
     # The read-only share named as Lima has it, through a link: opened where it really is.
     runs["ro"] = said(wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-0.sock", "--shared-dir", plan["ro_location"]],
-                              tries + plan["host_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
+                              tries + every + plan["host_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
     checks["the read-only share's file is unchanged on the host"] = look(f"{ro}/f") == before
     victims()
     runs["rw"] = said(wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-1.sock", "--shared-dir", rw],
-                              plan["host_net"] + [[k, op, f"{rw}/f"] for k, op in meta + plan["locks"]]))
+                              every + plan["host_net"] + [[k, op, f"{rw}/f"] for k, op in meta + plan["locks"]]))
     # QEMU as Lima 2.3.0 starts a VM's (pkg/driver/qemu/qemu.go), with its files in this folder.
     vm_args = [
         "-drive", f"file={vm}/disk,if=none,discard=on,id=boot-disk",
@@ -282,7 +329,7 @@ def inside(plan):
         if os.path.lexists(f"{vm}/{name}"):
             os.unlink(f"{vm}/{name}")
     victims()
-    p = wrapper("qemu", list(vm_args), tries + own + plan["qemu_net"], wait=True)
+    p = wrapper("qemu", list(vm_args), tries + every + own + plan["qemu_net"], wait=True)
     first = p.stdout.readline()
     try:
         with open(f"{vm}/qemu.pid") as f:
@@ -326,6 +373,8 @@ def inside(plan):
         "QEMU, a file of the VM's folder it is not given": ("qemu", ["-drive", f"file={vm}/ssh.config,if=none", "-pidfile", f"{vm}/qemu.pid"]),
         "QEMU, its ssh port forwarded from every address": ("qemu", [a.replace("tcp:127.0.0.1:", "tcp::") for a in vm_args]),
         "virtiofsd, its share by a path Lima does not name it by": ("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-2.sock", "--shared-dir", ro]),
+        "qemu-img, a file of the VM's folder but its disk": ("qemu-img", ["info", "--output=json", "--force-share", f"{vm}/ssh.config"]),
+        "qemu-img, neither of Lima's two questions": ("qemu-img", ["check", f"{vm}/disk"]),
     }
     for label, (kind, args) in refusals.items():
         for name in ["serial.sock", "serial.log", "qmp.sock"]:  # (else a refusal could be its bind's)
@@ -333,9 +382,10 @@ def inside(plan):
                 os.unlink(f"{vm}/{name}")
         runs[f"refused: {label}"] = said(wrapper(kind, args, [["ran", "exists", "/"]]))
     victims()
-    runs["control"] = said(wrapper("virtiofsd", ["--version"], tries + plan["host_net"] + plan["qemu_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
+    runs["control"] = said(wrapper("virtiofsd", ["--version"], tries + every + plan["host_net"] + plan["qemu_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
+    runs["img"] = said(wrapper("qemu-img", ["info", "--output=json", "--force-share", f"{vm}/disk"], every))
     # The real virtiofsd and QEMU, in their jails, with the filters of a read-only share.
-    qemu_real, virtiofsd_real = plan["reals"]
+    qemu_real, virtiofsd_real, _ = plan["reals"]
     v = wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-3.sock", "--shared-dir", plan["ro_location"]], real=virtiofsd_real)
     time.sleep(3)
     v.kill()
@@ -343,6 +393,62 @@ def inside(plan):
     q = said(wrapper("qemu", ["-M", "none", "-accel", "help"], real=qemu_real))
     runs["real QEMU"] = {"code": q["code"], "err": q["err"]}
     checks["the real QEMU answers in its jail"] = q["code"] == 0
+    # Lima's namespace: what it may write of what it is given back (the cache, as the base's) and
+    # what it may only read (a home folder kept, as Lima's keys and the release are).
+    runs["namespace"] = {}
+    for label, op, arg in plan["namespace"]:
+        try:
+            attempt(op, arg)
+            runs["namespace"][label] = "ok"
+        except OSError as e:
+            runs["namespace"][label] = errno.errorcode.get(e.errno, str(e.errno))
+    # qemu-img as Lima runs it (by $PATH), on a disk whose header QEMU could have written.
+    img = plan["reals"][2]
+
+    def qemu_img(args, real=False):
+        r = subprocess.run(([img] if real else ["qemu-img"]) + args, capture_output=True, text=True, env=env)
+        return {"code": r.returncode, "out": r.stdout[-500:], "err": r.stderr[-500:]}
+
+    def stat(p):
+        st = os.stat(p)
+        return [st.st_size, st.st_mtime_ns]
+
+    disk, canary, other, other_data = f"{vm}/disk", f"{vm}/canary-data", f"{vm}/control-disk", f"{vm}/control-data"
+    runs["qemu-img"] = {"create": qemu_img(["create", "-f", "qcow2", disk, "1M"], real=True)}
+    runs["qemu-img"]["resize"] = qemu_img(["resize", "-f", "qcow2", disk, "2097152"])
+    info = qemu_img(["info", "--output=json", "--force-share", disk])
+    runs["qemu-img"]["info"] = info
+    checks["qemu-img resizes a VM's disk in its jail"] = info["code"] == 0 and json.loads(info["out"] or "{}").get("virtual-size") == 2097152
+    for d, data in [(disk, canary), (other, other_data)]:
+        runs["qemu-img"][f"plant {d}"] = qemu_img(["create", "-f", "qcow2", "-o", f"data_file={data},data_file_raw=on", d, "1M"], real=True)
+    before, before_other = stat(canary), stat(other_data)
+    runs["qemu-img"]["planted"] = qemu_img(["resize", "-f", "qcow2", disk, "2097152"])
+    runs["qemu-img"]["control"] = qemu_img(["resize", "-f", "qcow2", other, "2097152"], real=True)
+    checks["a disk's header naming a data file: the file is unchanged by Lima's resize"] = stat(canary) == before
+    runs["qemu-img"]["canary"], runs["qemu-img"]["control data"] = [before, stat(canary)], [before_other, stat(other_data)]
+    checks["control: the same resize, unconfined, changed the file the header names"] = stat(other_data) != before_other
+    # A virtiofsd that ignores its hang-up, under a host agent's stand-in that is then killed.
+    up_r, up_w = os.pipe()
+    agent = os.fork()
+    if agent == 0:
+        v = wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-4.sock", "--shared-dir", rw], linger=True)
+        os.write(up_w, v.stdout.readline()[:1].encode() or b"-")
+        signal.pause()
+        os._exit(0)
+    os.read(up_r, 1)
+    jail = [os.pidfd_open(int(k)) for k in descendants(agent)]
+    runs["lingering"] = len(jail)
+    ended, _, _ = select.select(jail, [], [], 2)
+    checks["control: a virtiofsd that ignores its hang-up is still there while its host agent is (2 s)"] = len(jail) >= 3 and not ended
+    os.kill(agent, signal.SIGKILL)
+    os.waitpid(agent, 0)
+    until = time.monotonic() + 5
+    while jail and time.monotonic() < until:
+        ended, _, _ = select.select(jail, [], [], until - time.monotonic())
+        jail = [fd for fd in jail if fd not in ended]
+    checks["a virtiofsd's jail ends within 5 s of its host agent (SIGKILL)"] = not jail
+    for fd in jail:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
     print(json.dumps({"runs": runs, "checks": checks}))
 
 
@@ -370,7 +476,14 @@ def main():
         json.dump({"type": "fs", "binary": STANDIN}, f)
     arch = os.uname().machine
     steer = {"HOME": fake_home, "XDG_CONFIG_HOME": fake_home, "XDG_DATA_HOME": fake_home, "XDG_DATA_DIRS": fake_home,
-             f"QEMU_SYSTEM_{arch.upper()}": f"/usr/bin/qemu-system-{arch}", "QEMU_AUDIO_DRV": "none", "TMPDIR": fake_home}
+             f"QEMU_SYSTEM_{arch.upper()}": f"/usr/bin/qemu-system-{arch}", "QEMU_AUDIO_DRV": "none", "TMPDIR": fake_home,
+             "DESOLATE_TEST_CANARY": "made-up"}  # and one of desolate's own, as a person's token would be
+    # What Lima's namespace gives back to read only (as Lima's keys) and to write (the cache).
+    cache = os.path.join(t, "cache")
+    os.makedirs(cache)
+    for p in (f"{fake_home}/kept", f"{cache}/kept"):
+        with open(p, "w") as f:
+            f.write("made up\n")
     n = os.getpid()
     # What the host has that no VM process is to reach: a terminal of this user's, a
     # shared-memory file, and unix sockets in /var/tmp, in /dev/shm and in the abstract space.
@@ -418,18 +531,31 @@ def main():
     refusals = {"vsock to the host (CID 2): connect": "EAFNOSUPPORT", "vsock to the loopback (CID 1): connect": "EAFNOSUPPORT",
                 "a key: add": "EPERM", "a key: request": "EPERM", "the session keyring: look up": "EPERM"}
     host_net = [["a TCP listener on the host's loopback: connect", "tcp-connect", str(tcp.getsockname()[1])]]
-    qemu_net = [["its ssh port: bind", "tcp-bind", str(free[0])], ["another loopback port: bind", "tcp-bind", str(free[1])]]
+    qemu_net = [["its ssh port: bind", "tcp-bind", str(free[0])], ["another loopback port: bind", "tcp-bind", str(free[1])],
+                ["MPTCP: bind", "mptcp-bind", str(free[1])], ["SCTP: bind", "sctp-bind", str(free[1])], ["UDP: bind", "udp-bind", str(free[1])]]
+    every = [["io_uring: a vsock socket (IORING_OP_SOCKET)", "uring_vsock", ""]]
     sys.path.insert(0, os.path.dirname(HELPER))
     import confine  # noqa: E402  (the helper's own finding of the real QEMU and virtiofsd)
     with open(f"{vm}/confine.json", "w") as f:
         json.dump({"vm": vm, "launcher": LAUNCHER, "shares": [{"location": f"{t}/ro-link", "path": ro, "writable": False},
                                                               {"location": rw, "path": rw, "writable": True}],
-                   "hide": [os.path.realpath(os.path.expanduser("~"))], "keep": [ROOT, fake_home],
+                   "hide": [os.path.realpath(os.path.expanduser("~"))], "keep": [ROOT, fake_home], "write": [cache],
                    "env": {"HOME": fake_home, "LIMA_HOME": os.path.dirname(vm), "XDG_CACHE_HOME": t}, "net": None}, f)
     plan = {"vm": vm, "ro": ro, "rw": rw, "ro_location": f"{t}/ro-link", "outside": outside, "ssh": free[0],
             "tries": tries + [["clone3", "clone3", ""], ["usernet", "usernet", ""]], "metadata": meta,
-            "locks": [["flock", "flock"], ["a lease (F_SETLEASE)", "lease"]], "host_net": host_net, "qemu_net": qemu_net,
-            "reals": list(confine.reals())}
+            "locks": [["flock", "flock"], ["a lease (F_SETLEASE)", "lease"], ["a POSIX lock (F_SETLK)", "posix"], ["an OFD lock (F_OFD_SETLK)", "ofd"]],
+            "host_net": host_net, "qemu_net": qemu_net, "every": every, "reals": list(confine.reals()),
+            "namespace": [["a folder kept to read: write", "write", f"{fake_home}/kept"], ["the cache: write", "write", f"{cache}/kept"]]}
+    # The controls outside: the same writes, and the stand-in given the same environment.
+    outside = {}
+    for label, op, arg in plan["namespace"]:
+        try:
+            attempt(op, arg)
+            outside[label] = "ok"
+        except OSError as e:
+            outside[label] = errno.errorcode.get(e.errno, str(e.errno))
+    plain = subprocess.run([STANDIN], input="{}\n", capture_output=True, text=True, env={**os.environ, **steer})
+    plain_env = json.loads(plain.stdout.splitlines()[0])["env"] if plain.stdout else []
     found_outside = virtiofsd_found({**os.environ, **steer})
     done = subprocess.run([sys.executable, "-I", HELPER, "launch", vm, "--", sys.executable, "-I", os.path.realpath(__file__),
                            "--inside", json.dumps(plan)], capture_output=True, text=True, timeout=600, env={**os.environ, **steer})
@@ -492,8 +618,22 @@ def main():
     # Lima's environment in the namespace, and the virtiofsd it finds there, beside what the
     # same variables lead it to outside.
     own = {"HOME": os.path.join(t, "home"), "LIMA_HOME": os.path.dirname(vm), "XDG_CACHE_HOME": t,
-           f"QEMU_SYSTEM_{arch.upper()}": f"/run/desolate/bin/qemu-system-{arch}"}
-    check(runs["env"] == own, f"Lima's HOME, LIMA_HOME, TMPDIR, XDG_ and QEMU_ variables are the namespace's own ({runs['env']})")
+           f"QEMU_SYSTEM_{arch.upper()}": f"/run/desolate/bin/qemu-system-{arch}", "PATH": f"/run/desolate/bin:{os.environ['PATH']}"}
+    check(runs["env"] == own, f"Lima's environment is exactly the namespace's own: no TMPDIR, XDG_, QEMU_ or desolate's ({runs['env']})")
+    check("DESOLATE_TEST_CANARY" in plain_env, f"control: the stand-in run as it is sees the variable desolate was given ({plain_env})")
+    for run in ("ro", "rw", "qemu", "img"):
+        out = runs[run]["out"] or {}
+        check(out.get("env") == [], f"{run}: given no environment at all ({out.get('env')})")
+    check("DESOLATE_TEST_AGENT" in ((runs["control"]["out"] or {}).get("env") or []), "control: the host agent's variable reaches what it runs unconfined")
+    label = every[0][0]
+    for run in ("ro", "rw", "qemu", "img"):
+        check(res(run, label) == "ENOSYS" and res("control", label) == "ok", f"{run}: {label}: as if absent ({res(run, label)}); control: {res('control', label)} unconfined")
+    img = runs["img"]["out"] or {}
+    check(img.get("pid") == 1 and img.get("status") == {"NoNewPrivs": "1", "Seccomp": "2"} and img.get("net") not in (None, runs["own net"]),
+          f"img: qemu-img in a jail of its own, with no network ({img.get('pid')}, {img.get('status')})")
+    for label, want in [("a folder kept to read: write", "EROFS"), ("the cache: write", "ok")]:
+        check(runs["namespace"][label] == want and outside[label] == "ok", f"Lima's namespace: {label}: {runs['namespace'][label]}; control: {outside[label]} outside")
+    print(f"info  qemu-img: {json.dumps(runs['qemu-img'])}")
     check(runs["virtiofsd found"] == "/run/desolate/bin/virtiofsd" and found_outside == STANDIN,
           f"the virtiofsd Lima finds is the wrapper ({runs['virtiofsd found']}); control: the vhost-user file in $HOME names {found_outside}")
     check(runs["/usr/share/qemu/vhost-user"] == [] and os.listdir("/usr/share/qemu/vhost-user") != [],
@@ -506,10 +646,14 @@ def main():
               f"{run}: {label}: refused by Landlock ({res(run, label)}); control: {res('control', label)}")
     check((runs["qemu"]["out"] or {}).get("net") == runs["own net"], "control: QEMU is in its VM's network")
     print(f"info  qemu, with egress: {host_net[0][0]}: {res('qemu', host_net[0][0])} (any port: slirp makes the guest's connections)")
-    for label, want in [(qemu_net[0][0], "ok"), (qemu_net[1][0], "EACCES")]:
+    for label, want in [(qemu_net[0][0], "ok"), (qemu_net[1][0], "EACCES"), (qemu_net[2][0], "EPROTONOSUPPORT")]:
         check(res("qemu", label) == want and res("control", label) == "ok",
               f"qemu: {label}: {res('qemu', label)}; control: {res('control', label)}")
-    for label in ["flock", "a lease (F_SETLEASE)"]:
+    # SCTP: the kernel may have no module for it, so the control may be refused too, by another errno.
+    label = qemu_net[3][0]
+    check(res("qemu", label) == "EPROTONOSUPPORT", f"qemu: {label}: {res('qemu', label)}; control: {res('control', label)}")
+    print(f"info  qemu, with egress: {qemu_net[4][0]}: {res('qemu', qemu_net[4][0])}; control: {res('control', qemu_net[4][0])} (slirp binds one for each guest flow)")
+    for label in [k for k, _ in plan["locks"]]:
         check(res("ro", label) == "EPERM" and res("control", label) == "ok" and res("rw", label) == "ok",
               f"read-only share: {label}: refused ({res('ro', label)}); control: {res('control', label)} unconfined, {res('rw', label)} on the writable share")
     for run in ("ro", "qemu"):
