@@ -9,7 +9,7 @@ ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
 mkdir -p "$ROOT"/{usr/bin,usr/lib,usr/lib64,etc,tmp,root,home/dev,workspaces,var/tmp,proc,sys,dev,run}
 ln -s usr/bin "$ROOT/bin"; ln -s usr/bin "$ROOT/sbin"; ln -s usr/lib "$ROOT/lib"; ln -s usr/lib64 "$ROOT/lib64"
-BINS="bash dash sh cat ls id sleep getent uname sed grep env mkdir rm cp mv chmod chown touch echo printf test true false head tail wc sort tr cut tee date pwd readlink dirname basename which ps kill find xargs stat ln whoami hostname mktemp awk tar gzip curl git nproc seq od sha256sum python3 setsid nohup"
+BINS="bash dash sh cat ls id sleep getent uname sed grep env mkdir rm cp mv chmod chown touch echo printf test true false head tail wc sort tr cut tee date pwd readlink dirname basename which ps kill find xargs stat ln whoami hostname mktemp awk tar gzip curl git nproc seq od sha256sum python3 setsid nohup update-ca-certificates run-parts openssl"
 copy() {  # a file, with the directories above it, following symlinks to the real file
   local src=$1 real
   real=$(readlink -f "$src")
@@ -27,8 +27,9 @@ for binary in "$ROOT"/usr/bin/* /opt/desolate/editor/node; do
   [ -f "$binary" ] || continue
   { ldd "$binary" 2>/dev/null || true; } | awk '/=> \//{print $3} /^\t\/.* \(/{print $1}' | while read -r lib; do copy "$lib"; done
 done
-# git's helpers, python's library, name lookups, certificates.
-for extra in /usr/lib/git-core /usr/lib/python3 /usr/lib/python3.12 /etc/ssl/certs /usr/share/ca-certificates /etc/nsswitch.conf /usr/lib/x86_64-linux-gnu/libnss_files.so.2 /usr/lib/aarch64-linux-gnu/libnss_files.so.2; do
+# git's helpers, python's library, name lookups, certificates and the tool that adds one (with
+# the file that says this is Debian's kind of store, as an image built FROM it finds it).
+for extra in /usr/lib/git-core /usr/lib/python3 /usr/lib/python3.12 /etc/ssl/certs /usr/share/ca-certificates /etc/ca-certificates.conf /etc/ca-certificates /etc/debian_version /usr/lib/ssl /etc/nsswitch.conf /usr/lib/x86_64-linux-gnu/libnss_files.so.2 /usr/lib/aarch64-linux-gnu/libnss_files.so.2; do
   [ -e "$extra" ] && { mkdir -p "$ROOT$(dirname "$extra")"; cp -a "$extra" "$ROOT$(dirname "$extra")/"; }
 done
 printf 'root:x:0:0:root:/root:/bin/bash\ndev:x:1000:1000:dev:/home/dev:/bin/bash\n' >"$ROOT/etc/passwd"

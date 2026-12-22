@@ -15,6 +15,8 @@ let stack: Stack;
 let forge = "";
 const VALUE = "s3cr3t-value-0f9e8d7c";
 const TOKEN = "tok-2b4d6f8a-second";
+/** Made in the workspace's VM from its own files (lib/devimage.sh): no registry has it. */
+const IMAGE = "registry.invalid/desolate-test/dev:1";
 const vms = new Map<string, string>();
 const vmOf = (target: string) => {
   if (!vms.has(target)) {
@@ -75,9 +77,31 @@ describe("T2 phase 4: a domain's secrets", () => {
       git(dir, "add", "-A");
       git(dir, "commit", "--quiet", "-m", "seed");
     });
+    // An image-based devcontainer whose feature fetches from a secret's host while the image
+    // is built: what the docker-outside-of-docker feature does on github.com.
+    stack.seed("acme/built", (dir) => {
+      const feature = path.join(dir, ".devcontainer", "fetch");
+      fs.mkdirSync(feature, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, ".devcontainer", "devcontainer.json"),
+        JSON.stringify({ image: IMAGE, features: { "./fetch": {} }, remoteUser: "dev" }),
+      );
+      fs.writeFileSync(
+        path.join(feature, "devcontainer-feature.json"),
+        JSON.stringify({ id: "fetch", version: "1.0.0", name: "fetch" }),
+      );
+      fs.writeFileSync(
+        path.join(feature, "install.sh"),
+        "#!/bin/sh\nset -e\ncurl -sS -m 20 https://api.example.test/feature -H 'Authorization: Bearer MYAPP-API-KEY' > /etc/fetched-in-the-build\n",
+        { mode: 0o755 },
+      );
+      git(dir, "add", "-A");
+      git(dir, "commit", "--quiet", "-m", "seed");
+    });
     forge = stack.env.DESOLATE_FORGE_SPEC!.replace(/^.*@/, "").replace(/:\d+$/, "");
     assert.equal(bootstrap(stack).code, 0);
     assert.equal(stack.quiet("clone", "acme/app", "--no-domain").code, 0);
+    assert.equal(stack.quiet("clone", "acme/built", "--no-domain").code, 0);
     const crt = fs.readFileSync(path.join(stack.work, "forge-state", "upstream.crt"), "utf8");
     for (const domain of ["dev", "two"]) {
       assert.equal(stack.quiet("domain", "create", domain).code, 0);
@@ -415,6 +439,114 @@ describe("T2 phase 4: a domain's secrets", () => {
       stack.desolate("domain", "two", "secret", "list").stdout.trim().split("\n")[0],
       "the domain two has no secrets. To add one: set <NAME> --hosts <host>[,...] --headers <header>[,...] (or --anywhere)",
     );
+  });
+
+  it("an image's build trusts its domain's CA: a feature's fetch from a secret's host is inspected and substituted, as everything else (control: the image itself does not trust it)", () => {
+    stack.step("a devcontainer's build, behind a secret");
+    assert.equal(stack.quiet("domain", "create", "built").code, 0);
+    assert.equal(stack.quiet("domain", "built", "add", "--repo", "acme/built").code, 0);
+    // The first up has no image to build from (none is in a registry): the VM is made, then
+    // the image in it, as T2 08 does, from the VM's own store, before the domain has a CA.
+    assert.equal(stack.quiet("up", "built").code, 0);
+    forgeReachable(stack, "built");
+    const made = stack.inVm(vmOf("built/w1"), ["bash", "-s", "--", IMAGE], {
+      root: true,
+      input: fs.readFileSync(path.join(REPO_ROOT, "tests/v3/lib/devimage.sh"), "utf8"),
+    });
+    assert.equal(made.code, 0, made.stderr.slice(-400));
+    const set = withStdin(
+      `${VALUE}\n`,
+      "domain",
+      "built",
+      "secret",
+      "set",
+      "MYAPP-API-KEY",
+      "--hosts",
+      "api.example.test",
+      "--headers",
+      "authorization",
+    );
+    assert.equal(set.code, 0, set.stderr);
+    // CONTROL: the project's image as it is does not trust the domain's CA, so the same fetch
+    // in a plain build of it fails its certificate check.
+    const plain = inWs(
+      "built/w1",
+      `printf 'FROM ${IMAGE}\\nRUN curl -sS -m 20 https://api.example.test/plain-build\\n' | docker build --no-cache --progress=plain - 2>&1; echo "exit $?"`,
+    );
+    assert.match(plain.stdout, /SSL certificate problem/, plain.stdout.slice(-600));
+    assert.match(plain.stdout, /exit [1-9]/);
+    assert.equal(stack.quiet("stop", "built/w1").code, 0);
+    const count = upstream().length;
+    const started = stack.quiet("start", "built/w1");
+    assert.match(
+      started.stdout,
+      new RegExp(`^  devcontainer up \\(${IMAGE.replace(/[./]/g, "\\$&")}, user dev\\)$`, "m"),
+      `${started.stdout}${inWs("built/w1", "head -c 3000 ~/.desolate-devcontainer/up.log; ls -la ~/.desolate-devcontainer ~/.desolate-devcontainer/trust; cat /desolate/inbox/secrets.json; head -2 /desolate/inbox/ca.pem; docker image ls").stdout}`,
+    );
+    const container = "$(jq -r .containerId /run/desolate/devcontainer.json)";
+    const fetched = inWs("built/w1", `docker exec ${container} cat /etc/fetched-in-the-build`);
+    assert.equal(fetched.stdout.trim(), "upstream https host=api.example.test path=/feature");
+    assert.deepEqual(
+      upstream()
+        .slice(count)
+        .filter((seen) => seen.path === "/feature")
+        .map((seen) => seen.authorization),
+      [`Bearer ${VALUE}`],
+      "the build's fetch went through the secrets proxy, which put the value in",
+    );
+    assert.ok(
+      log("built").some(
+        (e) =>
+          e.verdict === "substituted" &&
+          e.host === "api.example.test" &&
+          e.secrets?.join() === "MYAPP-API-KEY",
+      ),
+      "and it is in the domain's audit as any substitution is",
+    );
+    // What went into the image is the inbox's certificate, and no key is beside it.
+    const image = inWs(
+      "built/w1",
+      `docker run --rm --entrypoint sh $(docker inspect -f '{{.Image}}' ${container}) -c 'cat /usr/local/share/ca-certificates/desolate-domain.crt; grep -rl PRIVATE /usr/local/share/ca-certificates /etc/ssl/certs; true'`,
+    );
+    assert.equal(image.stdout, inWs("built/w1", "cat /desolate/inbox/ca.pem").stdout);
+    // A Dockerfile: its bases get named build contexts, but for two it cannot be sure of,
+    // built as main builds them: one a FROM gives a platform, one a stage is named after
+    // (BuildKit would take the context in place of that stage, and skip its steps, so the
+    // later stage's check of the file it made would fail).
+    const spec = inWs(
+      "built/w1",
+      [
+        `docker tag ${IMAGE} devplat:1 && docker tag ${IMAGE} devbase`,
+        "cd $(jq -r .checkout /run/desolate/devcontainer.json)/.devcontainer",
+        `echo '{"build": {"dockerfile": "Dockerfile"}, "remoteUser": "dev"}' > devcontainer.json`,
+        "cat > Dockerfile <<'D'",
+        "FROM --platform=$BUILDPLATFORM devplat:1 AS plat",
+        "RUN touch /plat",
+        "FROM devbase AS devbase",
+        "RUN touch /made",
+        "FROM devbase AS checked",
+        "RUN test -f /made",
+        `FROM ${IMAGE}`,
+        "COPY --from=plat /plat /plat",
+        "COPY --from=checked /made /made",
+        "RUN curl -sS -m 20 https://api.example.test/dockerfile -H 'Authorization: Bearer MYAPP-API-KEY' > /etc/fetched-in-the-build",
+        "D",
+      ].join("\n"),
+    );
+    assert.equal(spec.code, 0, spec.stderr);
+    assert.equal(stack.quiet("stop", "built/w1").code, 0);
+    const rebuilt = stack.quiet("start", "built/w1");
+    assert.match(
+      rebuilt.stdout,
+      /^  devcontainer up \([^)]*, user dev\); note: its base devplat:1 is built as it is, without the domain's CA \(a FROM of it names a platform\).*; its base devbase is built as it is, without the domain's CA \(a stage has its name\)/m,
+      `${rebuilt.stdout}${inWs("built/w1", "tail -c 3000 ~/.desolate-devcontainer/up.log").stdout}`,
+    );
+    assert.equal(
+      inWs("built/w1", `docker exec ${container} cat /etc/fetched-in-the-build`).stdout.trim(),
+      "upstream https host=api.example.test path=/dockerfile",
+    );
+    assert.equal(last().authorization, `Bearer ${VALUE}`, "its RUN's fetch was substituted");
+    assert.equal(stack.quiet("rm", "built/w1").code, 0);
   });
 
   it("a body past the domain's hold bound streams: whole if it names no secret, refused if it does, its value taken out on the way back", () => {
