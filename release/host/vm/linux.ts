@@ -152,8 +152,8 @@ const childrenOf = (pid: string, proc: string) =>
  *  virtiofsd's always; QEMU's with no egress), under no_new_privs (which Landlock sets) and a
  *  seccomp filter. QEMU is found from the pid Lima keeps (qemu.pid); each virtiofsd among the
  *  children of Lima's host agent (ha.pid), as the one child of a launcher, one for each share
- *  in confine.json: a virtiofsd Lima ran as it is, there, is not. null: the kernel could not
- *  be asked. A VM that Lima itself started has no such chain of processes. */
+ *  in confine.json (a share whose virtiofsd Lima ran as it is has none). null: the kernel
+ *  could not be asked. A VM that Lima itself started has no such chain of processes. */
 export const runsConfined = (dir: string, proc = "/proc"): boolean | null => {
   try {
     const said = JSON.parse(fs.readFileSync(path.join(dir, "confine.json"), "utf8")) as {
@@ -168,12 +168,11 @@ export const runsConfined = (dir: string, proc = "/proc"): boolean | null => {
     };
     const pidIn = (file: string) => fs.readFileSync(path.join(dir, file), "utf8").trim();
     const virtiofsds: string[] = [];
-    for (const child of childrenOf(pidIn("ha.pid"), proc)) {
-      const exe = fs.readlinkSync(path.join(proc, child, "exe"));
-      const held = exe === NS_LAUNCHER ? childrenOf(child, proc) : [];
-      if (exe === NS_LAUNCHER) virtiofsds.push(held.length === 1 ? held[0]! : "");
-      else if (path.basename(exe).includes("virtiofsd")) return false;
-    }
+    for (const child of childrenOf(pidIn("ha.pid"), proc))
+      if (fs.readlinkSync(path.join(proc, child, "exe")) === NS_LAUNCHER) {
+        const held = childrenOf(child, proc);
+        virtiofsds.push(held.length === 1 ? held[0]! : "");
+      }
     return (
       jailed(
         jailedPid(pidIn("qemu.pid"), proc),
