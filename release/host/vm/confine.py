@@ -291,9 +291,11 @@ def enter(vm, cmd):
     # What Lima reads of its environment that leads to a QEMU, a virtiofsd or their files, set
     # to what this namespace holds, every path as it really is ($HOME: the vhost-user files and
     # the firmware; $XDG_CACHE_HOME: the images; $LIMA_HOME); and none of the XDG_ and QEMU_
-    # variables but these, nor the user's bus. ($PATH leads Lima to qemu-img, which runs here.)
+    # variables but these, nor the user's bus, nor $TMPDIR (its host agent stats it, and the
+    # person's may be in a home hidden here: this namespace's /tmp is its own). ($PATH leads
+    # Lima to qemu-img, which runs here.)
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("XDG_", "QEMU_")) and k != "DBUS_SESSION_BUS_ADDRESS"}
+           if not k.startswith(("XDG_", "QEMU_")) and k not in ("DBUS_SESSION_BUS_ADDRESS", "TMPDIR")}
     env.update(cfg["env"])
     env[f"QEMU_SYSTEM_{ARCH.upper()}"] = f"{RUN}/bin/qemu-system-{ARCH}"
     drop = ["/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--"]

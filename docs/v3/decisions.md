@@ -1247,7 +1247,7 @@ virtiofsd 1.10.0), each mechanism beside a control with it taken away, guest as 
 | a socket of another family | seccomp on every jailed process: only unix, IPv4, IPv6 and netlink sockets (EAFNOSUPPORT for the rest); vsock among those refused, which no network namespace cuts (CID 2 is the host to a guest, and the hypervisor to a host that is a cloud VM) | the stand-in, unconfined, made vsock sockets to CIDs 1 and 2 |
 | the kernel's keyrings | seccomp: `add_key`, `request_key`, `keyctl` fail (EPERM). The session keyring is the login's, in no namespace, and `request_key` can have the host itself look a key up over its own network (dns_resolver) | the stand-in, unconfined, added a key and read the session keyring's id |
 | TCP from a jail | Landlock's network rules: a virtiofsd binds and connects to nothing, in a network namespace of its own besides; a VM's QEMU binds only its ssh port (the one Lima forwards from 127.0.0.1, which the wrapper also checks), and with no egress connects only to the link's port. QEMU of a VM with egress (the root, the base) connects anywhere: slirp, inside it, makes the guest's connections | the stand-in, unconfined, connected to a listener on the host's loopback and bound any free port |
-| a QEMU or virtiofsd Lima runs as it is | the helper sets what Lima 2.3.0 reads to find them (`$HOME`, which names the first place it looks for a vhost-user file and the firmware, `$LIMA_HOME`, `$XDG_CACHE_HOME`, each to the namespace's own real path; `$QEMU_SYSTEM_<ARCH>`, the wrapper) and clears every other `XDG_` and `QEMU_` variable; the first and last places Lima looks for a vhost-user file are emptied in the namespace, so the wrapper's is the one it can find (also if the wrapper did not answer `--version`, when Lima would go on to the next). doctor checks every running VM's QEMU and each of its virtiofsd, by the processes themselves | outside the namespace the same lookup found a vhost-user file planted in `$HOME`; on T4 every suite runs with one planted there naming the real virtiofsd, and with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` set to another |
+| a QEMU or virtiofsd Lima runs as it is | the helper sets what Lima 2.3.0 reads to find them (`$HOME`, which names the first place it looks for a vhost-user file and the firmware, `$LIMA_HOME`, `$XDG_CACHE_HOME`, each to the namespace's own real path; `$QEMU_SYSTEM_<ARCH>`, the wrapper) and clears every other `XDG_` and `QEMU_` variable and `$TMPDIR` (Lima's host agent stats it; a person's may be in a home the namespace hides, as one run under a link was); the first and last places Lima looks for a vhost-user file are emptied in the namespace, so the wrapper's is the one it can find (also if the wrapper did not answer `--version`, when Lima would go on to the next). doctor checks every running VM's QEMU and each of its virtiofsd, by the processes themselves | outside the namespace the same lookup found a vhost-user file planted in `$HOME`; on T4 every suite runs with one planted there naming the real virtiofsd, and with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` set to another |
 
 Port-only Landlock (TCP connect to the link's port) is not enough and is not used: slirp, inside
 QEMU, connected to the host's LAN address at the link's port for the guest. Nor 9p (one QEMU
@@ -1308,7 +1308,13 @@ both sockets reached); the read-only filter cut back to the classic calls (`io_u
 namespace (the stand-in was not its jail's pid 1, though Landlock's scope still refused the
 signal), and with the signal scope gone too (the signal reached a process outside); an
 unrecognised virtiofsd run as it was asked (it ran); no parent-death signal (the jail outlived
-the process Lima killed). On those machines' ext4, `FS_IOC_FSSETXATTR` and `file_setattr` with
+the process Lima killed); and of the rules added after a second review: any socket family
+allowed (vsock to CIDs 1 and 2 reached a transport), no keyring rule (a key added, the session
+keyring read), virtiofsd in the host's network namespace, no Landlock TCP rules (a host's
+loopback listener refused only by the namespace; QEMU bound any port), QEMU's network not
+checked (one forwarded from every address ran), Lima's variables kept, the other vhost-user
+folders kept (Lima's lookup found the planted file), the inheritable capabilities kept, locks
+allowed on a read-only share, and a share matched by its real path only. On those machines' ext4, `FS_IOC_FSSETXATTR` and `file_setattr` with
 FS_XFLAG_NODUMP are refused by the filesystem itself even unconfined (ENOTSUP, EINVAL): for
 those two the control shows the call reaching the filesystem, not a file changed.
 

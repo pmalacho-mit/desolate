@@ -54,9 +54,8 @@ def attempt(op, arg):
         os.unlink(arg)
     elif op == "exists":
         os.stat(arg)
-    elif op == "connect":
+    elif op == "connect":  # blocking: a timeout would ask an ioctl (FIONBIO) a filter refuses
         s = socket.socket(socket.AF_UNIX)
-        s.settimeout(2)
         s.connect("\0" + arg[1:] if arg.startswith("@") else arg)
         s.close()
     elif op == "vsock":  # to a CID: a stream socket, connected to a port nothing listens on
@@ -74,7 +73,6 @@ def attempt(op, arg):
         sc(KEYS[2], ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0))
     elif op in ("tcp-connect", "tcp-bind"):
         s = socket.socket()
-        s.settimeout(2)
         try:
             (s.connect if op == "tcp-connect" else s.bind)(("127.0.0.1", int(arg)))
         finally:
@@ -254,7 +252,7 @@ def inside(plan):
     locks = [[k, op, f"{ro}/f"] for k, op in plan["locks"]]
     # What Lima is given here to find QEMU and virtiofsd by (the driver runs where Lima would).
     env = dict(os.environ)
-    runs["env"] = {k: env.get(k) for k in sorted(env) if k.startswith(("XDG_", "QEMU_")) or k in ("HOME", "LIMA_HOME")}
+    runs["env"] = {k: env.get(k) for k in sorted(env) if k.startswith(("XDG_", "QEMU_")) or k in ("HOME", "LIMA_HOME", "TMPDIR")}
     runs["virtiofsd found"] = virtiofsd_found(env)
     runs["/usr/share/qemu/vhost-user"] = sorted(os.listdir("/usr/share/qemu/vhost-user"))
     runs["own net"] = os.readlink("/proc/self/ns/net")
@@ -335,7 +333,7 @@ def inside(plan):
     runs["control"] = said(wrapper("virtiofsd", ["--version"], tries + plan["host_net"] + plan["qemu_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
     # The real virtiofsd and QEMU, in their jails, with the filters of a read-only share.
     qemu_real, virtiofsd_real = plan["reals"]
-    v = wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-3.sock", "--shared-dir", ro], real=virtiofsd_real)
+    v = wrapper("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-3.sock", "--shared-dir", plan["ro_location"]], real=virtiofsd_real)
     time.sleep(3)
     v.kill()
     runs["real virtiofsd"] = {"err": v.communicate()[1][-2000:]}
@@ -369,7 +367,7 @@ def main():
         json.dump({"type": "fs", "binary": STANDIN}, f)
     arch = os.uname().machine
     steer = {"HOME": fake_home, "XDG_CONFIG_HOME": fake_home, "XDG_DATA_HOME": fake_home, "XDG_DATA_DIRS": fake_home,
-             f"QEMU_SYSTEM_{arch.upper()}": f"/usr/bin/qemu-system-{arch}", "QEMU_AUDIO_DRV": "none"}
+             f"QEMU_SYSTEM_{arch.upper()}": f"/usr/bin/qemu-system-{arch}", "QEMU_AUDIO_DRV": "none", "TMPDIR": fake_home}
     n = os.getpid()
     # What the host has that no VM process is to reach: a terminal of this user's, a
     # shared-memory file, and unix sockets in /var/tmp, in /dev/shm and in the abstract space.
@@ -492,7 +490,7 @@ def main():
     # same variables lead it to outside.
     own = {"HOME": os.path.join(t, "home"), "LIMA_HOME": os.path.dirname(vm), "XDG_CACHE_HOME": t,
            f"QEMU_SYSTEM_{arch.upper()}": f"/run/desolate/bin/qemu-system-{arch}"}
-    check(runs["env"] == own, f"Lima's HOME, LIMA_HOME, XDG_ and QEMU_ variables are the namespace's own ({runs['env']})")
+    check(runs["env"] == own, f"Lima's HOME, LIMA_HOME, TMPDIR, XDG_ and QEMU_ variables are the namespace's own ({runs['env']})")
     check(runs["virtiofsd found"] == "/run/desolate/bin/virtiofsd" and found_outside == STANDIN,
           f"the virtiofsd Lima finds is the wrapper ({runs['virtiofsd found']}); control: the vhost-user file in $HOME names {found_outside}")
     check(runs["/usr/share/qemu/vhost-user"] == [] and os.listdir("/usr/share/qemu/vhost-user") != [],
