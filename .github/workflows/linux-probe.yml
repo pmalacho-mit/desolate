@@ -46,10 +46,11 @@ jobs:
         run: bash probe/linux/run.sh control
         continue-on-error: true
         timeout-minutes: 13
+      # Without KVM (arm64) v1 boots under TCG, in about ten minutes or more.
       - name: v1
         run: bash probe/linux/run.sh v1
         continue-on-error: true
-        timeout-minutes: 13
+        timeout-minutes: ${{ matrix.runner == 'ubuntu-24.04-arm' && 36 || 13 }}
       - name: v2
         run: bash probe/linux/run.sh v2
         continue-on-error: true

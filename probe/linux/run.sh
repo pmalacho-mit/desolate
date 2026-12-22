@@ -48,7 +48,7 @@ info() { local n=$1; shift; local o; o=$(timeout 60 "$@" 2>&1); rec "$n" "info" 
 tcp_to() { timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2 && head -c 64 <&3"; }
 udp_to() { python3 -c "import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(3);s.sendto(b'p',('$1',$2));print(s.recvfrom(64)[0])"; }
 KVM_OK() { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }
-TMO() { KVM_OK && echo 10m || echo 11m; }
+TMO() { KVM_OK && echo 10m || echo 30m; }
 
 # ---------------------------------------------------------------- shares and VMs
 fill_share() { # a share's made-up contents, the same every time
@@ -389,6 +389,14 @@ step_mech() {
   info unix.docker-socket-outside-rules $CONFINE run --rx /usr --rx /etc -- curl -s -m 3 --unix-socket /var/run/docker.sock http://localhost/_ping
   info unix.user-service-manager-outside-rules $CONFINE run --rx /usr --rx /etc -- systemd-run --user --quiet --pipe --wait cat "$PRIVATE/notes.txt"
   rec landlock.rights info "$($CONFINE bits)"
+  # seccomp: the metadata filter a read-only share's virtiofsd runs under (this arch's numbers)
+  local m=$SHARES/mech-meta
+  fill_share "$m"
+  control seccomp.metadata.chmod-control chmod 600 "$m/existing.txt"
+  must_fail seccomp.metadata.chmod $CONFINE seccomp-meta chmod 644 "$m/existing.txt"
+  must_fail seccomp.metadata.utimes $CONFINE seccomp-meta touch -m -d 2001-02-03 "$m/keep.txt"
+  must_fail seccomp.metadata.xattr $CONFINE seccomp-meta python3 -c "import os;os.setxattr('$m/keep.txt','user.probe',b'x')"
+  control seccomp.metadata.read-still $CONFINE seccomp-meta cat "$m/keep.txt"
   # A bind mount as the share's owner
   mkdir -p "$SHARES/mech-target"
   must_fail mount.bind-as-user mount --bind "$PRIVATE" "$SHARES/mech-target"
@@ -453,6 +461,9 @@ EOF
 
 step_control() {
   cleanup_vms
+  # Without KVM (GitHub's arm64 machines) a boot under TCG takes about ten minutes: this job's
+  # time goes to v1, the confined VM, instead.
+  KVM_OK || { rec skipped info "no KVM: the time goes to v1"; return; }
   local vm=c
   make_vm $vm virtiofs 47021
   if start_vm $vm; then
@@ -516,6 +527,7 @@ step_v1() {
   else
     rec boot FAILED "$BOOT s: $(grep -iE 'error|fatal|confine|landlock|denied' "$OUT/logs/$vm-ha-$START_N.stderr.log" | tail -4)"
     stop_vm $vm
+    KVM_OK || return
     v1_cfg true 0 false
     rm -f "$LIMA_HOME"/v1/probe-*.log
     if start_vm $vm $how; then rec boot-without-metadata-filter ok "$BOOT s"; else

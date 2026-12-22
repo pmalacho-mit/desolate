@@ -390,6 +390,7 @@ def virtiofsd_wrapper(real, args):
         out.append(f"--sandbox={cfg['sandbox']}")
     if cfg.get("landlock_files", True):
         r = rules_for(cfg, inst, "virtiofsd")
+        r.path(real, RX)  # a virtiofsd outside the system's folders (a newer one, built here)
         r.fd_rule(fd, RO if share.get("landlock", "rw") == "ro" else r.fs_all, shared)
         if cfg.get("delay"):
             open(os.path.join(inst, f"probe-ready-virtiofsd-{os.path.basename(shared)}"), "w").close()
