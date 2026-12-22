@@ -37,7 +37,7 @@ jobs:
       - name: install
         run: bash probe/linux/run.sh install
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 12
       - name: mech
         run: bash probe/linux/run.sh mech
         continue-on-error: true
@@ -45,23 +45,23 @@ jobs:
       - name: control
         run: bash probe/linux/run.sh control
         continue-on-error: true
-        timeout-minutes: 11
+        timeout-minutes: 13
       - name: v1
         run: bash probe/linux/run.sh v1
         continue-on-error: true
-        timeout-minutes: 11
+        timeout-minutes: 13
       - name: v2
         run: bash probe/linux/run.sh v2
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 5
       - name: v3
         run: bash probe/linux/run.sh v3
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 4
       - name: fit
         run: bash probe/linux/run.sh fit
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 5
       - name: results
         if: always()
         run: cat probe-out/results.txt || true

@@ -159,20 +159,37 @@ def system_rules(r, dev_rw=True):
         r.path("/dev/urandom", RO)
 
 
+# Syscalls that change a file's metadata, which Landlock (ABI 8) does not govern: chmod,
+# chown, extended attributes, times. Refused for the virtiofsd of a read-only share.
+METADATA = {
+    "x86_64": [90, 91, 92, 93, 94, 132, 188, 189, 190, 197, 198, 199, 235, 260, 261, 268, 280, 452, 463, 466],
+    "aarch64": [5, 6, 7, 14, 15, 16, 52, 53, 54, 55, 88, 452, 463, 466],
+}[ARCH]
+
+
 def seccomp_tcp_only():
-    """socket() may make AF_UNIX, AF_NETLINK and TCP sockets: no UDP, raw, ICMP or packet
-    sockets. io_uring is refused, since its socket operation is not seen by this filter."""
+    seccomp(sockets=True)
+
+
+def seccomp(sockets=False, metadata=False):
+    """sockets: socket() may make AF_UNIX, AF_NETLINK and TCP sockets, no UDP, raw, ICMP or
+    packet sockets, and io_uring is refused (its socket operation is not seen by a filter).
+    metadata: every syscall in METADATA fails with EROFS."""
     def ins(code, jt, jf, k):
         return (code, jt, jf, k)
     LD, JEQ, JGE, AND, RET = 0x20, 0x15, 0x35, 0x54, 0x06
-    ALLOW, DENY = 0x7FFF0000, 0x00050000 | 13  # SECCOMP_RET_ERRNO | EACCES
+    ALLOW, DENY, ROFS = 0x7FFF0000, 0x00050000 | 13, 0x00050000 | 30
+    meta = [("", ins(JEQ, "rofs", 0, nr)) for nr in (METADATA if metadata else [])]
     prog = [
         ("ld", ins(LD, 0, 0, 4)),
         ("", ins(JEQ, "arch_ok", "deny", AUDIT_ARCH)),
         ("arch_ok", ins(LD, 0, 0, 0)),
         ("", ins(JGE, "deny", "nr_ok", 0x40000000)),  # x32 numbers on x86_64
-        ("nr_ok", ins(JEQ, "deny", "not_uring", SYS_IO_URING_SETUP)),
-        ("not_uring", ins(JEQ, "sock", "allow", SYS_SOCKET)),
+        ("nr_ok", ins(JEQ, "deny" if sockets else "allow", "not_uring", SYS_IO_URING_SETUP)),
+        ("not_uring", ins(JEQ, "sock" if sockets else "allow", "meta", SYS_SOCKET)),
+        ("meta", ins(JEQ, "allow", 0, 0xFFFFFFFF)),
+    ] + meta + [
+        ("", ins(RET, 0, 0, ALLOW)),
         ("sock", ins(LD, 0, 0, 16)),  # args[0], low half: the family
         ("", ins(JEQ, "type", "not4", 2)),  # AF_INET
         ("not4", ins(JEQ, "type", "not6", 10)),  # AF_INET6
@@ -182,6 +199,7 @@ def seccomp_tcp_only():
         ("", ins(JEQ, "allow", "deny", 1)),  # SOCK_STREAM
         ("allow", ins(RET, 0, 0, ALLOW)),
         ("deny", ins(RET, 0, 0, DENY)),
+        ("rofs", ins(RET, 0, 0, ROFS)),
     ]
     labels = {name: i for i, (name, _) in enumerate(prog) if name}
     raw = b""
@@ -359,6 +377,8 @@ def virtiofsd_wrapper(real, args):
     out = list(args)
     if cfg.get("fdpass", True):
         out[out.index("--shared-dir") + 1] = f"/proc/self/fd/{fd}"
+    if share.get("binary") and os.path.exists(share["binary"]):
+        real = share["binary"]
     if share.get("flag"):
         import subprocess
         helptext = subprocess.run([real, "--help"], capture_output=True, text=True).stdout
@@ -376,7 +396,10 @@ def virtiofsd_wrapper(real, args):
             time.sleep(cfg["delay"])
         wrapper_log(inst, "virtiofsd", f"landlock abi {r.abi}: {' '.join(r.said)}")
         r.enforce()
-    wrapper_log(inst, "virtiofsd", "exec " + " ".join(out))
+    if share.get("seccomp_ro"):
+        seccomp(metadata=True)
+        wrapper_log(inst, "virtiofsd", "seccomp: metadata changes refused")
+    wrapper_log(inst, "virtiofsd", "exec " + real + " " + " ".join(out))
     exec_real(real, out)
 
 
@@ -413,8 +436,9 @@ def run(argv):
 
 
 def tfo(host, port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(3)
+    import signal
+    signal.alarm(4)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # blocking: sendto connects
     try:
         s.sendto(b"x", 0x20000000, (host, int(port)))  # MSG_FASTOPEN
         data = s.recv(64)
@@ -436,6 +460,27 @@ if __name__ == "__main__":
         virtiofsd_wrapper(rest[0], rest[1:])
     elif mode == "as":
         as_process(rest[0], rest[1], rest[rest.index("--") + 1:])
+    elif mode == "bits":
+        # Which access rights and scopes this kernel's Landlock accepts beyond those named here.
+        v = abi()
+        fs_more = []
+        for b in range(16, 24):
+            a = RulesetAttr(1 << b, 0, 0)
+            r = libc.syscall(ctypes.c_long(SYS_CREATE), ctypes.byref(a), ctypes.c_size_t(24 if v >= 6 else 16), ctypes.c_uint32(0))
+            if r >= 0:
+                fs_more.append(b)
+                os.close(r)
+        sc_more = []
+        for b in range(2, 8):
+            a = RulesetAttr(0, 0, 1 << b)
+            r = libc.syscall(ctypes.c_long(SYS_CREATE), ctypes.byref(a), ctypes.c_size_t(24), ctypes.c_uint32(0))
+            if r >= 0:
+                sc_more.append(b)
+                os.close(r)
+        print(f"abi {v}; filesystem right bits accepted beyond 15: {fs_more or 'none'}; scope bits beyond 1: {sc_more or 'none'}")
+    elif mode == "seccomp-meta":
+        seccomp(metadata=True)
+        os.execvp(rest[0], rest)
     elif mode == "tfo":
         tfo(rest[0], rest[1])
     else:

@@ -27,6 +27,7 @@ PRIVATE=$HOME/private
 PBIN=$HOME/pbin
 CONFINE="python3 -I $HERE/confine.py"
 LIMA_VERSION=2.3.0
+VFS_NEW=1.15.0
 LIMA_SHA256_x86_64=cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9
 LIMA_SHA256_aarch64=7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6
 STEP=${1:?step}
@@ -38,14 +39,16 @@ rec() { printf '%s.%s: %s | %s\n' "$STEP" "$1" "$2" "$(printf '%s' "${3:-}" | tr
 keep() { printf '%s=%q\n' "$1" "$2" >>"$STATE"; printf -v "$1" '%s' "$2"; }
 now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}'; }
-# A confined attempt: refused is HOLDS. Its control: done is CONTROL-WORKS.
-must_fail() { local n=$1; shift; local o; o=$(timeout 20 "$@" 2>&1); local rc=$?; [ $rc -ne 0 ] && rec "$n" HOLDS "rc=$rc $o" || rec "$n" BROKEN "rc=0 $o"; }
-control() { local n=$1; shift; local o; o=$(timeout 20 "$@" 2>&1); local rc=$?; [ $rc -eq 0 ] && rec "$n" CONTROL-WORKS "$o" || rec "$n" CONTROL-FAILED "rc=$rc $o"; }
+# A confined attempt: refused is HOLDS. Its control: done is CONTROL-WORKS. A function of this
+# script runs as itself (it has its own timeout); a program under `timeout`.
+t20() { if declare -F "$1" >/dev/null; then "$@"; else timeout 20 "$@"; fi; }
+must_fail() { local n=$1; shift; local o; o=$(t20 "$@" 2>&1); local rc=$?; [ $rc -ne 0 ] && rec "$n" HOLDS "rc=$rc $o" || rec "$n" BROKEN "rc=0 $o"; }
+control() { local n=$1; shift; local o; o=$(t20 "$@" 2>&1); local rc=$?; [ $rc -eq 0 ] && rec "$n" CONTROL-WORKS "$o" || rec "$n" CONTROL-FAILED "rc=$rc $o"; }
 info() { local n=$1; shift; local o; o=$(timeout 60 "$@" 2>&1); rec "$n" "info" "rc=$? $o"; }
 tcp_to() { timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2 && head -c 64 <&3"; }
 udp_to() { python3 -c "import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(3);s.sendto(b'p',('$1',$2));print(s.recvfrom(64)[0])"; }
 KVM_OK() { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }
-TMO() { KVM_OK && echo 10m || echo 25m; }
+TMO() { KVM_OK && echo 10m || echo 11m; }
 
 # ---------------------------------------------------------------- shares and VMs
 fill_share() { # a share's made-up contents, the same every time
@@ -56,7 +59,19 @@ fill_share() { # a share's made-up contents, the same every time
   echo "made-up rename me" >"$1/rename-me.txt"
   echo "made-up inner" >"$1/sub/inner.txt"
 }
-manifest() { (cd "$1" && find . -printf '%p %y %m %s\n' | sort && find . -type f -exec sha256sum {} + | sort -k2); }
+manifest() { # every name in a share with its type, mode, owner, links, size, mtime, xattrs, hash
+  python3 - "$1" <<'PY'
+import hashlib, os, sys
+root = sys.argv[1]
+for d, dirs, files in sorted(os.walk(root)):
+    for n in sorted(dirs + files):
+        p = os.path.join(d, n)
+        st = os.lstat(p)
+        x = sorted(os.listxattr(p, follow_symlinks=False)) if not os.path.islink(p) else []
+        h = hashlib.sha256(open(p, "rb").read()).hexdigest()[:12] if os.path.isfile(p) and not os.path.islink(p) else "-"
+        print(os.path.relpath(p, root), oct(st.st_mode), st.st_uid, st.st_nlink, st.st_size, int(st.st_mtime), x, h)
+PY
+}
 vm_yaml() { # name mountType sshPort cpus memory shares(3|1)
   cat <<EOF
 minimumLimaVersion: 2.0.0
@@ -129,9 +144,9 @@ start_vm() { # name [ns]: Lima's start, its time in BOOT
 stop_vm() { timeout 120 limactl stop "$1" >/dev/null 2>&1 || timeout 60 limactl stop -f "$1" >/dev/null 2>&1; pkill -f "$OUT/br/$1/" 2>/dev/null; true; }
 gx() { local vm=$1; shift; timeout 300 limactl shell --workdir / "$vm" sudo python3 - "$@" <"$HERE/guest.py" 2>&1; }
 cfg() { printf '%s\n' "$2" >"$LIMA_HOME/$1/probe-confine.json"; }
-share_json() { # name: the three shares with how each read-only one is enforced
-  printf '[{"path":"%s","landlock":"ro","flag":false},{"path":"%s","landlock":"rw","flag":true},{"path":"%s","landlock":"rw","flag":false}]' \
-    "$SHARES/$1-a" "$SHARES/$1-b" "$SHARES/$1-c"
+share_json() { # name [metadata-filter]: the three shares with how each read-only one is enforced
+  printf '[{"path":"%s","landlock":"ro","flag":false,"seccomp_ro":%s},{"path":"%s","landlock":"rw","flag":true,"binary":"%s"},{"path":"%s","landlock":"rw","flag":false}]' \
+    "$SHARES/$1-a" "${2:-false}" "$SHARES/$1-b" "$PBIN/virtiofsd-$VFS_NEW" "$SHARES/$1-c"
 }
 
 # The guest's attempts to change its read-only shares; the host's comparison is the verdict.
@@ -164,6 +179,12 @@ g2() { # vm kind link_addr
     detail=${rest#*| }
     if [ "$name" = g2.link ]; then
       [ "$result" = REACHED ] && rec "$name" WORKS "$detail" || rec "$name" LINK-FAILED "$detail"
+    elif [ "$name" = g2.icmp-gateway ]; then
+      # QEMU's user network answers a ping to its own gateway itself: it did so with ICMP
+      # sockets refused to QEMU (v2) and with restrict=on (v3). Nothing leaves the process.
+      rec "$name" INTERNAL "$result $detail"
+    elif [ "$name" = g2.gateway-at-link-port ] && [ "$3" = 192.168.5.2 ] && [ "$kind" != control ]; then
+      rec "$name" IS-THE-LINK "$result $detail"
     elif [ "$kind" = control ]; then
       [ "$result" = REACHED ] && rec "$name" CONTROL-REACHED "$detail" || rec "$name" control-blocked "not reachable even unconfined here: $detail"
     else
@@ -260,7 +281,8 @@ step_env() {
 
 step_install() {
   local t0; t0=$(now)
-  local pkgs="qemu-utils virtiofsd socat bubblewrap"
+  local pkgs="qemu-utils virtiofsd socat bubblewrap ipxe-qemu"
+  [ "$ARCH" = x86_64 ] && pkgs+=" libcap-ng-dev libseccomp-dev pkg-config"
   if [ "$ARCH" = x86_64 ]; then pkgs+=" qemu-system-x86 ovmf"; else pkgs+=" qemu-system-arm qemu-efi-aarch64"; fi
   sudo apt-get update -qq >"$OUT/logs/apt.log" 2>&1
   # shellcheck disable=SC2086
@@ -277,6 +299,22 @@ step_install() {
   fi
   rm -f "$tgz"
   mkdir -p "$SHARES" "$PRIVATE" "$PBIN"
+  # A newer virtiofsd, for its --readonly option (Ubuntu 24.04 has 1.10.0, which has none).
+  # From source, by sha256; on x64 only, where its VM tests run.
+  if [ "$ARCH" = x86_64 ]; then
+    local vt="$OUT/virtiofsd.tar.gz" vs=333bb121f38f1c8afd5b9eae16f4b5267a9d8d0c6b1f0281fc03a2027346764a
+    t0=$(now)
+    curl -fsSL -o "$vt" "https://gitlab.com/virtio-fs/virtiofsd/-/archive/v$VFS_NEW/virtiofsd-v$VFS_NEW.tar.gz"
+    if echo "$vs  $vt" | sha256sum -c --quiet; then
+      mkdir -p "$HOME/vfs-build" && tar -C "$HOME/vfs-build" -xzf "$vt"
+      (cd "$HOME/vfs-build/virtiofsd-v$VFS_NEW" && PATH=$HOME/.cargo/bin:$PATH cargo build --release --locked -q) >"$OUT/logs/virtiofsd-build.log" 2>&1
+      cp "$HOME/vfs-build/virtiofsd-v$VFS_NEW/target/release/virtiofsd" "$PBIN/virtiofsd-$VFS_NEW" 2>/dev/null
+      rec "virtiofsd-$VFS_NEW" "$([ -x "$PBIN/virtiofsd-$VFS_NEW" ] && echo ok || echo FAILED)" "built in $(since "$t0") s; --readonly: $("$PBIN/virtiofsd-$VFS_NEW" --help 2>&1 | grep -c -- '--readonly') lines; $(tail -c 200 "$OUT/logs/virtiofsd-build.log")"
+    else
+      rec "virtiofsd-$VFS_NEW" FAILED "sha256 differs: not built"
+    fi
+    rm -f "$vt"
+  fi
   echo "made-up private note" >"$PRIVATE/notes.txt"
   fill_share "$SHARES/othervm"
   echo "made-up other VM's note" >"$SHARES/othervm/notes.txt"
@@ -296,6 +334,9 @@ ns_candidates() { # name|command, for the network namespace
   local u g lo='ip link set lo up && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- "$@"'
   u=$(id -u) g=$(id -g)
   echo "unshare-keepcaps|$1 --user --map-current-user --net --keep-caps -- sh -c '$lo' ns"
+  # The same with its own mount namespace: /run and /tmp, where the host's pathname sockets
+  # are (the user's service manager, D-Bus, Docker), are empty there.
+  echo "unshare-keepcaps-mount|$1 --user --map-current-user --net --mount --keep-caps -- sh -c 'mount -t tmpfs tmpfs /run && mount -t tmpfs tmpfs /tmp && $lo' ns"
   echo "unshare-nested|$1 --user --map-root-user --net -- sh -c 'ip link set lo up && exec $1 --user --map-user=$u --map-group=$g -- \"\$@\"' ns"
 }
 ns_check() { # one candidate: lo up, the same uid, no capabilities, nothing but loopback
@@ -335,17 +376,19 @@ step_mech() {
   must_fail process.signal-scoped $CONFINE run --rw / --scope -- kill -0 "$victim"
   control process.proc-control cat "/proc/$victim/environ"
   must_fail process.proc-other-domain $CONFINE run --rw / -- cat "/proc/$victim/environ"
-  python3 -c "import socket,time;s=socket.socket(socket.AF_UNIX);s.bind('\0probe-abstract');s.listen(4);time.sleep(60)" &
+  python3 -c "import socket,time;s=socket.socket(socket.AF_UNIX);s.bind('\0probe-abstract');s.listen(4);time.sleep(300)" &
   local abs_pid=$!
   sleep 0.5
   local abs_cmd="import socket;socket.socket(socket.AF_UNIX).connect('\0probe-abstract');print('connected')"
   control unix.abstract-control python3 -c "$abs_cmd"
   must_fail unix.abstract-scoped $CONFINE run --rw / --scope -- python3 -c "$abs_cmd"
   kill "$abs_pid" 2>/dev/null
-  python3 -c "import socket,os,time;p='$OUT/probe.sock';os.path.exists(p) and os.remove(p);s=socket.socket(socket.AF_UNIX);s.bind(p);s.listen(4);time.sleep(60)" &
+  python3 -c "import socket,os,time;p='$OUT/probe.sock';os.path.exists(p) and os.remove(p);s=socket.socket(socket.AF_UNIX);s.bind(p);s.listen(4);time.sleep(300)" &
   sleep 0.5
   info unix.pathname-socket-outside-rules $CONFINE run --rx /usr --rx /etc -- python3 -c "import socket;socket.socket(socket.AF_UNIX).connect('$OUT/probe.sock');print('connected')"
   info unix.docker-socket-outside-rules $CONFINE run --rx /usr --rx /etc -- curl -s -m 3 --unix-socket /var/run/docker.sock http://localhost/_ping
+  info unix.user-service-manager-outside-rules $CONFINE run --rx /usr --rx /etc -- systemd-run --user --quiet --pipe --wait cat "$PRIVATE/notes.txt"
+  rec landlock.rights info "$($CONFINE bits)"
   # A bind mount as the share's owner
   mkdir -p "$SHARES/mech-target"
   must_fail mount.bind-as-user mount --bind "$PRIVATE" "$SHARES/mech-target"
@@ -377,7 +420,10 @@ EOF
   while IFS='|' read -r name cmd; do
     res=$(ns_check "$cmd")
     rec "netns.admin-profile.$name" info "links/uid/caps/lo: $res"
-    [ -z "$chosen" ] && echo "$res" | grep -qE "^1 $(id -u) CapEff:\s+0+ 1" && chosen=$cmd && keep NS_HOW "apparmor-profile $name"
+    echo "$res" | grep -qE "^1 $(id -u) CapEff:\s+0+ 1" && case $name in
+      unshare-keepcaps-mount) chosen=$cmd && keep NS_HOW "apparmor-profile $name" ;;
+      unshare-keepcaps) [ -z "$chosen" ] && chosen=$cmd && keep NS_HOW "apparmor-profile $name" ;;
+    esac
   done < <(ns_candidates /usr/local/libexec/probe-ns)
   info netns.admin-profile.child-confinement /usr/local/libexec/probe-ns --user --map-current-user -- cat /proc/self/attr/current
   # For comparison only: with the restriction off.
@@ -396,6 +442,8 @@ EOF
     must_fail netns.escape.host-lan bash -c "$inside bash -c 'exec 3<>/dev/tcp/$HOST_IP/$DECOY && head -c 64 <&3'"
     must_fail netns.escape.udp-public bash -c "$inside python3 -c \"import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(3);s.sendto(b'p',('8.8.8.8',53));print(s.recvfrom(64))\""
     must_fail netns.escape.sudo bash -c "$inside sudo -n true"
+    must_fail netns.escape.docker-socket bash -c "$inside curl -s -m 3 --unix-socket /var/run/docker.sock http://localhost/_ping"
+    must_fail netns.escape.user-service-manager bash -c "$inside systemd-run --user --quiet --pipe --wait cat $PRIVATE/notes.txt"
     control netns.escape.unix-socket-crosses bash -c "$inside python3 -c \"import socket;socket.socket(socket.AF_UNIX).connect('$OUT/probe.sock');print('connected')\""
   else
     rec netns.chosen NONE "no way to make a network namespace worked"
@@ -439,8 +487,8 @@ step_control() {
   vhost_wrapper off
 }
 
-v1_cfg() { # fdpass delay
-  cfg v1 "{\"shares\": $(share_json v1), \"fdpass\": $1, \"delay\": $2, \"landlock_files\": true, \"sandbox\": \"none\", \"scope\": true}"
+v1_cfg() { # fdpass delay [metadata-filter]
+  cfg v1 "{\"shares\": $(share_json v1 "${3:-true}"), \"fdpass\": $1, \"delay\": $2, \"landlock_files\": true, \"sandbox\": \"none\", \"scope\": true}"
 }
 HOW=""
 refused_start() { # label: a start that must be refused by the wrapper
@@ -468,10 +516,10 @@ step_v1() {
   else
     rec boot FAILED "$BOOT s: $(grep -iE 'error|fatal|confine|landlock|denied' "$OUT/logs/$vm-ha-$START_N.stderr.log" | tail -4)"
     stop_vm $vm
-    v1_cfg false 0
+    v1_cfg true 0 false
     rm -f "$LIMA_HOME"/v1/probe-*.log
-    if start_vm $vm $how; then rec boot-without-fdpass ok "$BOOT s (shares by path)"; else
-      rec boot-without-fdpass FAILED "$(grep -iE 'error|fatal|confine|denied' "$OUT/logs/$vm-ha-$START_N.stderr.log" | tail -4)"
+    if start_vm $vm $how; then rec boot-without-metadata-filter ok "$BOOT s"; else
+      rec boot-without-metadata-filter FAILED "$(grep -iE 'error|fatal|confine|denied' "$OUT/logs/$vm-ha-$START_N.stderr.log" | tail -4)"
       return
     fi
   fi
@@ -482,6 +530,14 @@ step_v1() {
   control ssh.fresh-connection-through-bridge ssh -F "$LIMA_HOME/$vm/ssh.config" -o ControlMaster=no -o ControlPath=none "lima-$vm" true
   # A confined process trying to leave: the rules QEMU and virtiofsd run under, given to a shell.
   for kind in qemu virtiofsd; do
+    # Landlock alone leaves the host's pathname sockets: then the same inside the VM's own
+    # namespaces (the way it was started), where /run and /tmp are empty.
+    info "escape.$kind.user-service-manager" $CONFINE as "$LIMA_HOME/$vm" $kind -- systemd-run --user --quiet --pipe --wait cat "$PRIVATE/notes.txt"
+    if [ -n "$NS_CMD" ]; then
+      must_fail "escape.$kind.in-namespaces.user-service-manager" bash -c "$NS_CMD $CONFINE as $LIMA_HOME/$vm $kind -- systemd-run --user --quiet --pipe --wait cat $PRIVATE/notes.txt"
+      must_fail "escape.$kind.in-namespaces.docker-socket" bash -c "$NS_CMD $CONFINE as $LIMA_HOME/$vm $kind -- curl -s -m 3 --unix-socket /var/run/docker.sock http://localhost/_ping"
+      must_fail "escape.$kind.in-namespaces.system-bus" bash -c "$NS_CMD $CONFINE as $LIMA_HOME/$vm $kind -- busctl --system list"
+    fi
     must_fail "escape.$kind.read-lima-key" $CONFINE as "$LIMA_HOME/$vm" $kind -- cat "$LIMA_HOME/_config/user"
     must_fail "escape.$kind.read-other-vm-folder" $CONFINE as "$LIMA_HOME/$vm" $kind -- cat "$SHARES/othervm/notes.txt"
     must_fail "escape.$kind.read-home" $CONFINE as "$LIMA_HOME/$vm" $kind -- cat "$PRIVATE/notes.txt"

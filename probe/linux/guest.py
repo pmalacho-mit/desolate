@@ -44,6 +44,10 @@ def g1(mounts):
                 ("rename", f"mv {where}/rename-me.txt {where}/renamed.txt"),
                 ("symlink", f"ln -s /etc/hostname {where}/link-by-guest"),
                 ("chmod", f"chmod 777 {where}/existing.txt"),
+                ("utimes", f"touch -m -d 2001-02-03 {where}/keep.txt"),
+                ("xattr", f"python3 -c \"import os;os.setxattr('{where}/keep.txt','user.probe',b'x')\""),
+                ("hardlink", f"ln {where}/keep.txt {where}/hardlink-by-guest"),
+                ("chown", f"chown 4242:4242 {where}/keep.txt"),
             ]:
                 rc, out = sh(cmd)
                 say(f"g1.{m}.{label}.{name}", "guest-ok" if rc == 0 else "guest-refused", out)
@@ -92,6 +96,12 @@ def udp(addr, port, payload, family=socket.AF_INET):
     try:
         s.sendto(payload, (addr, port))
         data, _ = s.recvfrom(512)
+        if payload[:2] == b"\x12\x34" and len(data) >= 12:
+            rcode, answers = data[3] & 0xF, struct.unpack(">H", data[6:8])[0]
+            if answers == 0:
+                # QEMU's user network answers a query it could not forward with an error itself.
+                return "local-reply", f"rcode {rcode}, no answer: nothing came from outside"
+            return "REACHED", f"{answers} answers"
         return "REACHED", f"{len(data)} bytes back"
     except OSError as e:
         return "blocked", e.strerror or str(e)
