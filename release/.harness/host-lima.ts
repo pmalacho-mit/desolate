@@ -190,7 +190,8 @@ export const baseStarts = async (backend: Backend): Promise<string> => {
 };
 
 /** What runsConfined (host/vm/linux.ts) answers of a running VM whose processes are as `tree`
- *  says, read from a /proc of the test's own: Lima's host agent (ha.pid); its child the QEMU
+ *  says, read from a /proc of the test's own: Lima's host agent (ha.pid), of two threads; its
+ *  child the QEMU
  *  wrapper, whose child is QEMU's launcher, whose child is QEMU; for each of the VM's two
  *  shares a launcher whose child is its virtiofsd; and Lima's ssh. Each jailed process in
  *  namespaces of its own, under no_new_privs and seccomp. */
@@ -237,7 +238,10 @@ export const procSays = (
     fs.symlinkSync(`${kind}:[4026531840]`, path.join(proc, "self", "ns", kind));
   const asLima = tree === "QEMU as Lima starts it";
   const agent = ["101", "110", ...(tree === "a share without its virtiofsd" ? [] : ["120"]), "130"];
-  pid("100", "/usr/local/bin/limactl", agent, null);
+  // (Lima's host agent, a Go program, starts them from its other threads.)
+  pid("100", "/usr/local/bin/limactl", agent.slice(0, 1), null);
+  fs.mkdirSync(path.join(proc, "100", "task", "1001"));
+  fs.writeFileSync(path.join(proc, "100", "task", "1001", "children"), agent.slice(1).join(" "));
   pid(
     "101",
     asLima ? "/usr/bin/qemu-system-x86_64" : "/usr/bin/python3.12",

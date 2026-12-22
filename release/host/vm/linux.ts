@@ -141,10 +141,14 @@ export const jailedPid = (pid: string, proc = "/proc"): string => {
   }
   return /^[1-9][0-9]*$/.test(pid) ? pid : "";
 };
+/** A process's children, those of each of its threads: a Go program's (Lima's host agent)
+ *  start from whichever of its threads makes the call, and each thread lists only its own. */
 const childrenOf = (pid: string, proc: string) =>
   fs
-    .readFileSync(path.join(proc, pid, "task", pid, "children"), "utf8")
-    .split(" ")
+    .readdirSync(path.join(proc, pid, "task"))
+    .flatMap((task) =>
+      fs.readFileSync(path.join(proc, pid, "task", task, "children"), "utf8").split(" "),
+    )
     .filter(Boolean);
 
 /** Whether a running VM's QEMU and each of its virtiofsd run as the helper starts them: each in
