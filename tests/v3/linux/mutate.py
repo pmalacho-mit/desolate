@@ -7,9 +7,9 @@ F = "release/host/vm/confine.py"
 M = {
     "qemu-whole-folder": [('jail("qemu", vm, {"files": files, "cwd": vm}, [real] + args)',
                            'jail("qemu", vm, {"files": files + [(vm, "rw")], "cwd": vm}, [real] + args)')],
-    "host-dev-and-var": [('    fresh("tmpfs", "/dev", MS_NOSUID | MS_NOEXEC, "mode=0755")', '    put("/dev", "/dev")\n    put("/var", "/var")'),
-                         ('    fresh("devpts", "/dev/pts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")', ""),
-                         ('    os.symlink("pts/ptmx", f"{JAIL}/dev/ptmx")', "")],
+    "host-dev-and-var": [('    fresh("devpts", "/dev/pts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")',
+                          '    put("/dev/pts", "/dev/pts")\n    put("/var/tmp", "/var/tmp")'),
+                         ('        fresh("tmpfs", "/dev/shm", MS_NOSUID | MS_NODEV, "mode=1777")', '        put("/dev/shm", "/dev/shm")')],
     "read-only-classic-list": [("        seccomp({**{nr: EROFS for nr in METADATA}, **{nr: ENOSYS for nr in IO_URING}}, IOCTLS)",
                                 "        seccomp({nr: EROFS for nr in METADATA[:-1]})")],
     "no-user-namespace-rule": [('    for nr in (NR["unshare"], NR["clone"]):', "    for nr in ():"), ("{**errors, CLONE3: ENOSYS}", "{**errors}")],

@@ -1239,6 +1239,10 @@ virtiofsd 1.10.0), each mechanism beside a control with it taken away, guest as 
 | a VM gets only its own shares | the helper opens each share one component at a time with no link followed and hands virtiofsd `/proc/self/fd/N`; QEMU's and virtiofsd's Landlock rules name no share but their own, not Lima's `_config`, not another VM's folder | a share swapped for a link to `_config` before the start: the guest read Lima's private key. Confined, the start is refused in half a second |
 | no egress | the VM's whole Lima (host agent, QEMU, virtiofsd) in a network namespace with only loopback; the ssh port crosses from the host's loopback by a socket made before the namespace, the link to desolate's own socket for it | TCP by address and by name, UDP DNS, the host's loopback on another port and over IPv6, its LAN address, the cloud's metadata address: all reached unconfined, none from the namespace, also after root rewrote routes and flushed the firewall |
 | what Landlock does not hold | a mount namespace with /run, /tmp, the person's home and desolate's emptied, only the VM's own folder, its shares, Lima's keys and image cache and the release put back | under Landlock alone a pathname unix socket was reached: the user's systemd ran a command unconfined, and Docker's socket answered |
+| QEMU and each virtiofsd: what they can reach | each in a jail of its own (`hold`): its own user, mount and pid namespaces, a fresh root of /usr, /etc, /sys, a /proc of its own pid namespace, /dev with null, zero, random, urandom (QEMU: and kvm), a private /dev/pts (QEMU: and /dev/shm, its memory, shared with virtiofsd by descriptor); Landlock to match; no capabilities | tried by a stand-in under the real wrappers beside the same stand-in run unconfined (`tests/v3/linux/confine-test.py`): a terminal of the user's, a shared-memory file of the host's, unix sockets in /var/tmp, /dev/shm and the abstract space, a signal to a process outside; each reached unconfined, none from the jail |
+| what Lima and desolate read later | of the VM's Lima folder QEMU is given its disk, its cloud-init image to read, its serial logs, and the virtiofsd sockets it connects to; a virtiofsd nothing of it. The sockets QEMU serves (QMP, the serial consoles) and each virtiofsd's are made by the wrapper where Lima looks for them and passed by descriptor (`-chardev ...,fd=`, `virtiofsd --fd`); `qemu.pid` is written by the wrapper, names the process Lima holds and kills, and that process's end ends the jail | the stand-in, unconfined, wrote `ssh.config`, desolate's copy of it, `desolate.json`, `lima.yaml`, `confine.json`, both pid files, made and removed files and a socket there; jailed it reached none |
+| a user namespace (every capability back) | seccomp on every jailed process: `unshare` and `clone` with `CLONE_NEWUSER` fail (EPERM), `clone3`, whose flags BPF cannot read, fails as absent (ENOSYS) so libc uses `clone`; whatever the process's AppArmor label | the stand-in unconfined made one |
+| a read-only share's metadata, the newer ways | the same filter on that virtiofsd also refuses `file_setattr` (EROFS), `io_uring_setup`, `_enter` and `_register` (ENOSYS), and every `ioctl` request but six that change no file (`chattr`'s `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR` among those refused) | each changed the host's file unconfined |
 
 Port-only Landlock (TCP connect to the link's port) is not enough and is not used: slirp, inside
 QEMU, connected to the host's LAN address at the link's port for the guest. Nor 9p (one QEMU
@@ -1251,9 +1255,20 @@ Every VM's Lima runs in a user and a mount namespace of its own; with no egress 
 the git VM), a network namespace too. In it the link needs no token: nothing else is in that
 namespace to reach its port. The root VM keeps the host's network and its resolver.
 
+The pid namespace is each jail's, not the whole VM's: Lima's own processes (limactl, its host
+agent) are trusted and write the pid files Lima and desolate read from outside (`limactl stop
+-f` SIGKILLs what they name), so those must name pids of the host's namespace. Only the jailed
+processes, which a guest that escapes would hold, are kept from naming anything outside. The
+wrappers run nothing they do not recognise as what Lima 2.3.0 runs (a VM's QEMU with only the
+VM-folder files above, Lima's four questions of QEMU, each share's virtiofsd as
+`VirtiofsdCmdline` starts it), and nothing unconfined but Lima asking either one its version.
+
 What it needs of the machine, each a line of `desolate doctor` with its fix: `/dev/kvm` read
 and write (the `kvm` group); QEMU, Ubuntu's virtiofsd and their firmware (`apt-get install`);
-Landlock ABI 3 or newer (6 or newer also scopes signals and abstract unix sockets); and **one
+Landlock ABI 6 or newer (Linux 6.12: it also keeps a jailed process from signalling outside
+its domain and from reaching an abstract unix socket, which the root VM's QEMU, in the host's
+network namespace, otherwise could; nothing else closes that at ABI 4 or 5, so doctor refuses
+them); and **one
 admin step**, since Ubuntu 24.04 refuses user namespaces to unprivileged programs (`unshare
 --map-current-user` could not write its uid_map): a root-owned copy of util-linux's `unshare`
 at `/usr/local/libexec/desolate-ns` and an AppArmor profile that lets it make them. The
@@ -1272,9 +1287,9 @@ was not its own bridge). ICMP has no control on those machines: QEMU's user netw
 echo answered even for the root VM, so the workspace's ICMP is held only by its namespace's
 having no route, not by a measurement.
 
-Not measured: Ubuntu 24.04's own 6.8 kernel (Landlock ABI 4: no scopes), arm64 Linux with KVM
-(GitHub's arm64 machines have none; the confinement held there under TCG, at a 17-minute
-boot), ioctls on a read-only share's files, and recording each share's device and inode when
+Not measured: Ubuntu 24.04's own 6.8 kernel (Landlock ABI 4, which doctor refuses: the HWE
+kernel is the fix), arm64 Linux with KVM (GitHub's arm64 machines have none; the confinement
+held there under TCG, at a 17-minute boot), and recording each share's device and inode when
 desolate makes it (a real folder of the same user's moved into a share's path passes the link
 check, as a literal path does on the Mac).
 

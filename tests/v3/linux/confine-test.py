@@ -219,8 +219,11 @@ def inside(plan):
     victims()
     p = wrapper("qemu", list(vm_args), tries + own, wait=True)
     first = p.stdout.readline()
-    with open(f"{vm}/qemu.pid") as f:
-        checks["qemu.pid names the wrapper Lima holds"] = f.read().strip() == str(p.pid)
+    try:
+        with open(f"{vm}/qemu.pid") as f:
+            checks["qemu.pid names the wrapper Lima holds"] = f.read().strip() == str(p.pid)
+    except OSError:
+        checks["qemu.pid names the wrapper Lima holds"] = False
     s = socket.socket(socket.AF_UNIX)
     try:
         s.connect(f"{vm}/qmp.sock")
@@ -340,6 +343,16 @@ def main():
         said_all = json.loads(done.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
         sys.exit(f"the driver said nothing: {done.returncode}\n{done.stderr[-3000:]}")
+    # The two controls that cannot change a file on every filesystem, asked once more here,
+    # outside any namespace, with the filesystem's name: measured, not claimed.
+    fs_type = subprocess.run(["stat", "-f", "-c", "%T", t], capture_output=True, text=True).stdout.strip()
+    for op in ("file_setattr", "fssetxattr"):
+        try:
+            attempt(op, f"{ro}/f")
+            here = "ok"
+        except OSError as e:
+            here = errno.errorcode.get(e.errno, str(e.errno))
+        print(f"info  {op} on {fs_type}, outside any namespace: {here}")
     shutil.rmtree(t, ignore_errors=True)
     runs, failed = said_all["runs"], []
 
@@ -372,8 +385,10 @@ def main():
               f"{run}: in a pid namespace of its own, under no_new_privs and seccomp ({out and out['pid']}, {out and out['status']})")
     expect = {"chmod": "EROFS", "utimes": "EROFS", "setxattr": "EROFS", "file_setattr": "EROFS", "io_uring": "ENOSYS",
               "chattr (FS_IOC_SETFLAGS)": "EPERM", "FS_IOC_FSSETXATTR": "EPERM"}
+    # A control that the filesystem itself refuses (tmpfs and others have no FS_IOC_FSSETXATTR)
+    # still shows that the call reached it: refused by the filter is its errno, not the file's.
     for label, want in expect.items():
-        check(res("ro", label) == want and res("control", label) == "ok",
+        check(res("ro", label) == want and res("control", label) != want,
               f"read-only share: {label}: refused ({res('ro', label)}); control: {res('control', label)} unconfined")
     for label in ["chmod", "utimes", "setxattr", "chattr (FS_IOC_SETFLAGS)"]:
         check(res("rw", label) == "ok", f"control: writable share: {label}: done ({res('rw', label)})")

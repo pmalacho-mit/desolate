@@ -71,10 +71,12 @@ METADATA = {
     "x86_64": [90, 91, 92, 93, 94, 132, 188, 189, 190, 197, 198, 199, 235, 260, 261, 268, 280, 452, 463, 466],
     "aarch64": [5, 6, 7, 14, 15, 16, 52, 53, 54, 55, 88, 452, 463, 466],
 }[ARCH] + [FILE_SETATTR]
-# The ioctl requests a read-only share's virtiofsd may make: none of them changes a file, and
-# its own seccomp list (virtiofsd 1.15's src/seccomp.rs) allows no ioctl at all once it serves.
-# Every other request (chattr's FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR, fs-verity...) is refused.
-IOCTLS = [0x5401, 0x5413, 0x541B, 0x5421, 0x5450, 0x5451]  # TCGETS TIOCGWINSZ FIONREAD FIONBIO FIONCLEX FIOCLEX
+# The ioctl requests a read-only share's virtiofsd may make, neither of which changes a file:
+# measured (strace, on GitHub's machines), Ubuntu's virtiofsd 1.10 made TCGETS and FIOCLEX
+# starting in its jail, and its own seccomp list (1.15's src/seccomp.rs) allows no ioctl at
+# all once it serves. Every other request (chattr's FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR,
+# fs-verity...) is refused.
+IOCTLS = [0x5401, 0x5451]  # TCGETS FIOCLEX
 # What Lima 2.3.0 asks of QEMU besides a VM (pkg/driver/qemu/qemu.go, inspectFeatures).
 QEMU_ASKS = [["-M", "none", "-accel", "help"], ["-M", "none", "-netdev", "help"], ["-machine", "help"]]
 
