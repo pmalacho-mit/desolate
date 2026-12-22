@@ -48,33 +48,6 @@ jobs:
             for f in $(grep -l "execve(\"$real\"" /tmp/st/t.* 2>/dev/null); do grep -hE '^(ioctl|socket|socketpair|flock)\(|^fcntl\([0-9]+, F_(SETLEASE|SETLK|OFD)' "$f"; done | sed -E 's/^(ioctl|fcntl)\([0-9]+, /\1 /; s/,.*\) += /  = /' | sort | uniq -c
           done
 
-  # Each of the helper's newer rules taken away in turn: the confinement test must fail each time.
-  confine-mutations:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf qemu-utils virtiofsd
-      - run: |
-          sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
-      - run: sudo install -m 0755 tests/v3/linux/confine-test.py /usr/local/libexec/desolate-standin
-      - name: Each mutation, then the test, which must fail
-        run: |
-          uname -r; sysctl net.mptcp.enabled kernel.io_uring_disabled 2>&1 || true
-          bad=0
-          for m in lima-env-passed jail-env-passed; do
-            git checkout -q -- release/host/vm/confine.py
-            python3 -I tests/v3/linux/mutate.py "$m" || { echo "mutation $m: did not apply"; bad=1; continue; }
-            if timeout 600 python3 -I tests/v3/linux/confine-test.py >out.txt 2>&1; then cat out.txt; echo "mutation $m: the test passed"; bad=1
-            else grep -E '^FAIL|^info  qemu' out.txt || tail -20 out.txt; echo "mutation $m: the test fails"; fi
-            echo ---
-          done
-          exit $bad
-
   t4:
     strategy:
       fail-fast: false

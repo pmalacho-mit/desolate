@@ -175,6 +175,13 @@ def attempt(op, arg):
             os.close(fd)
 
 
+def given_env():
+    """The variables this process was started with (not os.environ: Python sets LC_CTYPE for
+    itself in a C locale)."""
+    with open("/proc/self/environ", "rb") as f:
+        return sorted(v.split(b"=", 1)[0].decode() for v in f.read().split(b"\0") if v)
+
+
 def standin():
     asked = json.loads(sys.stdin.readline() or "{}")
     results = {}
@@ -197,7 +204,7 @@ def standin():
     status = dict(re.findall(r"^(NoNewPrivs|Seccomp):\s*(\d+)$", text, re.M))
     caps = dict(re.findall(r"^(Cap\w+):\s*([0-9a-f]+)$", text, re.M))
     print(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "status": status, "caps": caps, "net": os.readlink("/proc/self/ns/net"),
-                      "results": results, "served": served, "env": sorted(os.environ)}), flush=True)
+                      "results": results, "served": served, "env": given_env()}), flush=True)
     if asked.get("wait"):
         sys.stdin.read()
     while asked.get("linger"):  # a virtiofsd that ignores its hang-up and its input's end
