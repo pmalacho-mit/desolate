@@ -191,10 +191,9 @@ export const baseStarts = async (backend: Backend): Promise<string> => {
 
 /** What runsConfined (host/vm/linux.ts) answers of a running VM whose processes are as `tree`
  *  says, read from a /proc of the test's own: Lima's host agent (ha.pid), of two threads; its
- *  child the QEMU
- *  wrapper, whose child is QEMU's launcher, whose child is QEMU; for each of the VM's two
- *  shares a launcher whose child is its virtiofsd; and Lima's ssh. Each jailed process in
- *  namespaces of its own, under no_new_privs and seccomp. */
+ *  child the QEMU wrapper, whose child is QEMU's launcher, whose child is QEMU; for each of the
+ *  VM's two shares a wrapper whose child is a launcher whose child is its virtiofsd; and
+ *  Lima's ssh. Each jailed process in namespaces of its own, under no_new_privs and seccomp. */
 export const procSays = (
   run: (dir: string, proc: string) => boolean | null,
   tree:
@@ -250,11 +249,13 @@ export const procSays = (
   );
   if (!asLima) pid("102", launcher, ["103"], null);
   if (!asLima) pid("103", "/usr/bin/qemu-system-x86_64", [], { net: true });
-  pid("110", launcher, ["111"], null);
+  pid("110", "/usr/bin/python3.12", ["112"], null);
+  pid("112", launcher, ["111"], null);
   pid("111", virtiofsd, [], { net: true });
   if (tree === "a virtiofsd as Lima starts it") pid("120", virtiofsd, [], null);
   else if (tree !== "a share without its virtiofsd") {
-    pid("120", launcher, ["121"], null);
+    pid("120", "/usr/bin/python3.12", ["122"], null);
+    pid("122", launcher, ["121"], null);
     pid("121", virtiofsd, [], { net: tree !== "a virtiofsd in this host's network" });
   }
   pid("130", "/usr/bin/ssh", [], null);

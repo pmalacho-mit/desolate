@@ -3423,13 +3423,14 @@ declare namespace limaBackend {
 
   /** the base VM, which runs provision.sh as root: on Linux created by Lima, then started under
    *  the helper as every VM is (a plain \`limactl start\` is never asked for), with egress, its
-   *  release read-only, and Lima's image cache, which it fills, the one folder but its own Lima
-   *  writes; on a Mac (the control) started by Lima as it is */
+   *  release read-only, Lima's image cache, which it fills, and Lima's configuration folder
+   *  (its keys in it read-only) the folders but its own Lima writes; on a Mac (the control)
+   *  started by Lima as it is */
   export type BaseStarts = [
     Expect<
       Invoke<typeof baseStarts, [backend: Qemu]>,
       "=",
-      'limactl --tty=false create --name=dsl-main-base <home>/lima/base.yaml\nstopped: could not start dsl-main-base confined (exit 1)\n{"vm":"<home>/lima/dsl-main-base","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<release>","path":"<release>","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<release>","/run/systemd/resolve"],"write":["<home>/cache/lima"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":null}'
+      'limactl --tty=false create --name=dsl-main-base <home>/lima/base.yaml\nstopped: could not start dsl-main-base confined (exit 1)\n{"vm":"<home>/lima/dsl-main-base","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<release>","path":"<release>","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config/user","<home>/lima/_config/user.pub","<release>","/run/systemd/resolve"],"write":["<home>/lima/_config","<home>/cache/lima"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":null}'
     >,
     Expect<
       Invoke<typeof baseStarts, [backend: Vz]>,
@@ -3516,7 +3517,7 @@ declare namespace limaBackend {
       ]
     >,
     "=",
-    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<home>/domains/acme/repos","path":"<home>/domains/acme/repos","writable":true},{"location":"<home>/mirrors/acme/web.git","path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","<home>/run/dsl-main-cut"],"write":[],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
+    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<home>/domains/acme/repos","path":"<home>/domains/acme/repos","writable":true},{"location":"<home>/mirrors/acme/web.git","path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config/user","<home>/lima/_config/user.pub","<home>/cache/lima","<release>","<home>/run/dsl-main-cut"],"write":["<home>/lima/_config"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
   >;
 
   /** A session into a VM is ssh with Lima's configuration for it and one command line

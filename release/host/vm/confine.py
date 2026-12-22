@@ -268,19 +268,20 @@ def enter(vm, cmd):
     cfg = load(vm)
     held = {s["path"]: open_dir_no_links(s["path"]) for s in cfg["shares"]}
     # Put back where it really is, whatever link Lima reaches it by: the VM's folder and
-    # `write` (the base's image cache, which its first start fills) to write, and the rest
-    # (Lima's keys, the release, the cache) to read only. Lima writes nothing else.
+    # `write` to write, and `keep` (folders or files in them) to read only. Lima writes nothing
+    # else.
     writable = {os.path.realpath(p) for p in [vm] + cfg["write"]}
     for p in [vm] + cfg["write"] + cfg["keep"]:
-        if os.path.isdir(p):
-            held.setdefault(os.path.realpath(p), os.open(p, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
+        if os.path.exists(p):
+            held.setdefault(os.path.realpath(p), os.open(p, os.O_PATH | os.O_CLOEXEC))
     roots = sorted({"/run", "/tmp", *cfg["hide"]}, key=len)
     roots = [r for r in roots if not any(r.startswith(o + "/") for o in roots)]
     for r in roots:
         mount("tmpfs", r, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755")
     for p in sorted(held, key=len):
         if any(p.startswith(r + "/") for r in roots):
-            os.makedirs(p, exist_ok=True)
+            if os.path.isdir(f"/proc/self/fd/{held[p]}"):
+                os.makedirs(p, exist_ok=True)
             mount(f"/proc/self/fd/{held[p]}", p, None, MS_BIND | MS_REC)
             if p not in writable and p not in [s["path"] for s in cfg["shares"]]:
                 attr = struct.pack("QQQQ", MOUNT_ATTR_RDONLY, 0, 0, 0)

@@ -407,7 +407,7 @@ def inside(plan):
 
     def qemu_img(args, real=False):
         r = subprocess.run(([img] if real else ["qemu-img"]) + args, capture_output=True, text=True, env=env)
-        return {"code": r.returncode, "out": r.stdout[-500:], "err": r.stderr[-500:]}
+        return {"code": r.returncode, "out": r.stdout, "err": r.stderr[-500:]}
 
     def stat(p):
         st = os.stat(p)
@@ -478,7 +478,8 @@ def main():
     steer = {"HOME": fake_home, "XDG_CONFIG_HOME": fake_home, "XDG_DATA_HOME": fake_home, "XDG_DATA_DIRS": fake_home,
              f"QEMU_SYSTEM_{arch.upper()}": f"/usr/bin/qemu-system-{arch}", "QEMU_AUDIO_DRV": "none", "TMPDIR": fake_home,
              "DESOLATE_TEST_CANARY": "made-up"}  # and one of desolate's own, as a person's token would be
-    # What Lima's namespace gives back to read only (as Lima's keys) and to write (the cache).
+    # What Lima's namespace gives back to read only (as Lima's keys and the release) and to
+    # write (as its configuration's folder, with the keys in it read-only).
     cache = os.path.join(t, "cache")
     os.makedirs(cache)
     for p in (f"{fake_home}/kept", f"{cache}/kept"):
@@ -539,18 +540,19 @@ def main():
     with open(f"{vm}/confine.json", "w") as f:
         json.dump({"vm": vm, "launcher": LAUNCHER, "shares": [{"location": f"{t}/ro-link", "path": ro, "writable": False},
                                                               {"location": rw, "path": rw, "writable": True}],
-                   "hide": [os.path.realpath(os.path.expanduser("~"))], "keep": [ROOT, fake_home], "write": [cache],
+                   "hide": [os.path.realpath(os.path.expanduser("~"))], "keep": [ROOT, fake_home, f"{cache}/kept"], "write": [cache],
                    "env": {"HOME": fake_home, "LIMA_HOME": os.path.dirname(vm), "XDG_CACHE_HOME": t}, "net": None}, f)
     plan = {"vm": vm, "ro": ro, "rw": rw, "ro_location": f"{t}/ro-link", "outside": outside, "ssh": free[0],
             "tries": tries + [["clone3", "clone3", ""], ["usernet", "usernet", ""]], "metadata": meta,
             "locks": [["flock", "flock"], ["a lease (F_SETLEASE)", "lease"], ["a POSIX lock (F_SETLK)", "posix"], ["an OFD lock (F_OFD_SETLK)", "ofd"]],
             "host_net": host_net, "qemu_net": qemu_net, "every": every, "reals": list(confine.reals()),
-            "namespace": [["a folder kept to read: write", "write", f"{fake_home}/kept"], ["the cache: write", "write", f"{cache}/kept"]]}
+            "namespace": [["a folder kept to read: write", "write", f"{fake_home}/kept"], ["a file kept to read, in a folder to write: write", "write", f"{cache}/kept"],
+                          ["a folder to write: create", "create", f"{cache}/new"]]}
     # The controls outside: the same writes, and the stand-in given the same environment.
     outside = {}
     for label, op, arg in plan["namespace"]:
         try:
-            attempt(op, arg)
+            attempt(op, arg + ("-outside" if op == "create" else ""))
             outside[label] = "ok"
         except OSError as e:
             outside[label] = errno.errorcode.get(e.errno, str(e.errno))
@@ -631,7 +633,7 @@ def main():
     img = runs["img"]["out"] or {}
     check(img.get("pid") == 1 and img.get("status") == {"NoNewPrivs": "1", "Seccomp": "2"} and img.get("net") not in (None, runs["own net"]),
           f"img: qemu-img in a jail of its own, with no network ({img.get('pid')}, {img.get('status')})")
-    for label, want in [("a folder kept to read: write", "EROFS"), ("the cache: write", "ok")]:
+    for label, want in [("a folder kept to read: write", "EROFS"), ("a file kept to read, in a folder to write: write", "EROFS"), ("a folder to write: create", "ok")]:
         check(runs["namespace"][label] == want and outside[label] == "ok", f"Lima's namespace: {label}: {runs['namespace'][label]}; control: {outside[label]} outside")
     print(f"info  qemu-img: {json.dumps(runs['qemu-img'])}")
     check(runs["virtiofsd found"] == "/run/desolate/bin/virtiofsd" and found_outside == STANDIN,

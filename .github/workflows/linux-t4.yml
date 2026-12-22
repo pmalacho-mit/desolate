@@ -145,6 +145,7 @@ jobs:
           cp tests/v3/transcripts/*.linux.txt tests/v3/transcripts/*.actual t4-out/ 2>/dev/null || true
           cp -r /tmp/desolate-kept-logs t4-out/ 2>/dev/null || true
           { ss -tanp; ps -eo pid,ppid,etime,args | grep -E 'qemu|limactl|confine|virtiofsd' | grep -v grep; } >t4-out/processes.txt 2>&1 || true
+          echo "jails left once the suite ended: $(pgrep -fc 'host/vm/confine.py hold' || true)"
           ls -R t4-out | head -100
       - uses: actions/upload-artifact@v4
         if: always()

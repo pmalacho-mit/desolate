@@ -27,10 +27,11 @@ export const ADMIN_STEP = `sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/b
  *  folder; each share by its location in Lima's lima.yaml, the path its virtiofsd may open
  *  (lima.ts, `sharesAt`) and its access; what the mount namespace hides (the person's home and
  *  desolate's, besides /run and /tmp: desolate's own daemon socket is there, and a pathname
- *  unix socket is not Landlock's to refuse) and the folders it puts back for Lima to read only
- *  (its keys, its image cache, the release desolate runs from, the folder of desolate's socket
- *  for the VM; a VM with egress, the host's resolver) or to write (`write`: the base's image
- *  cache, which its first start fills; every VM's own folder is written);
+ *  unix socket is not Landlock's to refuse) and what it puts back for Lima to read only (its
+ *  keys, its image cache, the release desolate runs from, the folder of desolate's socket for
+ *  the VM; a VM with egress, the host's resolver) or to write (`write`: its configuration's
+ *  folder, where a start writes networks.yaml once, and the base's image cache, which its
+ *  first start fills; every VM's own folder is written);
  *  where Lima is to find its home, the person's, and its cache (`env`); and for a VM with no
  *  egress its ssh port and its link, which cross into its network namespace (`net`). Every
  *  path as it really is: the namespace is made of real paths, and a link in one would lead
@@ -55,13 +56,14 @@ export const confineJson = (vm: {
     })),
     hide: vm.hide,
     keep: [
-      path.join(vm.limaHome, "_config"),
+      path.join(vm.limaHome, "_config", "user"),
+      path.join(vm.limaHome, "_config", "user.pub"),
       ...(vm.fills ? [] : [vm.cache]),
       vm.release,
       ...(vm.net?.socket ? [path.dirname(vm.net.socket)] : []),
       ...(vm.net ? [] : ["/run/systemd/resolve"]),
     ],
-    write: vm.fills ? [vm.cache] : [],
+    write: [path.join(vm.limaHome, "_config"), ...(vm.fills ? [vm.cache] : [])],
     env: { HOME: vm.hide[0], LIMA_HOME: vm.limaHome, XDG_CACHE_HOME: path.dirname(vm.cache) },
     net: vm.net ? { ssh: vm.net.ssh, link: vm.net.link, socket: vm.net.socket ?? null } : null,
   });
@@ -96,7 +98,7 @@ declare namespace confineJson {
       ]
     >,
     "=",
-    '{"vm":"/h/.desolate/lima/dsl-main-w1","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/h/.desolate/domains/acme/repos","path":"/h/.desolate/domains/acme/repos","writable":true},{"location":"/h/.desolate/mirrors/acme/web.git","path":"/h/.desolate/mirrors/acme/web.git","writable":false}],"hide":["/h","/h/.desolate"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/h/.desolate/run/dsl-main-w1"],"write":[],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":{"ssh":41022,"link":41023,"socket":"/h/.desolate/run/dsl-main-w1/proxy.sock"}}'
+    '{"vm":"/h/.desolate/lima/dsl-main-w1","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/h/.desolate/domains/acme/repos","path":"/h/.desolate/domains/acme/repos","writable":true},{"location":"/h/.desolate/mirrors/acme/web.git","path":"/h/.desolate/mirrors/acme/web.git","writable":false}],"hide":["/h","/h/.desolate"],"keep":["/h/.desolate/lima/_config/user","/h/.desolate/lima/_config/user.pub","/h/.cache/lima","/h/desolate/release","/h/.desolate/run/dsl-main-w1"],"write":["/h/.desolate/lima/_config"],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":{"ssh":41022,"link":41023,"socket":"/h/.desolate/run/dsl-main-w1/proxy.sock"}}'
   >;
   /** the root: egress, so no network namespace, and the host's resolver kept for it; its
    *  share reached by Lima through a link, opened where it really is */
@@ -117,7 +119,7 @@ declare namespace confineJson {
       ]
     >,
     "=",
-    '{"vm":"/h/.desolate/lima/dsl-main-root","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/l/.desolate/domains","path":"/h/.desolate/domains","writable":true}],"hide":["/h"],"keep":["/h/.desolate/lima/_config","/h/.cache/lima","/h/desolate/release","/run/systemd/resolve"],"write":[],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":null}'
+    '{"vm":"/h/.desolate/lima/dsl-main-root","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"/l/.desolate/domains","path":"/h/.desolate/domains","writable":true}],"hide":["/h"],"keep":["/h/.desolate/lima/_config/user","/h/.desolate/lima/_config/user.pub","/h/.cache/lima","/h/desolate/release","/run/systemd/resolve"],"write":["/h/.desolate/lima/_config"],"env":{"HOME":"/h","LIMA_HOME":"/h/.desolate/lima","XDG_CACHE_HOME":"/h/.cache"},"net":null}'
   >;
 }
 
@@ -135,8 +137,9 @@ export const hostPlaces = () => {
   };
 };
 
-/** A VM's QEMU, from the pid Lima keeps (qemu.pid): the helper's wrapper, whose one child is
- *  the launcher of QEMU's jail, whose one child is QEMU. "" if it is not so. `proc`: where
+/** A VM's QEMU, from the pid Lima keeps (qemu.pid), or a virtiofsd from its wrapper's: the
+ *  helper's wrapper, whose one child is the launcher of its jail, whose one child is QEMU (or
+ *  virtiofsd). "" if it is not so. `proc`: where
  *  /proc is (a test's own, in runsConfined's). */
 export const jailedPid = (pid: string, proc = "/proc"): string => {
   for (let hop = 0; hop < 2 && /^[1-9][0-9]*$/.test(pid); hop++) {
@@ -159,8 +162,8 @@ const childrenOf = (pid: string, proc: string) =>
  *  a jail whose mount and pid namespaces are not this process's, nor its network namespace (a
  *  virtiofsd's always; QEMU's with no egress), under no_new_privs (which Landlock sets) and a
  *  seccomp filter. QEMU is found from the pid Lima keeps (qemu.pid); each virtiofsd among the
- *  children of Lima's host agent (ha.pid), as the one child of a launcher, one for each share
- *  in confine.json (a share whose virtiofsd Lima ran as it is has none). null: the kernel
+ *  children of Lima's host agent (ha.pid), as QEMU is from its wrapper: the wrapper's one child
+ *  a launcher, whose one child is virtiofsd; one for each share in confine.json (a share whose virtiofsd Lima ran as it is has none). null: the kernel
  *  could not be asked. A VM that Lima itself started has no such chain of processes. */
 export const runsConfined = (dir: string, proc = "/proc"): boolean | null => {
   try {
@@ -176,11 +179,11 @@ export const runsConfined = (dir: string, proc = "/proc"): boolean | null => {
     };
     const pidIn = (file: string) => fs.readFileSync(path.join(dir, file), "utf8").trim();
     const virtiofsds: string[] = [];
-    for (const child of childrenOf(pidIn("ha.pid"), proc))
-      if (fs.readlinkSync(path.join(proc, child, "exe")) === NS_LAUNCHER) {
-        const held = childrenOf(child, proc);
-        virtiofsds.push(held.length === 1 ? held[0]! : "");
-      }
+    for (const child of childrenOf(pidIn("ha.pid"), proc)) {
+      const held = child === pidIn("qemu.pid") ? [] : childrenOf(child, proc);
+      if (held.length === 1 && fs.readlinkSync(path.join(proc, held[0]!, "exe")) === NS_LAUNCHER)
+        virtiofsds.push(jailedPid(child, proc));
+    }
     return (
       jailed(
         jailedPid(pidIn("qemu.pid"), proc),
