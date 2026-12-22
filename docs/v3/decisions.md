@@ -1287,6 +1287,19 @@ was not its own bridge). ICMP has no control on those machines: QEMU's user netw
 echo answered even for the root VM, so the workspace's ICMP is held only by its namespace's
 having no route, not by a measurement.
 
+The jails were broken on purpose the same way, one rule at a time, under
+`tests/v3/linux/confine-test.py`, and it failed each time: QEMU given the VM's whole folder (it
+wrote `ssh.config`, `desolate.json`, `lima.yaml`, `confine.json` and both pid files); the host's
+`/dev/pts`, `/dev/shm` and `/var/tmp` bound in (a terminal opened, a shared-memory file read,
+both sockets reached); the read-only filter cut back to the classic calls (`io_uring` and
+`chattr` succeeded, the share's file changed); no user-namespace rule (one was made); no pid
+namespace (the stand-in was not its jail's pid 1, though Landlock's scope still refused the
+signal), and with the signal scope gone too (the signal reached a process outside); an
+unrecognised virtiofsd run as it was asked (it ran); no parent-death signal (the jail outlived
+the process Lima killed). On those machines' ext4, `FS_IOC_FSSETXATTR` and `file_setattr` with
+FS_XFLAG_NODUMP are refused by the filesystem itself even unconfined (ENOTSUP, EINVAL): for
+those two the control shows the call reaching the filesystem, not a file changed.
+
 Not measured: Ubuntu 24.04's own 6.8 kernel (Landlock ABI 4, which doctor refuses: the HWE
 kernel is the fix), arm64 Linux with KVM (GitHub's arm64 machines have none; the confinement
 held there under TCG, at a 17-minute boot), and recording each share's device and inode when

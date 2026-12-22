@@ -45,31 +45,6 @@ jobs:
           strace -f -ff -qq -e trace=execve,ioctl -o /tmp/st/t python3 -I tests/v3/linux/confine-test.py >/dev/null 2>&1 || true
           for f in $(grep -l 'execve("/usr/libexec/virtiofsd"' /tmp/st/t.* 2>/dev/null); do grep -h '^ioctl' "$f"; done | sed -E 's/^ioctl\([0-9]+, //; s/,.*\) += /  = /' | sort | uniq -c
 
-  confine-mutations:
-    strategy:
-      fail-fast: false
-      matrix:
-        mutation: [qemu-whole-folder, host-dev-and-var, read-only-classic-list, no-user-namespace-rule, no-pid-namespace, no-pid-namespace-no-signal-scope, unrecognised-virtiofsd-runs, jail-outlives-wrapper]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf virtiofsd
-      - run: |
-          sudo install -D -m 0755 -o root -g root /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
-      - run: sudo install -m 0755 tests/v3/linux/confine-test.py /usr/local/libexec/desolate-standin
-      - name: ${{ matrix.mutation }}, then the test, which must fail
-        run: |
-          python3 -I tests/v3/linux/mutate.py ${{ matrix.mutation }}
-          git diff --stat
-          if timeout 600 python3 -I tests/v3/linux/confine-test.py > out.txt 2>&1; then cat out.txt; echo "mutation ${{ matrix.mutation }}: the test passed"; exit 1; fi
-          grep -E '^(FAIL|info)' out.txt || tail -20 out.txt
-          echo "mutation ${{ matrix.mutation }}: the test fails"
-
   t4:
     strategy:
       fail-fast: false
