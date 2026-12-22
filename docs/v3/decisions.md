@@ -1262,9 +1262,13 @@ namespaces, which is what the restriction otherwise keeps from unprivileged prog
 choice of that over turning the restriction off for the whole machine is the owner's to
 confirm.
 
-T4 runs on Linux on GitHub's machines (`.github/workflows/linux-t4.yml`, one suite a job), with
-each mechanism's claim also broken on purpose there and the test named that then fails (see
-the branch's hand-back). ICMP has no control on those machines: QEMU's user network got no
+T4 runs on Linux on GitHub's machines (`.github/workflows/linux-t4.yml`, one suite a job). Each
+mechanism was also broken on purpose there, and a test of `t3/01-boundaries` failed each time:
+no metadata filter, its metadata test (chmod reached the host); a share opened through links,
+the swapped-share test (the VM started); the homes not hidden, the mount-namespace test (the
+person's files were there for QEMU); a read-only share's virtiofsd given every access, the
+read-only test; no network namespace, the workspace's start (refused: what held its ssh port
+was not its own bridge). ICMP has no control on those machines: QEMU's user network got no
 echo answered even for the root VM, so the workspace's ICMP is held only by its namespace's
 having no route, not by a measurement.
 

@@ -1302,12 +1302,14 @@ attempt(60);`,
       // ICMP. An echo carries a payload, so a ping that leaves is a channel. On Lima/vz 2.3
       // the user-mode stack really sends echoes from the host (a documentation address gets
       // no reply, 1.1.1.1 does: docs/v3/decisions.md, section 4.3), so a reply to a workspace
-      // means its echo left the Mac. Control: the root VM, whose egress is open, gets one. A
-      // host whose network answers no echo from outside (GitHub's runners) names one that
-      // does, its own address on its network: DESOLATE_TEST_PING.
-      const target = process.env.DESOLATE_TEST_PING ?? "1.1.1.1";
+      // means its echo left the Mac. Control: the root VM, whose egress is open, gets one. On
+      // Linux no control could be had: on GitHub's machines QEMU's user network got no echo
+      // answered even for the root VM (to a container on the same machine, with every group
+      // allowed ICMP sockets), so nothing is claimed there by this; a workspace's network
+      // namespace has no route at all.
+      if (process.platform !== "darwin") return;
       const ping = (where: string) =>
-        `ping -c 3 -W 2 ${target} >/dev/null 2>&1 && echo ${where}=REACHED || echo ${where}=refused`;
+        `ping -c 3 -W 2 1.1.1.1 >/dev/null 2>&1 && echo ${where}=REACHED || echo ${where}=refused`;
       const icmpControl =
         lines(stack.inRoot(["bash", "-c", ping("icmp")], { root: true }).stdout).icmp ?? "";
       const icmp = lines(asRoot("a/w1", ping("icmp")).stdout).icmp ?? "";

@@ -61,14 +61,6 @@ jobs:
         env:
           DESOLATE_TEST_REPORTER: spec
         run: |
-          # The root VM's ICMP control needs an address that answers an echo, which nothing
-          # outside GitHub's machines does: a container's, on this machine's Docker bridge. And
-          # QEMU's user network sends an echo by an ICMP datagram socket, which GitHub's image
-          # allows no group (ping_group_range "1 0"); every group, as systemd's default has it.
-          sudo sysctl -qw net.ipv4.ping_group_range="0 2147483647"
-          docker run -d --name ping-target desolate/base:latest sleep infinity >/dev/null
-          export DESOLATE_TEST_PING=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ping-target)
-          echo "ping target $DESOLATE_TEST_PING; ping_group_range $(sysctl -n net.ipv4.ping_group_range)"
           # A stack's VM folders go with the stack: their logs are copied as the suite runs
           # (logs only; not Lima's keys or the VMs' disks).
           mkdir -p t4-out/live
