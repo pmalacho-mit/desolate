@@ -48,6 +48,15 @@ const fakeLimactl = () => {
     process.env.PATH = before;
   });
 };
+/** Lima's image cache, which a qemu VM's start makes if it is not there: the test's own. */
+const ownCache = () => {
+  const cache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = path.join(home(), "cache");
+  onTestFinished(() => {
+    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = cache;
+  });
+};
 const calls = (): string[][] =>
   fs
     .readFileSync(log(), "utf8")
@@ -118,13 +127,7 @@ export const baseYaml = async (backend: Backend): Promise<string> => {
  *  the file is written. */
 export const confinement = async (backend: Backend, spec: VmSpec): Promise<string> => {
   fakeLimactl();
-  // Lima's image cache, which a qemu VM's start makes if it is not there: the test's own.
-  const cache = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = path.join(home(), "cache");
-  onTestFinished(() => {
-    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = cache;
-  });
+  ownCache();
   // The guest, once "started", has its shares mounted as the spec says.
   fs.writeFileSync(
     path.join(bin(), "mounts"),
@@ -146,12 +149,7 @@ export const confinement = async (backend: Backend, spec: VmSpec): Promise<strin
  *  Lima's own stops there (on a Mac, without the namespace launcher). */
 export const baseStarts = async (backend: Backend): Promise<string> => {
   fakeLimactl();
-  const cache = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = path.join(home(), "cache");
-  onTestFinished(() => {
-    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = cache;
-  });
+  ownCache();
   // (The stand-in makes no folder: a create is made to have made one.)
   const base = fs
     .readdirSync(limaHome(), { withFileTypes: true })
