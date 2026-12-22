@@ -1,0 +1,73 @@
+name: linux-probe
+#
+# Measures, on GitHub's Linux machines, which host mechanisms can hold a Lima QEMU VM to its
+# shares (each with its access) and to no network but one loopback port: Landlock, network
+# namespaces, seccomp and QEMU's own restrict=on, each beside an unconfined control. The
+# scripts are probe/linux/; results.txt and the logs are uploaded as the run's artifact.
+#
+# Only a push to its own branch runs it. Every value it uses is made up, and it is given no
+# secret and a token that may only read.
+on:
+  push:
+    branches: [mac/linux-probe]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-probe
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: env
+        run: bash probe/linux/run.sh env
+        continue-on-error: true
+        timeout-minutes: 2
+      - name: install
+        run: bash probe/linux/run.sh install
+        continue-on-error: true
+        timeout-minutes: 8
+      - name: mech
+        run: bash probe/linux/run.sh mech
+        continue-on-error: true
+        timeout-minutes: 4
+      - name: control
+        run: bash probe/linux/run.sh control
+        continue-on-error: true
+        timeout-minutes: 11
+      - name: v1
+        run: bash probe/linux/run.sh v1
+        continue-on-error: true
+        timeout-minutes: 11
+      - name: v2
+        run: bash probe/linux/run.sh v2
+        continue-on-error: true
+        timeout-minutes: 4
+      - name: v3
+        run: bash probe/linux/run.sh v3
+        continue-on-error: true
+        timeout-minutes: 3
+      - name: fit
+        run: bash probe/linux/run.sh fit
+        continue-on-error: true
+        timeout-minutes: 4
+      - name: results
+        if: always()
+        run: cat probe-out/results.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ matrix.runner }}
+          path: probe-out/
+          retention-days: 14
