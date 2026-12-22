@@ -113,6 +113,9 @@ changed or newly skipped). Both run on node 22.18 and up, as T1 does.
 - **T4:** a Mac, Lima >= 2.3, Docker for the stand-in forge (Colima works:
   `colima start --vm-type vz`), and the base image built as above. The forge publishes its
   ports on the Mac's loopback, including 80 and 443, which must be free.
+- **T4 on Linux** (a prototype): Ubuntu 24.04 x64 with KVM, QEMU, virtiofsd, Lima >= 2.3 and the
+  one admin step `desolate doctor` prints. GitHub runs it on a push to `mac/linux-host`
+  (`.github/workflows/linux-t4.yml`, one suite a job); its transcripts are the `.linux.txt` ones.
 
 ### On a Mac, two things about TMPDIR
 

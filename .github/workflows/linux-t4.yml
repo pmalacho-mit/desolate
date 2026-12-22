@@ -63,6 +63,13 @@ jobs:
         run: |
           # The root VM's ICMP control needs an address that answers an echo: this machine's own.
           export DESOLATE_TEST_PING=$(hostname -I | awk '{print $1}')
+          # A stack's VM folders go with the stack: their logs are copied as the suite runs
+          # (logs only; not Lima's keys or the VMs' disks).
+          mkdir -p t4-out/live
+          ( while sleep 15; do
+              find /tmp -maxdepth 6 -path '/tmp/desolate-*' \( -name '*.log' -o -name confine.json \) -size -20M \
+                -exec cp -u --parents {} t4-out/live/ \; 2>/dev/null
+            done ) &
           tests/v3/run.sh t4 tests/v3/t3/${{ matrix.suite }}.test.ts 2>&1 | tee t4-${{ matrix.suite }}.log
           exit "${PIPESTATUS[0]}"
       - name: What is left behind
@@ -72,6 +79,7 @@ jobs:
           cp t4-*.log t4-out/ 2>/dev/null || true
           cp tests/v3/transcripts/*.linux.txt tests/v3/transcripts/*.actual t4-out/ 2>/dev/null || true
           cp -r /tmp/desolate-kept-logs t4-out/ 2>/dev/null || true
+          { ss -tanp; ps -eo pid,ppid,etime,args | grep -E 'qemu|limactl|confine|virtiofsd' | grep -v grep; } >t4-out/processes.txt 2>&1 || true
           ls -R t4-out | head -100
       - uses: actions/upload-artifact@v4
         if: always()

@@ -176,6 +176,9 @@ def launch(vm, cmd):
         # The VM's ssh port on the host's loopback, made here, before the network namespace:
         # the bridge inside holds it, and carries each connection to QEMU's forward there.
         s = socket.socket()
+        # The bridge closes its side first when the VM goes, so the port's connections then
+        # wait in TIME_WAIT; without this the next start found the port taken for a minute.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", cfg["net"]["ssh"]))
         except OSError as e:
@@ -310,6 +313,9 @@ def qemu(real, args):
         cfg = load(RUN)
         r = rules_for(cfg, "qemu")
         r.path(os.path.expanduser("~/.cache/lima"), RO)
+        # slirp's resolver reads the host's, which Ubuntu keeps here (a VM with egress only:
+        # the mount namespace of one with none has no such folder).
+        r.path("/run/systemd/resolve", RO)
         r.enforce()
     os.execv(real, [real] + args)
 

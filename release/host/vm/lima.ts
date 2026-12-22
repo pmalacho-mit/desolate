@@ -1982,6 +1982,9 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       "containerd:\n  system: false\n  user: false",
       `portForwards: ${yq(NO_FORWARDS)}`,
       "networks: []",
+      // On QEMU Lima's own resolver answers at a port of the host's loopback, which the root's
+      // wall refuses (root/wall.sh): the guest asks slirp's, at 192.168.5.3:53, instead.
+      ...(confinement.vmType === "qemu" ? ["dns:\n- 192.168.5.3"] : []),
       `mounts:\n- location: ${yq(RELEASE_DIR)}\n  mountPoint: /desolate/release\n  writable: false`,
     ].join("\n") + "\n";
 
@@ -3343,11 +3346,11 @@ declare namespace limaBackend {
     'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: vz\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
   >;
 
-  /** on Linux the same, on QEMU: Lima's driver is the one thing that differs */
+  /** on Linux the same, on QEMU, but for Lima's driver and the guest's resolver (slirp's) */
   export type QemuBase = Expect<
     Invoke<typeof baseYaml, [backend: Qemu]>,
     "=",
-    'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: qemu\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
+    'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: qemu\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\ndns:\n- 192.168.5.3\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
   >;
 
   /** a VM with no egress starts under a profile that lets its host process reach two loopback
