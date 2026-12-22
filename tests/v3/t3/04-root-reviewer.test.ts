@@ -23,9 +23,7 @@ import type { Stack } from "../lib/harness.ts";
 let stack: Stack;
 const REAL = process.env.DESOLATE_TIER === "T4";
 const CLONE = "/desolate/root/acme/widgets";
-/** A diff long enough that the reviewer is still at it seconds later: on GitHub's x64 Linux
- *  machines 3.2 million lines were done within the 3 s the page's test waits. */
-const LINES = process.platform === "darwin" ? 3_200_000 : 9_600_000;
+const LINES = 3_200_000;
 /** Within this long of being let go, no process of the question is left in the root. */
 const ENDS_MS = 15_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

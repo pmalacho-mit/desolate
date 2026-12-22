@@ -302,7 +302,14 @@ echo "vm_store=$(${call("vm-store", "-v /etc/ssl/certs:/desolate-certs:ro -e SSL
 
     it("T3 resize: a stopped workspace's VM gets its new CPUs, memory and disk, and keeps what is on its disk", async () => {
       stack.step("resize, in a real VM");
-      const running = stack.desolate("resize", "dev/w1", "--cpus", "2");
+      // (Not its size already: on GitHub's 4-CPU Linux machines a workspace has 2 by default,
+      // and a resize to the same size is done at once, running or not.)
+      const running = stack.desolate(
+        "resize",
+        "dev/w1",
+        "--cpus",
+        process.platform === "darwin" ? "2" : "1",
+      );
       assert.notEqual(running.code, 0, "control: refused while it runs");
       assert.match(running.stderr, /a VM's size changes only while it is stopped/);
       assert.equal(stack.quiet("stop", "dev/w1").code, 0);

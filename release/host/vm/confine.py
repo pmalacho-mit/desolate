@@ -10,6 +10,7 @@ library only.
                                       <vm>, under the rules desolate wrote there (confine.json)
   confine.py qemu REAL args...        what Lima runs as QEMU, in the VM's namespaces
   confine.py virtiofsd REAL args...   what Lima runs as a share's virtiofsd, likewise
+  confine.py wait PID...              until each of a destroyed VM's processes has ended
 
 `launch` goes through the namespace launcher (a root-owned copy of util-linux's unshare that
 Ubuntu's AppArmor lets make user namespaces: the one admin step) into a user and a mount
@@ -25,11 +26,13 @@ import platform
 import select
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import threading
+import time
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -340,6 +343,23 @@ def virtiofsd(real, args):
     os.execv(real, [real] + out)
 
 
+def wait(pids):
+    """Each pid's end, by its pidfd: a VM's virtiofsd and bridge end a moment after Lima's
+    delete kills its QEMU and host agent. One still there after 20 s is killed."""
+    left = []
+    for pid in pids:
+        try:
+            left.append(os.pidfd_open(int(pid)))
+        except ProcessLookupError:
+            pass
+    until = time.monotonic() + 20
+    while left and until > time.monotonic():
+        ended, _, _ = select.select(left, [], [], until - time.monotonic())
+        left = [fd for fd in left if fd not in ended]
+    for fd in left:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+
+
 if __name__ == "__main__":
     mode, rest = sys.argv[1], sys.argv[2:]
     if mode == "check":
@@ -355,5 +375,7 @@ if __name__ == "__main__":
         qemu(rest[0], rest[1:])
     elif mode == "virtiofsd":
         virtiofsd(rest[0], rest[1:])
+    elif mode == "wait":
+        wait(rest)
     else:
         fail(f"unknown mode {mode}")

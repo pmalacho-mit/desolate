@@ -137,6 +137,25 @@ export const runsConfined = (dir: string, egress: "open" | "none"): boolean | nu
   }
 };
 
+/** What waits until every process of a VM has ended: each one naming a file in its folder
+ *  (QEMU its pid file, each virtiofsd its socket). Lima's delete kills QEMU and the host
+ *  agent; the virtiofsd end a moment after (measured: still there as destroy returned). */
+export const endOf = (dir: string): (() => Promise<unknown>) => {
+  const named = (pid: string) => {
+    try {
+      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(`${dir}/`);
+    } catch {
+      return false;
+    }
+  };
+  return async () => {
+    const pids = fs.readdirSync("/proc").filter((p) => /^[0-9]+$/.test(p) && named(p));
+    return (
+      pids.length && run("/usr/bin/python3", ["-I", HELPER, "wait", ...pids], { timeoutMs: 30_000 })
+    );
+  };
+};
+
 /** doctor and bootstrap: what this confinement needs of the machine, each said with the
  *  command that gives it. */
 export const linuxNeeds = async (): Promise<Check[]> => {

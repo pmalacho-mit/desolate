@@ -38,7 +38,7 @@ import { INSTANCE, paths, RELEASE_DIR } from "../paths.ts";
 import { runStreamed } from "./stream.ts";
 import { socatAddress } from "./types.ts";
 import { shareRefused } from "./shares.ts";
-import { confineJson, hostPlaces, linuxNeeds, runsConfined, HELPER } from "./linux.ts";
+import { confineJson, endOf, hostPlaces, linuxNeeds, runsConfined, HELPER } from "./linux.ts";
 import type { Backend, Check, ExecOptions, VmInfo, VmSpec, VmStatus } from "./types.ts";
 import type {
   Call,
@@ -132,6 +132,8 @@ type Confinement = {
    *  doctor's words for each answer. */
   confined: (name: string) => Promise<boolean | null>;
   said: { ok: string; loose: string; undecided: string; undecidedFix: string; limaFix: string };
+  /** What waits, after Lima's delete, until every process of the VM has ended. */
+  endOf?: (dir: string) => () => Promise<unknown>;
 };
 /** Every share a real directory, reached through no symlink (shares.ts): else nothing starts. */
 const sharesPlain = (shares: { host: string }[]) => {
@@ -2314,6 +2316,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
           sshHolder: (egress) => (egress === "none" ? "bridge.pid" : "qemu.pid"),
           lsof: "/usr/bin/lsof",
           needs: linuxNeeds,
+          endOf,
           confined: async (name) =>
             runsConfined(path.join(LIMA_HOME, name), meta(name)?.spec.egress ?? "none"),
           said: {
@@ -3051,6 +3054,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     },
     async destroy(name) {
       await lima(["delete", "-f", name], { timeoutMs: 300_000 });
+      await confinement.endOf?.(path.join(LIMA_HOME, name))();
       fs.rmSync(path.join(LIMA_HOME, name), { recursive: true, force: true });
     },
 
