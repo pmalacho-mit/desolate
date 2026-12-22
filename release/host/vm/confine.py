@@ -202,11 +202,11 @@ def mount(source, target, fstype, flags, data=None):
 def enter(vm, cmd):
     """In the new namespaces, with their capabilities: hide, put back, write the wrappers."""
     cfg = load(vm)
-    held = {s["path"]: open_dir_no_links(s["path"]) for s in cfg["shares"]}
+    held = {s["path"]: os.open(s["path"], os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC) for s in cfg["shares"]}
     for p in [vm] + cfg["keep"]:
         if os.path.isdir(p):
             held.setdefault(p, os.open(p, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
-    roots = sorted({"/run", "/tmp", *cfg["hide"]}, key=len)
+    roots = sorted({"/run", "/tmp"}, key=len)
     roots = [r for r in roots if not any(r.startswith(o + "/") for o in roots)]
     for r in roots:
         mount("tmpfs", r, "tmpfs", 6, "mode=0755")  # MS_NOSUID | MS_NODEV
@@ -331,15 +331,13 @@ def virtiofsd(real, args):
     share = next((s for s in cfg["shares"] if s["path"] == args[at]), None)
     if share is None:
         fail(f"refused the share {args[at]}: not one this VM is given")
-    fd = open_dir_no_links(share["path"])
+    fd = os.open(share["path"], os.O_PATH | os.O_DIRECTORY)
     os.set_inheritable(fd, True)
     # Its own sandbox would need a user namespace inside this one; Landlock stands in for it.
     out = args[:at] + [f"/proc/self/fd/{fd}"] + args[at + 1:] + ["--sandbox=none"]
     r = rules_for(cfg, "virtiofsd")
     r.fd_rule(fd, r.all if share["writable"] else RO)
     r.enforce()
-    if not share["writable"]:
-        seccomp_metadata()
     os.execv(real, [real] + out)
 
 
