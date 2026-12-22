@@ -336,7 +336,7 @@ def virtiofsd(real, args):
     # Its own sandbox would need a user namespace inside this one; Landlock stands in for it.
     out = args[:at] + [f"/proc/self/fd/{fd}"] + args[at + 1:] + ["--sandbox=none"]
     r = rules_for(cfg, "virtiofsd")
-    r.fd_rule(fd, r.all if share["writable"] else RO)
+    r.fd_rule(fd, r.all)
     r.enforce()
     if not share["writable"]:
         seccomp_metadata()
