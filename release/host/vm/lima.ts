@@ -59,6 +59,7 @@ import type {
 } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 import type {
   alone,
+  baseStarts,
   baseYaml,
   afterState,
   channelsAfter,
@@ -128,6 +129,11 @@ type Confinement = {
   file: string;
   written: (m: Meta) => string;
   under: (file: string, start: string[]) => string[];
+  /** What the base VM starts under (`file`, written before each of its starts), on a host
+   *  where it is held like every VM: Linux's, where virtiofsd's read-only is the host's to
+   *  hold, and the base runs provision.sh as root, which fetches from the network. None on a
+   *  Mac: Lima starts it as it is, and vz holds its release read-only. */
+  base?: () => string;
   /** What the start says when a share changed after desolate's check. */
   swapSays: string;
   link: (m: Meta) => { guest: string; hostPort?: number; token?: string };
@@ -2007,12 +2013,13 @@ export const limaBackend = (platform: string = process.platform): Backend => {
    *  never by following the share itself (the root's user can swap it for a link at any
    *  moment, even between desolate's check and this line). The release, outside the home, is
    *  the Mac's own checkout. */
-  const sharesAt = (m: Meta): { at: string; writable: boolean }[] => {
+  const sharesAt = (m: Meta): { location: string; at: string; writable: boolean }[] => {
     const home = path.resolve(paths.home);
     return m.spec.shares.map((share) => {
       const relative = path.relative(home, path.resolve(share.host));
       const inHome = relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
       return {
+        location: share.host,
         at: inHome
           ? path.join(fs.realpathSync.native(home), relative)
           : fs.realpathSync.native(share.host),
@@ -2301,13 +2308,25 @@ export const limaBackend = (platform: string = process.platform): Backend => {
               folder: real(path.join(LIMA_HOME, m.spec.name)),
               limaHome: real(LIMA_HOME),
               shares: sharesAt(m),
-              egress: m.spec.egress,
-              sshPort: m.sshPort,
-              linkPort: m.linkPort,
-              socket: socket && path.join(real(path.dirname(socket)), path.basename(socket)),
+              net:
+                m.spec.egress === "none"
+                  ? {
+                      ssh: m.sshPort,
+                      link: m.linkPort,
+                      socket:
+                        socket && path.join(real(path.dirname(socket)), path.basename(socket)),
+                    }
+                  : undefined,
               ...hostPlaces(),
             });
           },
+          base: () =>
+            confineJson({
+              folder: real(path.join(LIMA_HOME, BASE)),
+              limaHome: real(LIMA_HOME),
+              shares: [{ location: RELEASE_DIR, at: real(RELEASE_DIR), writable: false }],
+              ...hostPlaces(),
+            }),
           under: (file, start) => [
             "/usr/bin/python3",
             "-I",
@@ -2324,13 +2343,11 @@ export const limaBackend = (platform: string = process.platform): Backend => {
           // With no egress, the helper's bridge holds it, outside the VM's network namespace;
           // with egress, QEMU's own forward.
           sshHolder: (egress) => (egress === "none" ? "bridge.pid" : "qemu.pid"),
-          // The base VM, which Lima starts as it is, has QEMU itself in its pid file.
-          sshPid: (pid, egress) => (egress === "none" ? pid : jailedPid(pid) || pid),
+          sshPid: (pid, egress) => (egress === "none" ? pid : jailedPid(pid)),
           lsof: "/usr/bin/lsof",
           needs: linuxNeeds,
           endOf,
-          confined: async (name) =>
-            runsConfined(path.join(LIMA_HOME, name), meta(name)?.spec.egress ?? "none"),
+          confined: async (name) => runsConfined(path.join(LIMA_HOME, name)),
           said: {
             ok: "every running VM's QEMU runs in namespaces of its own, under desolate's rules",
             loose:
@@ -2826,6 +2843,36 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       };
       // What provision.sh said when it failed: its errors are on stderr, its steps on stdout.
       const provisionSaid = (result: RunResult) => `${result.stdout}\n${result.stderr}`;
+      const file = path.join(LIMA_HOME, "base.yaml");
+      /** The base VM's start (`create`: its first, from base.yaml), under its confinement
+       *  where it has one (`base`), and as Lima starts it where not. */
+      const startBase = async (create: boolean) => {
+        const timeout = ["--timeout", boot().flag];
+        if (!confinement.base)
+          return limaOk(
+            create ? ["start", `--name=${BASE}`, ...timeout, file] : ["start", BASE, ...timeout],
+            { timeoutMs: boot().timeoutMs },
+          );
+        if (create) await limaOk(["create", `--name=${BASE}`, file]);
+        const confined = path.join(LIMA_HOME, BASE, confinement.file);
+        fs.writeFileSync(confined, confinement.base());
+        const [command, ...rest] = confinement.under(confined, [
+          LIMACTL,
+          "--tty=false",
+          "start",
+          ...timeout,
+          BASE,
+        ]);
+        const result = await run(command!, rest, { env: env(), timeoutMs: boot().timeoutMs });
+        if (result.code !== 0)
+          throw new Error(
+            because(
+              `could not start ${BASE} confined (exit ${result.code})`,
+              "limactl-start",
+              result.stderr || result.stdout,
+            ),
+          );
+      };
       if (fs.existsSync(path.join(LIMA_HOME, BASE, "lima.yaml"))) {
         const stamp = baseStamp();
         if (stamp === fingerprint) return log(`base VM ${BASE} present, image ${fingerprint}`);
@@ -2835,7 +2882,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
         log(
           `base VM ${BASE} was provisioned from ${stamp ? `image ${stamp}` : "an unstamped image"}; this desolate's is ${fingerprint}`,
         );
-        await limaOk(["start", BASE, "--timeout", boot().flag], { timeoutMs: boot().timeoutMs });
+        await startBase(false);
         const again = await provision(" again");
         await limaOk(["stop", BASE], { timeoutMs: 300_000 });
         if (again.code !== 0)
@@ -2849,14 +2896,11 @@ export const limaBackend = (platform: string = process.platform): Backend => {
         fs.writeFileSync(path.join(LIMA_HOME, BASE, STAMP), `${fingerprint}\n`);
         return;
       }
-      const file = path.join(LIMA_HOME, "base.yaml");
       // Boot Lima's Ubuntu image once, provision it with image/provision.sh, and stop it.
       // Every VM is then a copy-on-write clone.
       fs.writeFileSync(file, baseYaml());
       log("creating the base VM from Lima's pinned Ubuntu image (downloads it the first time)");
-      await limaOk(["start", `--name=${BASE}`, "--timeout", boot().flag, file], {
-        timeoutMs: boot().timeoutMs,
-      });
+      await startBase(true);
       const provisioned = await provision("");
       if (provisioned.code !== 0) {
         await lima(["delete", "-f", BASE]);
@@ -3373,6 +3417,22 @@ declare namespace limaBackend {
     'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: qemu\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\nhostResolver:\n  enabled: false\ndns:\n- 192.168.5.3\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
   >;
 
+  /** the base VM, which runs provision.sh as root: on Linux created by Lima, then started under
+   *  the helper as every VM is (a plain \`limactl start\` is never asked for), with egress and
+   *  its release read-only; on a Mac (the control) started by Lima as it is */
+  export type BaseStarts = [
+    Expect<
+      Invoke<typeof baseStarts, [backend: Qemu]>,
+      "=",
+      'limactl --tty=false create --name=dsl-main-base <home>/lima/base.yaml\nstopped: could not start dsl-main-base confined (exit 1)\n{"vm":"<home>/lima/dsl-main-base","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<release>","path":"<release>","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","/run/systemd/resolve"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":null}'
+    >,
+    Expect<
+      Invoke<typeof baseStarts, [backend: Vz]>,
+      "=",
+      "limactl --tty=false start --name=dsl-main-base --timeout <home>/lima/base.yaml\nlimactl --tty=false delete -f dsl-main-base\nstopped: provisioning the base VM failed"
+    >,
+  ];
+
   /** a VM with no egress starts under a profile that lets its host process reach two loopback
    *  ports, its ssh and its link, and unix sockets other than the Mac's resolver; and hand
    *  Apple's VM process no folder but its own shares, each at exactly its path and with exactly
@@ -3451,7 +3511,7 @@ declare namespace limaBackend {
       ]
     >,
     "=",
-    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"path":"<home>/domains/acme/repos","writable":true},{"path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<user home>/.cache/lima","<release>","<home>/run/dsl-main-cut"],"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
+    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"location":"<home>/domains/acme/repos","path":"<home>/domains/acme/repos","writable":true},{"location":"<home>/mirrors/acme/web.git","path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<home>/cache/lima","<release>","<home>/run/dsl-main-cut"],"env":{"HOME":"<user home>","LIMA_HOME":"<home>/lima","XDG_CACHE_HOME":"<home>/cache"},"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
   >;
 
   /** A session into a VM is ssh with Lima's configuration for it and one command line

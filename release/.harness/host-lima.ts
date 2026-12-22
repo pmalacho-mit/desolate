@@ -118,6 +118,13 @@ export const baseYaml = async (backend: Backend): Promise<string> => {
  *  the file is written. */
 export const confinement = async (backend: Backend, spec: VmSpec): Promise<string> => {
   fakeLimactl();
+  // Lima's image cache, which a qemu VM's start makes if it is not there: the test's own.
+  const cache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = path.join(home(), "cache");
+  onTestFinished(() => {
+    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = cache;
+  });
   // The guest, once "started", has its shares mounted as the spec says.
   fs.writeFileSync(
     path.join(bin(), "mounts"),
@@ -132,6 +139,130 @@ export const confinement = async (backend: Backend, spec: VmSpec): Promise<strin
     ),
     meta(spec.name),
   );
+};
+
+/** How the base VM is started, as `ensureImage` asks for it: each limactl call (the stand-in's
+ *  record) and, if it wrote one, the base's confine.json, read back; a start that is not
+ *  Lima's own stops there (on a Mac, without the namespace launcher). */
+export const baseStarts = async (backend: Backend): Promise<string> => {
+  fakeLimactl();
+  const cache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = path.join(home(), "cache");
+  onTestFinished(() => {
+    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = cache;
+  });
+  // (The stand-in makes no folder: a create is made to have made one.)
+  const base = fs
+    .readdirSync(limaHome(), { withFileTypes: true })
+    .find((e) => e.isDirectory() && e.name.endsWith("base"));
+  if (base) fs.rmSync(path.join(limaHome(), base.name), { recursive: true, force: true });
+  const limactl = path.join(bin(), "limactl");
+  fs.writeFileSync(
+    limactl,
+    fs
+      .readFileSync(limactl, "utf8")
+      .replace(
+        "exit 0",
+        `[ "$1 $2" = "--tty=false create" ] && mkdir -p "$LIMA_HOME/\${3#--name=}"\nexit 0`,
+      ),
+  );
+  // What stopped it, up to its reason (on Linux, the helper's start, which a Mac cannot make).
+  const stopped: unknown = await backend
+    .ensureImage(() => {})
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
+  const why = String((stopped as Error | null)?.message ?? "").split(":")[0];
+  const confined = fs
+    .readdirSync(limaHome())
+    .map((name) => path.join(limaHome(), name, "confine.json"))
+    .find((file) => fs.existsSync(file));
+  const said = calls().map(
+    (call) => `limactl ${call.filter((arg) => !/^[0-9]+m$/.test(arg)).join(" ")}`,
+  );
+  return shown(
+    [
+      ...said,
+      ...(why ? [`stopped: ${why}`] : []),
+      ...(confined ? [fs.readFileSync(confined, "utf8")] : []),
+    ].join("\n"),
+  );
+};
+
+/** What runsConfined (host/vm/linux.ts) answers of a running VM whose processes are as `tree`
+ *  says, read from a /proc of the test's own: Lima's host agent (ha.pid); its child the QEMU
+ *  wrapper, whose child is QEMU's launcher, whose child is QEMU; for each of the VM's two
+ *  shares a launcher whose child is its virtiofsd; and Lima's ssh. Each jailed process in
+ *  namespaces of its own, under no_new_privs and seccomp. */
+export const procSays = (
+  run: (dir: string, proc: string) => boolean | null,
+  tree:
+    | "as desolate starts it"
+    | "a virtiofsd as Lima starts it"
+    | "a virtiofsd in this host's network"
+    | "a share without its virtiofsd"
+    | "QEMU as Lima starts it",
+): boolean | null => {
+  const root = path.join(home(), "proc", tree.replace(/\W+/g, "-"));
+  const dir = path.join(root, "vm");
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const proc = path.join(root, "proc");
+  let jails = 0;
+  const pid = (n: string, exe: string, children: string[], jailed: { net: boolean } | null) => {
+    fs.mkdirSync(path.join(proc, n, "task", n), { recursive: true });
+    fs.mkdirSync(path.join(proc, n, "ns"));
+    fs.writeFileSync(
+      path.join(proc, n, "task", n, "children"),
+      children.map((c) => `${c} `).join(""),
+    );
+    fs.symlinkSync(exe, path.join(proc, n, "exe"));
+    jails++;
+    for (const kind of ["mnt", "pid", "net"])
+      fs.symlinkSync(
+        jailed && (kind !== "net" || jailed.net)
+          ? `${kind}:[${4026532000 + jails}]`
+          : `${kind}:[4026531840]`,
+        path.join(proc, n, "ns", kind),
+      );
+    fs.writeFileSync(
+      path.join(proc, n, "status"),
+      jailed ? "NoNewPrivs:\t1\nSeccomp:\t2\n" : "NoNewPrivs:\t0\nSeccomp:\t0\n",
+    );
+  };
+  const launcher = "/usr/local/libexec/desolate-ns";
+  const virtiofsd = "/usr/libexec/virtiofsd";
+  fs.mkdirSync(path.join(proc, "self", "ns"), { recursive: true });
+  for (const kind of ["mnt", "pid", "net"])
+    fs.symlinkSync(`${kind}:[4026531840]`, path.join(proc, "self", "ns", kind));
+  const asLima = tree === "QEMU as Lima starts it";
+  const agent = ["101", "110", ...(tree === "a share without its virtiofsd" ? [] : ["120"]), "130"];
+  pid("100", "/usr/local/bin/limactl", agent, null);
+  pid(
+    "101",
+    asLima ? "/usr/bin/qemu-system-x86_64" : "/usr/bin/python3.12",
+    asLima ? [] : ["102"],
+    null,
+  );
+  if (!asLima) pid("102", launcher, ["103"], null);
+  if (!asLima) pid("103", "/usr/bin/qemu-system-x86_64", [], { net: true });
+  pid("110", launcher, ["111"], null);
+  pid("111", virtiofsd, [], { net: true });
+  if (tree === "a virtiofsd as Lima starts it") pid("120", virtiofsd, [], null);
+  else if (tree !== "a share without its virtiofsd") {
+    pid("120", launcher, ["121"], null);
+    pid("121", virtiofsd, [], { net: tree !== "a virtiofsd in this host's network" });
+  }
+  pid("130", "/usr/bin/ssh", [], null);
+  fs.writeFileSync(path.join(dir, "ha.pid"), "100\n");
+  fs.writeFileSync(path.join(dir, "qemu.pid"), "101\n");
+  fs.writeFileSync(
+    path.join(dir, "confine.json"),
+    JSON.stringify({ shares: [{}, {}], net: { ssh: 1, link: 2, socket: null } }),
+  );
+  return run(dir, proc);
 };
 
 /** A pid that names no process: a child's, once it has exited (checked, in case another

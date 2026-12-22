@@ -1242,7 +1242,12 @@ virtiofsd 1.10.0), each mechanism beside a control with it taken away, guest as 
 | QEMU and each virtiofsd: what they can reach | each in a jail of its own (`hold`): its own user, mount and pid namespaces, a fresh root of /usr, /etc, /sys, a /proc of its own pid namespace, /dev with null, zero, random, urandom (QEMU: and kvm), a private /dev/pts (QEMU: and /dev/shm, its memory, shared with virtiofsd by descriptor); Landlock to match; no capabilities | tried by a stand-in under the real wrappers beside the same stand-in run unconfined (`tests/v3/linux/confine-test.py`): a terminal of the user's, a shared-memory file of the host's, unix sockets in /var/tmp, /dev/shm and the abstract space, a signal to a process outside; each reached unconfined, none from the jail |
 | what Lima and desolate read later | of the VM's Lima folder QEMU is given its disk, its cloud-init image to read, its serial logs, and the virtiofsd sockets it connects to; a virtiofsd nothing of it. The sockets QEMU serves (QMP, the serial consoles) and each virtiofsd's are made by the wrapper where Lima looks for them and passed by descriptor (`-chardev ...,fd=`, `virtiofsd --fd`); `qemu.pid` is written by the wrapper, names the process Lima holds and kills, and that process's end ends the jail | the stand-in, unconfined, wrote `ssh.config`, desolate's copy of it, `desolate.json`, `lima.yaml`, `confine.json`, both pid files, made and removed files and a socket there; jailed it reached none |
 | a user namespace (every capability back) | seccomp on every jailed process: `unshare` and `clone` with `CLONE_NEWUSER` fail (EPERM), `clone3`, whose flags BPF cannot read, fails as absent (ENOSYS) so libc uses `clone`; whatever the process's AppArmor label | the stand-in unconfined made one |
-| a read-only share's metadata, the newer ways | the same filter on that virtiofsd also refuses `file_setattr` (EROFS), `io_uring_setup`, `_enter` and `_register` (ENOSYS), and every `ioctl` request but six that change no file (`chattr`'s `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR` among those refused) | each changed the host's file unconfined |
+| a read-only share's metadata, the newer ways | the same filter on that virtiofsd also refuses `file_setattr` (EROFS), `io_uring_setup`, `_enter` and `_register` (ENOSYS), every `ioctl` request but the two it was measured making, `TCGETS` and `FIOCLEX`, neither of which changes a file (`chattr`'s `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR` among those refused), and `flock` and `fcntl`'s `F_SETLEASE` (EPERM: a lock or a lease on a host file, which virtiofsd does not take for its guest, whose locks stay in the guest; a lease holds back the host's next writer of the file) | each changed the host's file unconfined; the stand-in, unconfined, took the lock and the lease |
+| the base VM's release | the base is started like every VM, under the helper, with a confine.json of its own: egress, its release a read-only share, so its virtiofsd is held as above. It runs `provision.sh` as root, which fetches from the network | Lima as it is: root in the base made its release mount read-write and wrote a file the host then had (`t3/01-boundaries`) |
+| a socket of another family | seccomp on every jailed process: only unix, IPv4, IPv6 and netlink sockets (EAFNOSUPPORT for the rest); vsock among those refused, which no network namespace cuts (CID 2 is the host to a guest, and the hypervisor to a host that is a cloud VM) | the stand-in, unconfined, made vsock sockets to CIDs 1 and 2 |
+| the kernel's keyrings | seccomp: `add_key`, `request_key`, `keyctl` fail (EPERM). The session keyring is the login's, in no namespace, and `request_key` can have the host itself look a key up over its own network (dns_resolver) | the stand-in, unconfined, added a key and read the session keyring's id |
+| TCP from a jail | Landlock's network rules: a virtiofsd binds and connects to nothing, in a network namespace of its own besides; a VM's QEMU binds only its ssh port (the one Lima forwards from 127.0.0.1, which the wrapper also checks), and with no egress connects only to the link's port. QEMU of a VM with egress (the root, the base) connects anywhere: slirp, inside it, makes the guest's connections | the stand-in, unconfined, connected to a listener on the host's loopback and bound any free port |
+| a QEMU or virtiofsd Lima runs as it is | the helper sets what Lima 2.3.0 reads to find them (`$HOME`, which names the first place it looks for a vhost-user file and the firmware, `$LIMA_HOME`, `$XDG_CACHE_HOME`, each to the namespace's own real path; `$QEMU_SYSTEM_<ARCH>`, the wrapper) and clears every other `XDG_` and `QEMU_` variable; the first and last places Lima looks for a vhost-user file are emptied in the namespace, so the wrapper's is the one it can find (also if the wrapper did not answer `--version`, when Lima would go on to the next). doctor checks every running VM's QEMU and each of its virtiofsd, by the processes themselves | outside the namespace the same lookup found a vhost-user file planted in `$HOME`; on T4 every suite runs with one planted there naming the real virtiofsd, and with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` set to another |
 
 Port-only Landlock (TCP connect to the link's port) is not enough and is not used: slirp, inside
 QEMU, connected to the host's LAN address at the link's port for the guest. Nor 9p (one QEMU
@@ -1271,11 +1276,18 @@ network namespace, otherwise could; nothing else closes that at ABI 4 or 5, so d
 them); and **one
 admin step**, since Ubuntu 24.04 refuses user namespaces to unprivileged programs (`unshare
 --map-current-user` could not write its uid_map): a root-owned copy of util-linux's `unshare`
-at `/usr/local/libexec/desolate-ns` and an AppArmor profile that lets it make them. The
-restriction stays on for every other program. That launcher lets whoever runs it make user
-namespaces, which is what the restriction otherwise keeps from unprivileged programs; the
-choice of that over turning the restriction off for the whole machine is the owner's to
-confirm.
+at `/usr/local/libexec/desolate-ns`, which only the person's own group may run (`root:<their
+group> 0750`, which doctor checks), and an AppArmor profile that lets it make them. The
+restriction stays on for every other program and every other user. What it still allows: any
+program of the person's own may make user namespaces through the launcher, which is what the
+restriction otherwise keeps from unprivileged programs (desolate's jails refuse it to QEMU and
+virtiofsd themselves, by seccomp). The choice of that over turning the restriction off for the
+whole machine is the owner's to confirm.
+
+A home or `DESOLATE_HOME` reached through a link works: each share is named in confine.json as
+Lima's lima.yaml has it and opened where desolate found it really is, and Lima in the namespace
+is given its home, the person's and its cache by their real paths (on T4 one suite, `05-host-keys`,
+runs with its homes under a link).
 
 T4 runs on Linux on GitHub's machines (`.github/workflows/linux-t4.yml`, one suite a job). Each
 mechanism was also broken on purpose there, and a test of `t3/01-boundaries` failed each time:

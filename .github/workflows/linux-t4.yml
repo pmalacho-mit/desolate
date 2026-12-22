@@ -33,17 +33,20 @@ jobs:
             qemu-system-x86 ovmf virtiofsd strace
       - name: The one admin step (as desolate doctor prints it)
         run: |
-          sudo install -D -m 0755 -o root -g root /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
+          sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
       - name: The stand-in, under /usr, where a jail can run it
         run: sudo install -m 0755 tests/v3/linux/confine-test.py /usr/local/libexec/desolate-standin
       - name: What a VM's QEMU and virtiofsd may reach
         run: python3 -I tests/v3/linux/confine-test.py
-      - name: Measured, the ioctl requests the real virtiofsd makes in its jail
+      - name: Measured, the ioctl requests, socket families and locks the real virtiofsd and QEMU make in their jails
         if: always()
         run: |
           mkdir -p /tmp/st
-          strace -f -ff -qq -e trace=execve,ioctl -o /tmp/st/t python3 -I tests/v3/linux/confine-test.py >/dev/null 2>&1 || true
-          for f in $(grep -l 'execve("/usr/libexec/virtiofsd"' /tmp/st/t.* 2>/dev/null); do grep -h '^ioctl' "$f"; done | sed -E 's/^ioctl\([0-9]+, //; s/,.*\) += /  = /' | sort | uniq -c
+          strace -f -ff -qq -e trace=execve,ioctl,socket,socketpair,flock,fcntl -o /tmp/st/t python3 -I tests/v3/linux/confine-test.py >/dev/null 2>&1 || true
+          for real in /usr/libexec/virtiofsd /usr/bin/qemu-system-x86_64; do
+            echo "== $real"
+            for f in $(grep -l "execve(\"$real\"" /tmp/st/t.* 2>/dev/null); do grep -hE '^(ioctl|socket|socketpair|flock)\(|^fcntl\([0-9]+, F_(SETLEASE|SETLK|OFD)' "$f"; done | sed -E 's/^(ioctl|fcntl)\([0-9]+, /\1 /; s/,.*\) += /  = /' | sort | uniq -c
+          done
 
   t4:
     strategy:
@@ -78,7 +81,7 @@ jobs:
           limactl --version
       - name: The one admin step (as desolate doctor prints it)
         run: |
-          sudo install -D -m 0755 -o root -g root /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
+          sudo install -D -m 0750 -o root -g "$(id -gn)" /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
           echo "unprivileged user namespaces restricted: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
           echo "control, plain unshare: $(unshare --user --map-current-user --net true 2>&1 && echo made || echo refused)"
           echo "the launcher: $(/usr/local/libexec/desolate-ns --user --map-current-user --mount --net -- true 2>&1 && echo made || echo refused)"
@@ -89,6 +92,15 @@ jobs:
         env:
           DESOLATE_TEST_REPORTER: spec
         run: |
+          # Where Lima looks for a virtiofsd first, and the variables a person might have set:
+          # each names one Lima would run as it is. A VM's processes must find the wrapper.
+          mkdir -p ~/.local/share/qemu/vhost-user ~/planted/share/qemu/vhost-user
+          for d in ~/.local/share/qemu/vhost-user ~/planted/share/qemu/vhost-user; do
+            echo '{"type": "fs", "binary": "/usr/libexec/virtiofsd"}' >"$d/10-planted.json"
+          done
+          export XDG_CONFIG_HOME=~/planted XDG_DATA_HOME=~/planted
+          # One suite's homes reached through a link, as a person's may be.
+          if [ "${{ matrix.suite }}" = 05-host-keys ]; then ln -s /tmp ~/tmp-link; export TMPDIR=~/tmp-link; fi
           # A stack's VM folders go with the stack: their logs are copied as the suite runs
           # (logs only; not Lima's keys or the VMs' disks).
           mkdir -p t4-out/live

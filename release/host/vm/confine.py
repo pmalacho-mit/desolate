@@ -32,7 +32,6 @@ import platform
 import re
 import select
 import shlex
-import shutil
 import signal
 import socket
 import struct
@@ -47,13 +46,16 @@ ARCH = platform.machine()
 HERE = os.path.abspath(__file__)
 RUN = "/run/desolate"
 JAIL = f"{RUN}/jail"
+VHOST_USER = "/usr/share/qemu/vhost-user"
 # Landlock's and these numbers are the same on x86_64 and aarch64 (the shared table); the
 # others differ.
 SYS_CREATE, SYS_ADD, SYS_RESTRICT = 444, 445, 446
 CLONE3, IO_URING, FILE_SETATTR = 435, (425, 426, 427), 469
 NR = {
-    "x86_64": {"ioctl": 16, "clone": 56, "unshare": 272, "pivot_root": 155},
-    "aarch64": {"ioctl": 29, "clone": 220, "unshare": 97, "pivot_root": 41},
+    "x86_64": {"ioctl": 16, "clone": 56, "unshare": 272, "pivot_root": 155, "socket": 41, "socketpair": 53, "fcntl": 72,
+               "flock": 73, "capset": 126, "keys": (248, 249, 250)},
+    "aarch64": {"ioctl": 29, "clone": 220, "unshare": 97, "pivot_root": 41, "socket": 198, "socketpair": 199, "fcntl": 25,
+                "flock": 32, "capset": 91, "keys": (217, 218, 219)},
 }[ARCH]
 AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[ARCH]
 EXECUTE, WRITE_FILE, READ_FILE, READ_DIR, TRUNCATE, IOCTL_DEV = 1, 2, 4, 8, 1 << 14, 1 << 15
@@ -61,8 +63,14 @@ FILE_ONLY = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV
 RO = READ_FILE | READ_DIR
 RX = RO | EXECUTE
 RW = RO | WRITE_FILE | TRUNCATE
-EPERM, ENOTTY, EROFS, ENOSYS = 1, 25, 30, 38
-MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE = 2, 4, 8, 0x1000, 0x4000, 0x40000
+EPERM, ENOTTY, EROFS, ENOSYS, EAFNOSUPPORT = 1, 25, 30, 38, 97
+# The socket families a jailed process may make: unix, IPv4, IPv6, netlink. Every other is
+# refused, vsock among them, which no network namespace cuts (the host is CID 2 to a VM's
+# guest, and so is the hypervisor to a host that is itself a cloud VM; 1 is the loopback).
+FAMILIES = [1, 2, 10, 16]
+BIND_TCP, CONNECT_TCP = 1, 2
+F_SETLEASE = 1024
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE = 1, 2, 4, 8, 0x1000, 0x4000, 0x40000
 # Syscalls that change a file's metadata, which Landlock (ABI 8) does not govern: chmod, chown,
 # extended attributes, times, and file_setattr (Linux 6.17: the inode flags). Measured: with
 # Landlock alone a guest's chmod, utimes and xattr on a read-only share reached the host; with
@@ -103,13 +111,20 @@ class Rules:
     """A Landlock ruleset: each path by descriptor; signals and abstract unix sockets scoped to
     the process's own domain, which needs ABI 6 (Linux 6.12)."""
 
-    def __init__(self):
+    def __init__(self, net):
         self.abi = abi()
         if self.abi < 6:
             fail(f"Landlock ABI {self.abi}: 6 or newer is needed (desolate doctor)")
         self.all = (1 << 16) - 1
-        attr = struct.pack("QQQ", self.all, 0, 3)
+        # TCP: binding and connecting refused but to the ports `net` names; one it says None
+        # for is not handled (allowed anywhere).
+        handled = sum(bit for bit, kind in [(BIND_TCP, "bind"), (CONNECT_TCP, "connect")] if net[kind] is not None)
+        attr = struct.pack("QQQ", self.all, handled, 3)
         self.fd = syscall(SYS_CREATE, ctypes.c_char_p(attr), ctypes.c_size_t(24), ctypes.c_uint32(0))
+        for bit, kind in [(BIND_TCP, "bind"), (CONNECT_TCP, "connect")]:
+            for port in net[kind] or []:
+                rule = struct.pack("=QQ", bit, port)
+                syscall(SYS_ADD, ctypes.c_int(self.fd), ctypes.c_int(2), ctypes.c_char_p(rule), ctypes.c_uint32(0))
 
     def fd_rule(self, fd, access):
         access &= self.all
@@ -132,25 +147,38 @@ class Rules:
         syscall(SYS_RESTRICT, ctypes.c_int(self.fd), ctypes.c_uint32(0))
 
 
-def seccomp(errors, ioctls=None):
+def seccomp(errors, ioctls=None, fcntls=()):
     """Each call in `errors` fails with its errno. unshare and clone fail (EPERM) when asked for
     a user namespace, which would give back every capability; clone3, whose flags BPF cannot
-    read, fails as if absent (ENOSYS), so libc falls back to clone. With `ioctls`, every ioctl
-    request but those fails (EPERM). x32's numbers and any other architecture's calls are
-    refused outright (they would name the same calls by other numbers)."""
+    read, fails as if absent (ENOSYS), so libc falls back to clone. A socket of a family not in
+    FAMILIES fails (EAFNOSUPPORT). The kernel's keyrings are refused (add_key, request_key,
+    keyctl: EPERM): no namespace separates the login's session keyring, and request_key can
+    have the host itself look a key up, over its own network. With `ioctls`, every ioctl
+    request but those fails (EPERM); each fcntl command in `fcntls` fails (EPERM). x32's
+    numbers and any other architecture's calls are refused outright (they would name the same
+    calls by other numbers)."""
     LD, JEQ, JGE, JSET, RET = 0x20, 0x15, 0x35, 0x45, 0x06
     ALLOW, ERRNO = 0x7FFF0000, 0x00050000
     p = [(LD, 0, 0, 4), (JEQ, 1, 0, AUDIT_ARCH), (RET, 0, 0, ERRNO | EPERM)]
     p += [(LD, 0, 0, 0), (JGE, 0, 1, 0x40000000), (RET, 0, 0, ERRNO | EPERM)]
-    for nr, e in {**errors, CLONE3: ENOSYS}.items():
+    for nr, e in {**errors, CLONE3: ENOSYS, **{nr: EPERM for nr in NR["keys"]}}.items():
         p += [(JEQ, 0, 1, nr), (RET, 0, 0, ERRNO | e)]
     for nr in (NR["unshare"], NR["clone"]):  # flags: the first argument's low half
         p += [(JEQ, 0, 4, nr), (LD, 0, 0, 16), (JSET, 0, 1, 0x10000000), (RET, 0, 0, ERRNO | EPERM), (RET, 0, 0, ALLOW)]
-    if ioctls is not None:  # the request: the second argument's low half
-        n = len(ioctls)
-        p += [(JEQ, 0, n + 2, NR["ioctl"]), (LD, 0, 0, 24)]
-        p += [(JEQ, n - i, 0, req) for i, req in enumerate(ioctls)]
-        p += [(RET, 0, 0, ERRNO | EPERM), (RET, 0, 0, ALLOW)]
+
+    def by_arg(nr, offset, values, hit, miss):
+        """Call nr, by one argument's low half (at `offset`): `hit` for a value in `values`,
+        `miss` for any other; any other call goes on past it."""
+        n = len(values)
+        return [(JEQ, 0, n + 3, nr), (LD, 0, 0, offset)] + [(JEQ, n - i, 0, v) for i, v in enumerate(values)] + [
+            (RET, 0, 0, miss), (RET, 0, 0, hit)]
+
+    for nr in (NR["socket"], NR["socketpair"]):  # the family: the first argument
+        p += by_arg(nr, 16, FAMILIES, ALLOW, ERRNO | EAFNOSUPPORT)
+    if ioctls is not None:  # the request: the second argument
+        p += by_arg(NR["ioctl"], 24, ioctls, ALLOW, ERRNO | EPERM)
+    if fcntls:  # the command: the second argument
+        p += by_arg(NR["fcntl"], 24, fcntls, ERRNO | EPERM, ALLOW)
     p += [(RET, 0, 0, ALLOW)]
     raw = b"".join(struct.pack("<HBBI", *ins) for ins in p)
     buf = ctypes.create_string_buffer(raw, len(raw))
@@ -176,13 +204,16 @@ def open_dir_no_links(p):
 
 
 def reals():
-    """The system's QEMU for this machine, and the virtiofsd its vhost-user files name."""
-    for f in sorted(glob.glob("/usr/share/qemu/vhost-user/*.json")):
+    """The system's QEMU for this machine (Ubuntu's package's), and the virtiofsd its vhost-user
+    files name."""
+    qemu = f"/usr/bin/qemu-system-{ARCH}"
+    qemu = qemu if os.access(qemu, os.X_OK) else None
+    for f in sorted(glob.glob(f"{VHOST_USER}/*.json")):
         with open(f) as fh:
             said = json.load(fh)
         if said.get("type") == "fs":
-            return shutil.which(f"qemu-system-{ARCH}"), said.get("binary")
-    return shutil.which(f"qemu-system-{ARCH}"), None
+            return qemu, said.get("binary")
+    return qemu, None
 
 
 def load(folder):
@@ -221,9 +252,9 @@ def enter(vm, cmd):
     """In the new namespaces, with their capabilities: hide, put back, write the wrappers."""
     cfg = load(vm)
     held = {s["path"]: open_dir_no_links(s["path"]) for s in cfg["shares"]}
-    for p in [vm] + cfg["keep"]:
+    for p in [vm] + cfg["keep"]:  # put back where it really is, whatever link Lima reaches it by
         if os.path.isdir(p):
-            held.setdefault(p, os.open(p, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
+            held.setdefault(os.path.realpath(p), os.open(p, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
     roots = sorted({"/run", "/tmp", *cfg["hide"]}, key=len)
     roots = [r for r in roots if not any(r.startswith(o + "/") for o in roots)]
     for r in roots:
@@ -232,14 +263,19 @@ def enter(vm, cmd):
         if any(p.startswith(r + "/") for r in roots):
             os.makedirs(p, exist_ok=True)
             mount(f"/proc/self/fd/{held[p]}", p, None, MS_BIND | MS_REC)
-    # Lima finds virtiofsd by the vhost-user files beside QEMU's folder (after the home's,
-    # now empty), and QEMU by $QEMU_SYSTEM_<ARCH>: both are these wrappers.
+    # Lima finds QEMU by $QEMU_SYSTEM_<ARCH>, and virtiofsd by the first vhost-user file, in
+    # $HOME/.local/share/qemu/vhost-user, then beside QEMU's folder, then in /usr/share's, that
+    # names one answering --version (pkg/driver/qemu/qemu.go, FindVirtiofsd): the first and the
+    # last are emptied here, so the one it can find is this wrapper, or none.
+    qemu_real, virtiofsd_real = reals()
+    for d in [os.path.join(cfg["env"]["HOME"], ".local/share/qemu/vhost-user"), VHOST_USER]:
+        if os.path.isdir(d):
+            mount("tmpfs", d, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV, "mode=0555")
     os.makedirs(f"{RUN}/bin")
     os.makedirs(f"{RUN}/share/qemu/vhost-user")
     os.makedirs(JAIL)
     with open(f"{RUN}/confine.json", "w") as f:
         json.dump(cfg, f)
-    qemu_real, virtiofsd_real = reals()
     for kind, name, real in [("qemu", f"qemu-system-{ARCH}", qemu_real), ("virtiofsd", "virtiofsd", virtiofsd_real)]:
         if not real:
             fail(f"no {kind} was found (desolate doctor)")
@@ -252,10 +288,16 @@ def enter(vm, cmd):
         # Loopback up (SIOCSIFFLAGS: IFF_UP | IFF_LOOPBACK | IFF_RUNNING): the namespace's only link.
         import fcntl
         fcntl.ioctl(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0x8914, struct.pack("16sH22x", b"lo", 0x49))
-    env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+    # What Lima reads of its environment that leads to a QEMU, a virtiofsd or their files, set
+    # to what this namespace holds, every path as it really is ($HOME: the vhost-user files and
+    # the firmware; $XDG_CACHE_HOME: the images; $LIMA_HOME); and none of the XDG_ and QEMU_
+    # variables but these, nor the user's bus. ($PATH leads Lima to qemu-img, which runs here.)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("XDG_", "QEMU_")) and k != "DBUS_SESSION_BUS_ADDRESS"}
+    env.update(cfg["env"])
     env[f"QEMU_SYSTEM_{ARCH.upper()}"] = f"{RUN}/bin/qemu-system-{ARCH}"
-    drop = ["setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--"]
-    os.execvpe(drop[0], drop + [sys.executable, "-I", HERE, "run", "--"] + cmd, env)
+    drop = ["/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--"]
+    os.execve(drop[0], drop + [sys.executable, "-I", HERE, "run", "--"] + cmd, env)
 
 
 def carry(a, b):
@@ -332,9 +374,12 @@ def run(cmd):
 
 def jail(kind, vm, plan, cmd):
     """cmd in a jail of its own (`hold`): a user, mount and pid namespace made by the launcher,
-    whose child ends when the launcher does (--kill-child), and with it everything in the jail."""
+    whose child ends when the launcher does (--kill-child), and with it everything in the jail;
+    and but for a VM's QEMU, whose network is the VM's, a network namespace of its own."""
     launcher = load(RUN)["launcher"]
     ns = [launcher, "--user", "--map-current-user", "--mount", "--pid", "--fork", "--kill-child", "--keep-caps"]
+    if plan["net"] == NO_NET:
+        ns.insert(-1, "--net")
     os.execv(launcher, ns + ["--", sys.executable, "-I", HERE, "hold", kind, vm, json.dumps(plan), "--"] + cmd)
 
 
@@ -347,7 +392,8 @@ def hold(kind, vm, plan, cmd):
     (bound from where they are). QEMU also: /dev/kvm, a private /dev/shm (its memory, shared
     with virtiofsd by descriptor), and the host's resolver file for a VM with egress.
     A share's virtiofsd also: its share, bound from the descriptor its wrapper opened. No host
-    unix socket is in the jail, and there is nothing else to reach one by."""
+    unix socket is in the jail, and there is nothing else to reach one by. TCP as `plan` says
+    (Landlock): a virtiofsd none, in a network namespace of its own besides."""
     cfg = load(RUN)
     mount(None, "/", None, MS_REC | MS_PRIVATE)
     mount("tmpfs", JAIL, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755")
@@ -401,7 +447,10 @@ def hold(kind, vm, plan, cmd):
         fail("the ambient capabilities could not be cleared")
     for cap in range(64):
         libc.prctl(24, cap, 0, 0, 0)  # PR_CAPBSET_DROP (EINVAL past the last one)
-    r = Rules()
+    # And none left at all, the inheritable ones too (capset: version 3, this process, zero).
+    zero = ctypes.create_string_buffer(24)
+    syscall(NR["capset"], ctypes.c_char_p(struct.pack("Ii", 0x20080522, 0)), zero)
+    r = Rules(plan["net"])
     r.path("/usr", RX)
     r.path("/etc", RO)
     r.path("/sys", RO)
@@ -424,7 +473,9 @@ def hold(kind, vm, plan, cmd):
         r.fd_rule(share[0], r.all if share[2] else RO)
     r.enforce()
     if share and not share[2]:
-        seccomp({**{nr: EROFS for nr in METADATA}, **{nr: ENOSYS for nr in IO_URING}}, IOCTLS)
+        # Nor a lock or a lease on a host file (a lease holds back the host's next writer of it),
+        # which virtiofsd does not take on a guest's behalf: its guest's locks stay in the guest.
+        seccomp({**{nr: EROFS for nr in METADATA}, **{nr: ENOSYS for nr in IO_URING}, NR["flock"]: EPERM}, IOCTLS, [F_SETLEASE])
     else:
         seccomp({})
     os.execv(cmd[0], cmd)
@@ -439,6 +490,10 @@ def same(share):
     return fd
 
 
+# A jail's TCP (Landlock): neither bind nor connect to any port.
+NO_NET = {"bind": [], "connect": []}
+
+
 def qemu(real, args):
     """Lima's QEMU, for a VM or asked what it supports: run in its jail, given of the VM's
     folder only its disk (to write), its cloud-init image (to read), its serial logs (to
@@ -448,15 +503,24 @@ def qemu(real, args):
     one Lima holds and kills, and whose end ends the jail. Anything else is refused."""
     if args == ["--version"]:
         os.execv(real, [real] + args)
-    vm = load(RUN)["vm"]
+    cfg = load(RUN)
+    vm = cfg["vm"]
     if args in QEMU_ASKS or (args[:3] == ["-cpu", "help", "-machine"] and len(args) == 4 and re.fullmatch(r"[a-z0-9._-]+", args[3])):
-        jail("qemu", vm, {"files": [], "cwd": "/"}, [real] + args)
+        jail("qemu", vm, {"files": [], "cwd": "/", "net": NO_NET}, [real] + args)
     pid_file = f"{vm}/qemu.pid"
     if "," in vm or args.count("-pidfile") != 1 or args[args.index("-pidfile") + 1] != pid_file:
         fail(f"refused to run QEMU as {shlex.join(args)}: not how Lima starts a VM's")
     at = args.index("-pidfile")
     args = args[:at] + args[at + 2:]
     files, served = [], []
+    # Its network, Lima's user network with the VM's ssh port forwarded from 127.0.0.1, which
+    # is the one port it may bind; with no egress the one it may connect to is the link's (its
+    # namespace has nothing else), with egress any (slirp makes the guest's connections).
+    nets = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-netdev"]
+    fwd = re.fullmatch(r"user,id=net0,net=[0-9./]+,dhcpstart=[0-9.]+,hostfwd=tcp:127\.0\.0\.1:([0-9]+)-:22", nets[0]) if len(nets) == 1 else None
+    if not fwd or (cfg["net"] and int(fwd[1]) != cfg["net"]["ssh"]):
+        fail(f"refused to run QEMU with the network {shlex.join(nets)}: not the one Lima gives this VM")
+    net = {"bind": [int(fwd[1])], "connect": [cfg["net"]["link"]] if cfg["net"] else None}
 
     def refused(arg):
         fail(f"refused to run QEMU with {arg}: not a file Lima gives a VM's QEMU")
@@ -500,7 +564,7 @@ def qemu(real, args):
         libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG: this one's end ends the jail
         if os.getppid() != me:
             os._exit(1)
-        jail("qemu", vm, {"files": files, "cwd": vm}, [real] + args)
+        jail("qemu", vm, {"files": files, "cwd": vm, "net": net}, [real] + args)
     for s in served:
         s.close()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -530,7 +594,8 @@ def virtiofsd(real, args):
     vm = cfg["vm"]
     if len(args) != 4 or args[0] != "--socket-path" or args[2] != "--shared-dir" or not re.fullmatch(re.escape(vm) + r"/virtiofsd-[0-9]+\.sock", args[1]):
         fail(f"refused to run virtiofsd as {shlex.join(args)}: not how Lima starts a share's")
-    share = next((s for s in cfg["shares"] if s["path"] == args[3]), None)
+    # Named as Lima has it (its lima.yaml's location), opened where desolate found it really is.
+    share = next((s for s in cfg["shares"] if s["location"] == args[3]), None)
     if share is None:
         fail(f"refused the share {args[3]}: not one this VM is given")
     fd = open_dir_no_links(share["path"])
@@ -541,7 +606,7 @@ def virtiofsd(real, args):
     s.set_inheritable(True)
     # Its own sandbox would need a user namespace inside this one; the jail stands in for it.
     out = [real, f"--fd={s.fileno()}", f"--shared-dir=/proc/self/fd/{fd}", "--sandbox=none"]
-    jail("virtiofsd", vm, {"files": [], "share": [fd, share["path"], share["writable"]], "cwd": "/"}, out)
+    jail("virtiofsd", vm, {"files": [], "share": [fd, share["path"], share["writable"]], "cwd": "/", "net": NO_NET}, out)
 
 
 def wait(vm):

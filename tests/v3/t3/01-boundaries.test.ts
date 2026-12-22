@@ -350,6 +350,68 @@ PY`,
       },
     );
 
+    it(
+      "T4 on Linux, the base VM is held as every VM is: root in it cannot make its release writable, and the host's release is unchanged",
+      {
+        skip:
+          process.platform === "linux"
+            ? false
+            : "Linux's jails (on a Mac vz holds the base's release read-only)",
+      },
+      () => {
+        // The base runs provision.sh as root, which fetches from the network; Lima gives
+        // virtiofsd no read-only option, so only the host can hold its release read-only.
+        const base = `dsl-${stack.instance}-base`;
+        const planted = path.join(REPO_ROOT, "release", ".t4-base-planted");
+        const limactl = (...args: string[]) =>
+          spawnSync("limactl", ["--tty=false", ...args], { env: stack.env, encoding: "utf8" });
+        const tried = () =>
+          limactl(
+            "shell",
+            base,
+            "sudo",
+            "sh",
+            "-c",
+            "mount -o remount,rw /desolate/release && echo made-up > /desolate/release/.t4-base-planted && echo wrote || echo refused",
+          ).stdout;
+        try {
+          // Control: Lima as it is: the guest's own mount flag was all that held it.
+          const control = limactl("start", base);
+          assert.equal(control.status, 0, (control.stderr ?? "").slice(-1500));
+          assert.match(tried(), /wrote/, "control: unconfined, root in the base wrote its release");
+          assert.ok(fs.existsSync(planted), "control: unconfined, the write reached the host");
+          fs.rmSync(planted);
+          assert.equal(limactl("stop", base).status, 0);
+          // As desolate starts it (lima.ts, startBase), with the confine.json it wrote.
+          const started = spawnSync(
+            "/usr/bin/python3",
+            [
+              "-I",
+              path.join(REPO_ROOT, "release", "host", "vm", "confine.py"),
+              "launch",
+              fs.realpathSync(path.join(stack.home, "lima", base)),
+              "--",
+              "limactl",
+              "--tty=false",
+              "start",
+              base,
+            ],
+            { env: stack.env, encoding: "utf8" },
+          );
+          assert.equal(started.status, 0, (started.stderr ?? "").slice(-1500));
+          assert.match(
+            tried(),
+            /refused/,
+            "confined, root in the base could not write its release",
+          );
+          assert.ok(!fs.existsSync(planted), "the host's release is unchanged");
+        } finally {
+          fs.rmSync(planted, { force: true });
+          limactl("stop", base);
+        }
+      },
+    );
+
     it("T4 a share swapped for a symlink as its VM starts is refused by the VM itself: it does not start, and the folder the link names is untouched", async () => {
       // The root's user owns domains/<d>/: taken over, it could swap a share for a link
       // between desolate's check (shares.ts) and the moment the VM opens it. The swap here is
