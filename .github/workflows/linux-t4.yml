@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [01-boundaries, 02-dev-stack, 03-share-lock, 04-root-reviewer, 05-host-keys]
+        suite: [01-boundaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

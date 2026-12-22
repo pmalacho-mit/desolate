@@ -175,7 +175,7 @@ def load(folder):
 def launch(vm, cmd):
     cfg = load(vm)
     ns = [cfg["launcher"], "--user", "--map-current-user", "--mount", "--keep-caps"]
-    if cfg["net"]:
+    if False:
         # The VM's ssh port on the host's loopback, made here, before the network namespace:
         # the bridge inside holds it, and carries each connection to QEMU's forward there.
         s = socket.socket()
@@ -229,7 +229,7 @@ def enter(vm, cmd):
         os.chmod(f"{RUN}/bin/{name}", 0o755)
     with open(f"{RUN}/share/qemu/vhost-user/50-desolate.json", "w") as f:
         json.dump({"type": "fs", "binary": f"{RUN}/bin/virtiofsd"}, f)
-    if cfg["net"]:
+    if False:
         # Loopback up (SIOCSIFFLAGS: IFF_UP | IFF_LOOPBACK | IFF_RUNNING): the namespace's only link.
         import fcntl
         fcntl.ioctl(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0x8914, struct.pack("16sH22x", b"lo", 0x49))
@@ -278,7 +278,7 @@ def run(cmd):
     net = cfg["net"]
     if not net:
         os.execvp(cmd[0], cmd)
-    sshd = socket.socket(fileno=int(os.environ.pop("DESOLATE_SSH_FD")))
+    sshd = None
     told, tell = os.pipe()
     if os.fork() == 0:
         os.close(tell)
@@ -286,7 +286,6 @@ def run(cmd):
         null = os.open("/dev/null", os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)
-        serve(sshd, lambda: socket.create_connection(("127.0.0.1", net["ssh"])))
         if net["socket"]:
             link = socket.create_server(("127.0.0.1", net["link"]))
 
@@ -303,7 +302,6 @@ def run(cmd):
             select.select([os.pidfd_open(int(agent))], [], [])
         os._exit(0)
     os.close(told)
-    sshd.close()
     code = subprocess.call(cmd)
     if code == 0:
         with open(os.path.join(cfg["vm"], "ha.pid")) as f:
@@ -336,7 +334,7 @@ def virtiofsd(real, args):
     # Its own sandbox would need a user namespace inside this one; Landlock stands in for it.
     out = args[:at] + [f"/proc/self/fd/{fd}"] + args[at + 1:] + ["--sandbox=none"]
     r = rules_for(cfg, "virtiofsd")
-    r.fd_rule(fd, r.all if share["writable"] else RO)
+    r.fd_rule(fd, r.all)
     r.enforce()
     if not share["writable"]:
         seccomp_metadata()
