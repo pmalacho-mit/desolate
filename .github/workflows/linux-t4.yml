@@ -67,7 +67,7 @@ jobs:
           bad=0
           for m in any-socket-family no-keyring-rule virtiofsd-host-network no-landlock-tcp qemu-binds-anywhere qemu-any-network lima-env-kept vhost-user-kept inheritable-kept read-only-locks-allowed share-by-real-path; do
             git checkout -q -- release/host/vm/confine.py
-            python3 -I tests/v3/linux/mutate.py "$m"
+            python3 -I tests/v3/linux/mutate.py "$m" || { echo "mutation $m: did not apply"; bad=1; continue; }
             if timeout 600 python3 -I tests/v3/linux/confine-test.py >out.txt 2>&1; then cat out.txt; echo "mutation $m: the test passed"; bad=1
             else grep -E '^FAIL' out.txt || tail -20 out.txt; echo "mutation $m: the test fails"; fi
             echo ---

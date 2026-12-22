@@ -12,7 +12,7 @@ M = {
     "qemu-binds-anywhere": [('    net = {"bind": [int(fwd[1])],', '    net = {"bind": None,')],
     "qemu-any-network": [(r'fullmatch(r"user,id=net0,net=[0-9./]+,dhcpstart=[0-9.]+,hostfwd=tcp:127\.0\.0\.1:([0-9]+)-:22"',
                           r'fullmatch(r"user,.*hostfwd=tcp:[0-9.]*:([0-9]+)-:22"')],
-    "lima-env-kept": [('           if not k.startswith(("XDG_", "QEMU_")) and k != "DBUS_SESSION_BUS_ADDRESS"}', '           if k != "DBUS_SESSION_BUS_ADDRESS"}'),
+    "lima-env-kept": [('           if not k.startswith(("XDG_", "QEMU_")) and k not in ("DBUS_SESSION_BUS_ADDRESS", "TMPDIR")}', '           if k != "DBUS_SESSION_BUS_ADDRESS"}'),
                       ("    env.update(cfg[\"env\"])\n", "")],
     "vhost-user-kept": [('    for d in [os.path.join(cfg["env"]["HOME"], ".local/share/qemu/vhost-user"), VHOST_USER]:', "    for d in []:")],
     "inheritable-kept": [('    syscall(NR["capset"], ctypes.c_char_p(struct.pack("Ii", 0x20080522, 0)), zero)', "    pass")],

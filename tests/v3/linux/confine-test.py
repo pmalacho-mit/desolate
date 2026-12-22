@@ -328,6 +328,9 @@ def inside(plan):
         "virtiofsd, its share by a path Lima does not name it by": ("virtiofsd", ["--socket-path", f"{vm}/virtiofsd-2.sock", "--shared-dir", ro]),
     }
     for label, (kind, args) in refusals.items():
+        for name in ["serial.sock", "serial.log", "qmp.sock"]:  # (else a refusal could be its bind's)
+            if os.path.lexists(f"{vm}/{name}"):
+                os.unlink(f"{vm}/{name}")
         runs[f"refused: {label}"] = said(wrapper(kind, args, [["ran", "exists", "/"]]))
     victims()
     runs["control"] = said(wrapper("virtiofsd", ["--version"], tries + plan["host_net"] + plan["qemu_net"] + locks + [[k, op, f"{ro}/f"] for k, op in meta]))
