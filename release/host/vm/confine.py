@@ -560,7 +560,7 @@ def wait(vm):
         except OSError:
             argv = []
         at = next((i for i in range(len(argv) - 3) if argv[i:i + 2] == mark), None)
-        if at is not None and argv[at + 3] == vm.encode():
+        if at is not None and argv[at + 3] == os.path.realpath(vm).encode():
             left.append(fd)
         else:
             os.close(fd)
