@@ -26,7 +26,7 @@ export type ForgeConfig = {
   ssh: { user: string; host: string; port: number };
   knownHosts: string;
 };
-export type Config = { backend: "fake" | "vz"; forge: ForgeConfig };
+export type Config = { backend: Backend["kind"]; forge: ForgeConfig };
 
 const CONFIG = path.join(paths.state, "config.json");
 export const config = (): Config | null => readJson<Config | null>(CONFIG, null);

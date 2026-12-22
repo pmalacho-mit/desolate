@@ -79,6 +79,12 @@ export const openedPage = (code: string) =>
  *  started had the path or the address in its own arguments (measured, ps sampled every 30 ms).
  *  `open` by its own path, not PATH's (a test run puts a stand-in for it first on PATH). */
 export const openInBrowser = async (address: () => string | Promise<string>) => {
+  // The checks and the hand-over below are macOS's (/Applications, LaunchServices).
+  if (process.platform !== "darwin")
+    refuse(
+      "--open hands desolate's pages to a browser on macOS only",
+      "run the same command without --open, and open the address it prints (desolate ui --link prints the dashboard's)",
+    );
   // The browser first: a sign-in code is made only for a browser that will be given it.
   const app = browserApp();
   const url = await address();

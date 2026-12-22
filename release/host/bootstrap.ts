@@ -23,7 +23,6 @@ import { because, lastFailure } from "./failures.ts";
 import { INSTANCE, paths, RELEASE_DIR, guest } from "./paths.ts";
 import {
   backend,
-  backendKind,
   config,
   ensureHome,
   pinForge,
@@ -221,7 +220,9 @@ export const bootstrap = async (
     out(`${did ? "  + " : "  = "}${text}`);
     if (did) changed.push(text);
   };
-  const kind = backendKind();
+  // The backend this host runs, as it names itself (vz on a Mac, qemu on Linux, or the
+  // tests' fake): backend() asks backendKind first, which refuses a fake that is not loaded.
+  const kind = backend().kind;
   out(
     `desolate bootstrap: backend ${kind}${kind === "fake" ? " (NOT ISOLATED: containers standing in for VMs; tests only)" : ""}, instance ${INSTANCE}`,
   );
@@ -630,8 +631,8 @@ declare namespace versionOf {
 
 export const doctor = async (out: Out, json = false): Promise<number> => {
   const checks: Check[] = [];
-  const kind = backendKind();
   const b = backend();
+  const kind = b.kind;
   const version = versionOf();
   // What bootstrap writes once it has a backend (cli.ts refuses other commands without it).
   checks.push({

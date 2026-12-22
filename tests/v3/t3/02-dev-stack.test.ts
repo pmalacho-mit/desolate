@@ -325,7 +325,10 @@ echo "vm_store=$(${call("vm-store", "-v /etc/ssl/certs:/desolate-certs:ro -e SSL
           expected,
         );
         assert.equal(
-          await vmStatus(path.join(stack.home, "lima", name)),
+          await vmStatus(
+            path.join(stack.home, "lima", name),
+            process.platform === "darwin" ? "vz" : "qemu",
+          ),
           expected,
           `${name}: limactl list said ${said}`,
         );

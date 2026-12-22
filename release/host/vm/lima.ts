@@ -1,11 +1,16 @@
-// The Lima backend: `vz` (macOS Virtualization.framework), desolate's one backend, and so
-// desolate runs on macOS only, for now. How it enforces, OUTSIDE the VM, the two things the
-// interface demands (P5), with the measurements behind each in docs/v3/decisions.md:
+// The Lima backend: `vz` (Apple's Virtualization framework) on macOS, `qemu` with KVM on Linux.
+// One backend, which picks its `Confinement` by platform: how it enforces, OUTSIDE the VM, the
+// two things the interface demands (P5), with the measurements behind each in
+// docs/v3/decisions.md:
 //
-//   read-only shares     virtiofs; the host refuses the write (measured on an M1). The same
-//                        profile lets it hand the VM only its own shares (`profile`).
-//   a workspace's egress Lima's host process under sandbox-exec, allowed one loopback port:
-//                        the link.
+//                       macOS (vz)                          Linux (qemu)
+//   read-only shares    virtiofs; the host refuses the      virtiofs; each share's virtiofsd
+//                       write (measured on an M1). The      under Landlock and a metadata
+//                       same profile lets it hand the VM    filter, its share opened without
+//                       only its own shares (`profile`).    links and passed by descriptor.
+//   a workspace's       Lima's host process under           the VM's whole Lima in a network
+//   egress              sandbox-exec, allowed one loopback  namespace of its own; its ssh and
+//                       port: the link.                     its link cross as sockets.
 //
 // desolate keeps its own Lima home under ~/.desolate, so it never touches a VM it did not
 // make, and `doctor` fails while Lima's user-wide _config overrides, which could add a
@@ -33,6 +38,7 @@ import { INSTANCE, paths, RELEASE_DIR } from "../paths.ts";
 import { runStreamed } from "./stream.ts";
 import { socatAddress } from "./types.ts";
 import { shareRefused } from "./shares.ts";
+import { confineJson, hostPlaces, linuxNeeds, runsConfined, HELPER } from "./linux.ts";
 import type { Backend, Check, ExecOptions, VmInfo, VmSpec, VmStatus } from "./types.ts";
 import type {
   Call,
@@ -103,6 +109,30 @@ const boot = () => {
   return { flag: `${minutes}m`, timeoutMs: (minutes + 10) * 60_000 };
 };
 type Meta = { spec: VmSpec; sshPort: number; linkPort: number; linkToken: string } & KeyRecord;
+/** How a VM's host processes are held, from outside the VM, to its shares and its network
+ *  (P5): the Mac's or Linux's (linux.ts), chosen once by `limaBackend`. */
+type Confinement = {
+  /** Lima's vmType, and so its driver's pid file (`<vmType>.pid`). */
+  vmType: "vz" | "qemu";
+  /** The file `start` writes in the VM's folder after its check of the shares, just before
+   *  it starts Lima; what it says; and the command that runs Lima's start (`start`) under it,
+   *  which every process Lima starts for the VM keeps for its life. */
+  file: string;
+  written: (m: Meta) => string;
+  under: (file: string, start: string[]) => string[];
+  /** What the start says when a share changed after desolate's check. */
+  swapSays: string;
+  link: (m: Meta) => { guest: string; hostPort?: number; token?: string };
+  /** The pid file of the process that holds a VM's ssh port on this host's 127.0.0.1. */
+  sshHolder: (egress?: string) => string;
+  lsof: string;
+  /** doctor and bootstrap: what it needs of this machine. */
+  needs: () => Promise<Check[]>;
+  /** Whether a running VM's processes are under it (null: this host could not say), and
+   *  doctor's words for each answer. */
+  confined: (name: string) => Promise<boolean | null>;
+  said: { ok: string; loose: string; undecided: string; undecidedFix: string; limaFix: string };
+};
 /** Every share a real directory, reached through no symlink (shares.ts): else nothing starts. */
 const sharesPlain = (shares: { host: string }[]) => {
   for (const share of shares) {
@@ -706,10 +736,10 @@ const accepts = (socket: string): Promise<boolean> =>
 
 /** A VM's state from the files Lima keeps in its folder (`dir`), with no process started:
  *  `missing` with no lima.yaml; `running` when the host agent's pid file (ha.pid) and the
- *  driver's (vz.pid) both name a live process and the host agent's
+ *  driver's (`<vmType>.pid`: vz.pid, qemu.pid) both name a live process and the host agent's
  *  socket (ha.sock) accepts a connection; `stopped` otherwise. The rule is Lima's own
- *  (pkg/store/instance.go, v2.3.0), which `limactl list` applies to vz (it has no
- *  `InspectStatus` of its own): `Inspect` asks the host agent's socket for Info whenever
+ *  (pkg/store/instance.go, v2.3.0), which `limactl list` applies to both drivers (neither has
+ *  an `InspectStatus` of its own): `Inspect` asks the host agent's socket for Info whenever
  *  ha.pid names a live process, and calls it Broken if that fails;
  *  `inspectStatusWithPIDFiles` then says Running for both pids alive, Stopped for neither,
  *  Broken for one alone. Broken is "stopped" here. Not `limactl list` itself: asked once a VM
@@ -729,14 +759,16 @@ const accepts = (socket: string): Promise<boolean> =>
  *  guest shuts down, as Lima's Running did, then stopped: the driver's pid file goes when the
  *  VM has stopped, then the socket, then ha.pid. Like Lima's Running, `running` means the VM's
  *  process is up, not that its ssh answers: `start` waits for that itself. */
-export const vmStatus = async (dir: string): Promise<VmStatus> => {
+export const vmStatus = async (dir: string, driver: "vz" | "qemu"): Promise<VmStatus> => {
   if (!fs.existsSync(path.join(dir, "lima.yaml"))) return "missing";
-  return processesUp(dir) && (await accepts(path.join(dir, "ha.sock"))) ? "running" : "stopped";
+  return processesUp(dir, driver) && (await accepts(path.join(dir, "ha.sock")))
+    ? "running"
+    : "stopped";
 };
 /** `vmStatus`'s first half, for a caller that cannot wait for the socket: the host agent's
  *  and the driver's pid files both name a live process. */
-const processesUp = (dir: string) =>
-  pidAlive(path.join(dir, "ha.pid")) && pidAlive(path.join(dir, "vz.pid"));
+const processesUp = (dir: string, driver: "vz" | "qemu") =>
+  pidAlive(path.join(dir, "ha.pid")) && pidAlive(path.join(dir, `${driver}.pid`));
 
 declare namespace vmStatus {
   type Vz = Invoke<typeof limaBackend, [platform: "darwin"]>;
@@ -1841,14 +1873,14 @@ declare namespace sessionLine {
   >;
 }
 
-/** The one backend, and so the one place desolate is refused on a host that is not a Mac:
- *  its VMs are Apple's hypervisor's, run by Lima (vz), and every command that makes or starts
- *  one asks for this first (stack.ts, `backend`). */
+/** The one backend, and so the one place desolate is refused on a host that is neither a Mac
+ *  nor Linux: its VMs are Lima's, on Apple's hypervisor (vz) or on QEMU with KVM, and every
+ *  command that makes or starts one asks for this first (stack.ts, `backend`). */
 export const limaBackend = (platform: string = process.platform): Backend => {
-  if (platform !== "darwin")
+  if (platform !== "darwin" && platform !== "linux")
     refuse(
-      `desolate runs on macOS only, for now: its VMs are made with Apple's Virtualization framework (Lima's vz), and this host is ${platform}`,
-      "run desolate on a Mac with Apple silicon (M1 or later), with Lima 2.3 or newer: brew install lima",
+      `desolate runs on macOS and Linux only: its VMs are Lima's, on Apple's Virtualization framework or on QEMU with KVM, and this host is ${platform}`,
+      "run desolate on a Mac with Apple silicon (M1 or later), or on Ubuntu 24.04 with KVM, with Lima 2.3 or newer",
     );
   const arch = os.arch() === "arm64" ? "aarch64" : "x86_64";
   const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
@@ -1941,7 +1973,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       "minimumLimaVersion: 2.0.0",
       "base:",
       "- template:_images/ubuntu-24.04",
-      "vmType: vz",
+      `vmType: ${confinement.vmType}`,
       `arch: ${arch}`,
       "mountType: virtiofs",
       "cpus: 2",
@@ -2136,7 +2168,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
    *  table full (ENFILE), a VM that ran was said to have no ssh configuration. (Looked at
    *  again here, for the words alone: the refusal is the same either way.) */
   const unreachable = (name: string, up: boolean): string | null => {
-    for (const file of up ? ["ssh.config"] : ["ha.pid", "vz.pid"])
+    for (const file of up ? ["ssh.config"] : ["ha.pid", `${confinement.vmType}.pid`])
       try {
         fs.closeSync(fs.openSync(path.join(LIMA_HOME, name, file), "r"));
       } catch (error) {
@@ -2192,6 +2224,106 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     }
   };
 
+  const real = (p: string) => fs.realpathSync.native(p);
+  const confinement: Confinement =
+    platform === "darwin"
+      ? {
+          vmType: "vz",
+          file: "confine.sb",
+          written: profile,
+          under: (file, start) => ["sandbox-exec", "-f", file, ...start],
+          swapSays: "Failed to issue sandbox extension",
+          // The Mac's loopback, where the sandbox allows this VM one port.
+          // A loopback port is open to every process on the Mac, so the link opens with a token
+          // that only this host and this VM are given (shared/link.ts), which `clone` makes.
+          link: (m) => ({
+            guest: `tcp:192.168.5.2:${m.linkPort}#${m.linkToken}`,
+            hostPort: m.linkPort,
+            token: m.linkToken,
+          }),
+          sshHolder: () => "ha.pid",
+          lsof: "/usr/sbin/lsof",
+          async needs() {
+            const sandbox = await run("sandbox-exec", ["-n", "no-network", "true"]);
+            return [
+              {
+                name: "sandbox-exec (cuts a workspace's egress from outside it)",
+                ok: sandbox.code === 0,
+                detail: sandbox.code === 0 ? "present" : "not usable on this macOS",
+                fix: "desolate's vz backend needs macOS's sandbox-exec",
+              },
+              // Measured, by tests/probes/v3/phase0-mac-egress3.sh and on every T4 run
+              // (tests/v3/t3/01-boundaries): docs/v3/decisions.md, section 4.3.
+              {
+                name: "vz: ICMP from a workspace",
+                ok: true,
+                detail:
+                  "closed by the same confinement as TCP, UDP and DNS (measured on Lima 2.3.0: a confined guest's echo gets no reply; the unconfined control's does)",
+              },
+            ];
+          },
+          confined: startedConfined,
+          said: {
+            ok: "every running VM's host process may hand it only its own shares",
+            loose:
+              "started without the profile that lets it be handed only its own shares: until it starts again, a share swapped for a link could hand it any folder of this Mac's user",
+            undecided:
+              "macOS could not be asked whether a VM's host process is sandboxed (/usr/bin/python3 did not answer)",
+            undecidedFix:
+              "xcode-select --install (the command line tools, which give /usr/bin/python3), then desolate doctor",
+            limaFix: "brew install lima, or brew upgrade lima",
+          },
+        }
+      : {
+          vmType: "qemu",
+          file: "confine.json",
+          written: (m) => {
+            const socket = m.spec.sockets[0]?.host;
+            if (socket) fs.mkdirSync(path.dirname(socket), { recursive: true });
+            return confineJson({
+              folder: real(path.join(LIMA_HOME, m.spec.name)),
+              limaHome: real(LIMA_HOME),
+              shares: sharesAt(m),
+              egress: m.spec.egress,
+              sshPort: m.sshPort,
+              linkPort: m.linkPort,
+              socket: socket && path.join(real(path.dirname(socket)), path.basename(socket)),
+              ...hostPlaces(),
+            });
+          },
+          under: (file, start) => [
+            "/usr/bin/python3",
+            "-I",
+            HELPER,
+            "launch",
+            real(path.dirname(file)),
+            "--",
+            ...start,
+          ],
+          swapSays: "is not a directory reached without a link",
+          // In the VM's own network namespace, which nothing but its own processes share: no
+          // token is needed there, and the bridge carries it to the daemon's socket for it.
+          link: (m) => ({ guest: `tcp:192.168.5.2:${m.linkPort}` }),
+          // With no egress, the helper's bridge holds it, outside the VM's network namespace;
+          // with egress, QEMU's own forward.
+          sshHolder: (egress) => (egress === "none" ? "bridge.pid" : "qemu.pid"),
+          lsof: "/usr/bin/lsof",
+          needs: linuxNeeds,
+          confined: async (name) =>
+            runsConfined(path.join(LIMA_HOME, name), meta(name)?.spec.egress ?? "none"),
+          said: {
+            ok: "every running VM's QEMU runs in namespaces of its own, under desolate's rules",
+            loose:
+              "started without desolate's namespaces and rules: until it starts again, its QEMU and virtiofsd may open any file of this user's",
+            undecided: "this host's /proc did not say what a VM's QEMU runs under",
+            undecidedFix: "desolate doctor",
+            limaFix:
+              "install Lima's Linux release, 2.3 or newer, from https://github.com/lima-vm/lima/releases into /usr/local",
+          },
+        };
+  const vmUp = (name: string) => processesUp(path.join(LIMA_HOME, name), confinement.vmType);
+  const vmState = (name: string) => vmStatus(path.join(LIMA_HOME, name), confinement.vmType);
+
   /** Wait for every share to be mounted as the spec says; stop the VM and refuse if one
    *  is mounted the wrong way, or is still missing after a minute. One session, which waits
    *  in the VM (sharesWait: a minute of the VM's clock, which does not run while the Mac
@@ -2219,7 +2351,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     await lima(["stop", "-f", name], { timeoutMs: 120_000 });
     throw new Error(
       last.wrong.length > 0
-        ? `${name} came up with a share mounted against its spec (${last.wrong.join("; ")}); it was stopped. This is a bug in desolate's vz backend.`
+        ? `${name} came up with a share mounted against its spec (${last.wrong.join("; ")}); it was stopped. This is a bug in desolate's ${confinement.vmType} backend.`
         : `${name} came up without its shares after a minute (${last.missing.join(", ")}); it was stopped. ${path.join(LIMA_HOME, name, "ha.stderr.log")} may say why.`,
     );
   };
@@ -2309,16 +2441,17 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   const notItself = async (name: string): Promise<string | null> => {
     const port = sshPortOf(name);
     if (port === null) return `${name}'s ssh.config names no port on 127.0.0.1`;
+    const holder = confinement.sshHolder(meta(name)?.spec.egress);
     let pid = "";
     try {
-      pid = fs.readFileSync(path.join(LIMA_HOME, name, "ha.pid"), "utf8").trim();
+      pid = fs.readFileSync(path.join(LIMA_HOME, name, holder), "utf8").trim();
     } catch {
       /* said below */
     }
-    const listening = await run("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"]);
+    const listening = await run(confinement.lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"]);
     return ownListener(listening.stdout, pid, port)
       ? null
-      : `what listens at ${name}'s ssh port (127.0.0.1:${port}) is not its own Lima process (${pid || "no ha.pid"})`;
+      : `what listens at ${name}'s ssh port (127.0.0.1:${port}) is not its own Lima process (${pid || `no ${holder}`})`;
   };
   /** Lima's control connection to a VM, and root's in the root VM, take no more sessions
    *  (`-O stop`: the sessions they carry go on), and desolate's own connection for channels
@@ -2506,7 +2639,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
   };
 
   const backend: Backend = {
-    kind: "vz",
+    kind: confinement.vmType,
     isolated: true,
 
     async check(): Promise<Check[]> {
@@ -2524,7 +2657,10 @@ export const limaBackend = (platform: string = process.platform): Backend => {
           number !== null &&
           (major > least[0]! || (major === least[0] && minor >= least[1]!)),
         detail: version.code === 0 ? version.stdout.trim() : "limactl was not found",
-        fix: `brew ${version.code === 0 ? "upgrade" : "install"} lima (${least.join(".")} or newer)`,
+        fix:
+          platform === "darwin"
+            ? `brew ${version.code === 0 ? "upgrade" : "install"} lima (${least.join(".")} or newer)`
+            : confinement.said.limaFix,
       });
       for (const override of ["default.yaml", "override.yaml"])
         if (fs.existsSync(path.join(LIMA_HOME, "_config", override)))
@@ -2534,21 +2670,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             detail: `${LIMA_HOME}/_config/${override} would change every VM (it could add a network)`,
             fix: `remove ${LIMA_HOME}/_config/${override}`,
           });
-      const sandbox = await run("sandbox-exec", ["-n", "no-network", "true"]);
-      checks.push({
-        name: "sandbox-exec (cuts a workspace's egress from outside it)",
-        ok: sandbox.code === 0,
-        detail: sandbox.code === 0 ? "present" : "not usable on this macOS",
-        fix: "desolate's vz backend needs macOS's sandbox-exec",
-      });
-      // Measured, by tests/probes/v3/phase0-mac-egress3.sh and on every T4 run
-      // (tests/v3/t3/01-boundaries): docs/v3/decisions.md, section 4.3.
-      checks.push({
-        name: "vz: ICMP from a workspace",
-        ok: true,
-        detail:
-          "closed by the same confinement as TCP, UDP and DNS (measured on Lima 2.3.0: a confined guest's echo gets no reply; the unconfined control's does)",
-      });
+      checks.push(...(await confinement.needs()));
       // macOS keeps a unix socket's path under 104 bytes, and Lima's ssh control socket (and
       // desolate's own, for root in the root VM) is under each VM's directory. The longest
       // is a workspace VM's (found on the M1, where a long home made Lima refuse to start).
@@ -2565,13 +2687,13 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             `the longest is ${Buffer.byteLength(longest)} bytes, over ${SOCKET_PATH_MAX}: ${LIMA_HOME}`),
         fix: "set DESOLATE_HOME to a shorter path (the default, ~/.desolate, fits unless your home's path is very long)",
       });
-      // Every running vz VM may be handed only its own shares (`profile`): one whose host
-      // process started before its profile was written keeps no such limit.
+      // Every running VM may be handed only its own shares: one whose processes started
+      // without its confinement keeps no such limit.
       const loose: string[] = [];
       let undecided = false;
       for (const vm of await backend.list())
         if (vm.status === "running") {
-          const confined = await startedConfined(vm.name);
+          const confined = await confinement.confined(vm.name);
           if (confined === null) undecided = true;
           else if (!confined) loose.push(vm.labels.title ?? vm.name);
         }
@@ -2579,12 +2701,12 @@ export const limaBackend = (platform: string = process.platform): Backend => {
         name: "VMs started confined",
         ok: loose.length === 0 && !undecided,
         detail: undecided
-          ? "macOS could not be asked whether a VM's host process is sandboxed (/usr/bin/python3 did not answer)"
+          ? confinement.said.undecided
           : loose.length === 0
-            ? "every running VM's host process may hand it only its own shares"
-            : `${loose.join(", ")} started without the profile that lets it be handed only its own shares: until it starts again, a share swapped for a link could hand it any folder of this Mac's user`,
+            ? confinement.said.ok
+            : `${loose.join(", ")} ${confinement.said.loose}`,
         fix: undecided
-          ? "xcode-select --install (the command line tools, which give /usr/bin/python3), then desolate doctor"
+          ? confinement.said.undecidedFix
           : "restart each: desolate stop <domain>/<workspace> && desolate start <domain>/<workspace> (the root VM: desolate down, then desolate bootstrap)",
       });
       // Each VM whose processes are up is known by the key desolate gave it, and by no other
@@ -2598,7 +2720,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       let later = 0;
       let baseUp = false;
       for (const vm of vms) {
-        const up = processesUp(path.join(LIMA_HOME, vm.name));
+        const up = vmUp(vm.name);
         if (vm.name === BASE) {
           baseUp = up;
           continue;
@@ -2769,14 +2891,14 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       if (!m) throw new Error(`${name} is not a VM desolate made`);
       sharesPlain(m.spec.shares);
       const args = ["start", "--timeout", boot().flag, name];
-      const file = path.join(LIMA_HOME, name, "confine.sb");
-      // After sharesPlain: the profile names each share where it must be.
-      fs.writeFileSync(file, profile(m));
+      const file = path.join(LIMA_HOME, name, confinement.file);
+      // After sharesPlain: it names each share where it must be.
+      fs.writeFileSync(file, confinement.written(m));
       // Its key, from Lima's start to desolate's first session, is one change at a time.
       await withLock(
         keyLock(name),
         async () => {
-          if ((await vmStatus(path.join(LIMA_HOME, name))) !== "running") newLinkToken(name);
+          if ((await vmState(name)) !== "running") newLinkToken(name);
           // The file says what desolate recorded (a `limactl copy` rewrites it from what it
           // read before): the likelier key. While Lima waits for the VM, the file is made to
           // say whichever recorded key the VM proves it holds (Lima reads it at each try,
@@ -2798,18 +2920,16 @@ export const limaBackend = (platform: string = process.platform): Backend => {
             }
             if (neither >= 2) await lima(["stop", "-f", name], { timeoutMs: 120_000 });
           })().catch(() => {});
-          // The host process starts under the profile and keeps it for its whole life.
-          const result = await run("sandbox-exec", ["-f", file, LIMACTL, "--tty=false", ...args], {
-            env: env(),
-            timeoutMs: boot().timeoutMs,
-          });
+          // Lima's processes start under it and keep it for their whole life.
+          const [command, ...rest] = confinement.under(file, [LIMACTL, "--tty=false", ...args]);
+          const result = await run(command!, rest, { env: env(), timeoutMs: boot().timeoutMs });
           starting = false;
           await found;
           if (neither >= 2) throw new Error(holdsNeither(name));
           if (result.code !== 0)
             throw new Error(
               because(
-                `could not start ${name} confined. If what follows says "Failed to issue sandbox extension", a share of it changed after desolate checked it: see desolate doctor, and ${path.join(LIMA_HOME, name, "ha.stderr.log")}. limactl said`,
+                `could not start ${name} confined. If what follows says "${confinement.swapSays}", a share of it changed after desolate checked it: see desolate doctor, and ${path.join(LIMA_HOME, name, "ha.stderr.log")}. limactl said`,
                 "limactl-start",
                 result.stderr || result.stdout,
               ),
@@ -2838,7 +2958,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       await withLock(
         keyLock(name),
         async () => {
-          if (processesUp(path.join(LIMA_HOME, name)))
+          if (vmUp(name))
             throw new Error(`${m.spec.labels.title ?? name} is running: it must be stopped first`);
           recordKey(name, {});
           fs.rmSync(knownFile(name), { force: true });
@@ -2851,8 +2971,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       for (const vm of await backend.list()) {
         // Every VM whose processes are up, as spawn and dial reach it, not only one that
         // answers: one that cannot be given its key is stopped.
-        if (vm.name === BASE || !processesUp(path.join(LIMA_HOME, vm.name)) || keyRight(vm.name))
-          continue;
+        if (vm.name === BASE || !vmUp(vm.name) || keyRight(vm.name)) continue;
         const title = vm.labels.title ?? vm.name;
         try {
           const did = await withLock(keyLock(vm.name), () => ownKey(vm.name, false), {
@@ -2916,7 +3035,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     async reshare(spec) {
       const m = meta(spec.name);
       if (!m) throw new Error(`${spec.name} is not a VM desolate made`);
-      // Lima's own edit of a stopped VM, as resize's; its sandbox profile is written from the
+      // Lima's own edit of a stopped VM, as resize's; what it starts under is written from the
       // record at each start (start, above), so it names the new shares too.
       await limaOk(["edit", "--set", mounts(spec.shares), spec.name], { timeoutMs: 120_000 });
       // Under the lock every writer of the record takes (resize, above).
@@ -2934,7 +3053,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       const m = meta(name);
       return {
         name,
-        status: await vmStatus(path.join(LIMA_HOME, name)),
+        status: await vmState(name),
         labels: m ? { ...m.spec.labels, role: m.spec.role } : {},
       };
     },
@@ -2955,10 +3074,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     },
 
     async exec(name, argv, options = {}): Promise<RunResult> {
-      const why = unreachable(
-        named(name),
-        (await vmStatus(path.join(LIMA_HOME, name))) === "running",
-      );
+      const why = unreachable(named(name), (await vmState(name)) === "running");
       if (why) return { code: 1, stdout: "", stderr: `${why}\n` };
       const asRoot = options.root === true && isRootVm(name);
       if (asRoot) await ensureRootSsh(name);
@@ -2993,7 +3109,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       // answer is not. A host agent gone while its pid lives on leaves ssh to say so.) Refused,
       // it is a child that ended saying why, with no process; and so is an ssh that could not
       // start (started): a child, never an 'error' event, which unheard ends the daemon.
-      const why = unreachable(named(name), processesUp(path.join(LIMA_HOME, name)));
+      const why = unreachable(named(name), vmUp(name));
       if (why) return ended(why, 1);
       // Root in the root VM: ssh as root with this home's key, as exec reaches it, never
       // through the login user. On exec's shared connection: a session held open (a review,
@@ -3013,10 +3129,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     },
 
     async attach(name, argv, options = {}) {
-      const why = unreachable(
-        named(name),
-        (await vmStatus(path.join(LIMA_HOME, name))) === "running",
-      );
+      const why = unreachable(named(name), (await vmState(name)) === "running");
       if (why) {
         process.stderr.write(`desolate: ${why}\n`);
         return 1;
@@ -3036,7 +3149,7 @@ export const limaBackend = (platform: string = process.platform): Backend => {
       // so a connection starts no process in the VM or here (a session running socat would
       // start an ssh here and 4 processes in the root VM). Refused by the VM's processes alone,
       // as spawn is: a connection is answered at once.
-      const why = unreachable(named(name), processesUp(path.join(LIMA_HOME, name)));
+      const why = unreachable(named(name), vmUp(name));
       if (why) throw new Error(why);
       socatAddress(target);
       return channels.dial(name, target);
@@ -3045,16 +3158,9 @@ export const limaBackend = (platform: string = process.platform): Backend => {
     release: (name, target) => channels.release(name, target),
 
     link(name) {
-      // The Mac's loopback, where the sandbox allows this VM one port.
-      // A loopback port is open to every process on the Mac, so the link opens with a token
-      // that only this host and this VM are given (shared/link.ts), which `clone` makes.
       const m = meta(name);
       if (!m) throw new Error(`${name} is not a VM desolate made`);
-      return {
-        guest: `tcp:192.168.5.2:${m.linkPort}#${m.linkToken}`,
-        hostPort: m.linkPort,
-        token: m.linkToken,
-      };
+      return confinement.link(m);
     },
 
     hostPorts() {
@@ -3119,20 +3225,26 @@ export const limaBackend = (platform: string = process.platform): Backend => {
 
 declare namespace limaBackend {
   type Vz = Invoke<typeof limaBackend, [platform: "darwin"]>;
-  /** desolate runs on macOS only, for now: on any other host the one backend is refused, in
-   *  words, before anything is asked of Lima (the control: a Mac, which is not refused) */
-  export type MacOnly = [
+  type Qemu = Invoke<typeof limaBackend, [platform: "linux"]>;
+  /** desolate runs on macOS and Linux: on any other host the one backend is refused, in words,
+   *  before anything is asked of Lima (the controls: a Mac and Linux, which are not refused) */
+  export type MacAndLinux = [
     Expect<
-      Invoke<typeof refusalOf, [run: typeof limaBackend, args: [platform: "linux"]]>,
+      Invoke<typeof refusalOf, [run: typeof limaBackend, args: [platform: "win32"]]>,
       "=",
       {
-        message: "desolate runs on macOS only, for now: its VMs are made with Apple's Virtualization framework (Lima's vz), and this host is linux";
-        fix: "run desolate on a Mac with Apple silicon (M1 or later), with Lima 2.3 or newer: brew install lima";
+        message: "desolate runs on macOS and Linux only: its VMs are Lima's, on Apple's Virtualization framework or on QEMU with KVM, and this host is win32";
+        fix: "run desolate on a Mac with Apple silicon (M1 or later), or on Ubuntu 24.04 with KVM, with Lima 2.3 or newer";
         code: 1;
       }
     >,
     Expect<
       Invoke<typeof refusalOf, [run: typeof limaBackend, args: [platform: "darwin"]]>,
+      "=",
+      null
+    >,
+    Expect<
+      Invoke<typeof refusalOf, [run: typeof limaBackend, args: [platform: "linux"]]>,
       "=",
       null
     >,
@@ -3231,6 +3343,13 @@ declare namespace limaBackend {
     'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: vz\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
   >;
 
+  /** on Linux the same, on QEMU: Lima's driver is the one thing that differs */
+  export type QemuBase = Expect<
+    Invoke<typeof baseYaml, [backend: Qemu]>,
+    "=",
+    'minimumLimaVersion: 2.0.0\nbase:\n- template:_images/ubuntu-24.04\nvmType: qemu\narch: <arch>\nmountType: virtiofs\ncpus: 2\nmemory: 2GiB\ndisk: 30GiB\ncontainerd:\n  system: false\n  user: false\nportForwards: [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"proto":"udp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"tcp","ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"proto":"udp","ignore":true}]\nnetworks: []\nmounts:\n- location: "<release>"\n  mountPoint: /desolate/release\n  writable: false\n'
+  >;
+
   /** a VM with no egress starts under a profile that lets its host process reach two loopback
    *  ports, its ssh and its link, and unix sockets other than the Mac's resolver; and hand
    *  Apple's VM process no folder but its own shares, each at exactly its path and with exactly
@@ -3279,6 +3398,37 @@ declare namespace limaBackend {
     >,
     "=",
     '(version 1)\n(allow default)\n(deny file-issue-extension)\n(allow file-issue-extension (require-all (extension-class "com.apple.app-sandbox.read-write") (require-any (literal "<home>/domains"))))\n'
+  >;
+
+  /** on Linux, a workspace's processes are held to its own folder and shares, each with its
+   *  access, in namespaces that hide both homes; its ssh port and its link cross into its own
+   *  network namespace, the link to desolate's socket for it */
+  export type LinuxConfined = Expect<
+    Invoke<
+      typeof confinement,
+      [
+        backend: Qemu,
+        spec: {
+          name: "dsl-main-cut";
+          role: "workspace";
+          egress: "none";
+          shares: [
+            { host: "<home>/domains/acme/repos"; guest: "/workspaces"; writable: true },
+            {
+              host: "<home>/mirrors/acme/web.git";
+              guest: "/desolate/mirrors/acme/web.git";
+              writable: false;
+            },
+          ];
+          sockets: [
+            { host: "<home>/run/dsl-main-cut/proxy.sock"; guest: "/desolate/link/proxy.sock" },
+          ];
+          labels: {};
+        },
+      ]
+    >,
+    "=",
+    '{"vm":"<home>/lima/dsl-main-cut","launcher":"/usr/local/libexec/desolate-ns","shares":[{"path":"<home>/domains/acme/repos","writable":true},{"path":"<home>/mirrors/acme/web.git","writable":false}],"hide":["<user home>","<home>"],"keep":["<home>/lima/_config","<user home>/.cache/lima","<release>","<home>/run/dsl-main-cut"],"net":{"ssh":<ssh port>,"link":<link port>,"socket":"<home>/run/dsl-main-cut/proxy.sock"}}'
   >;
 
   /** A session into a VM is ssh with Lima's configuration for it and one command line

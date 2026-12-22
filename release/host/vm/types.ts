@@ -69,7 +69,7 @@ export type ExecOptions = {
 export type Check = { name: string; ok: boolean; detail: string; fix?: string };
 
 export interface Backend {
-  readonly kind: "fake" | "vz";
+  readonly kind: "fake" | "vz" | "qemu";
   /** false for `fake`. Shown on every workspace and checked by `doctor`. */
   readonly isolated: boolean;
   /** What this backend needs on the host, for `doctor` and `bootstrap`. */

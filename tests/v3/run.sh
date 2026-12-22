@@ -13,7 +13,7 @@
 #                           T1, then the T2 suites a change since <base> (origin/main)
 #                           touches (tests/v3/affected.ts). The whole of T2 before a merge.
 #   tests/v3/run.sh t4 [<suite>...]
-#                           end to end on real VMs, on a Mac (the vz backend): the boundary
+#                           end to end on real VMs, on a Mac (vz) or Linux with KVM (qemu): the boundary
 #                           tests in t3/ (named for the tier that was), or the suites named.
 #   tests/v3/run.sh all     t1, t2
 #   tests/v3/run.sh claims-lint
@@ -223,10 +223,14 @@ affected() {
 }
 
 t4() {
-  echo "== T4: end to end, the product backend (vz) on a Mac"
-  [ "$(uname -s)" = Darwin ] || need "T4 is the Mac's tier: desolate runs on macOS only, for now" "run it on a Mac"
+  echo "== T4: end to end, the product backend on real VMs (vz on a Mac, qemu with KVM on Linux)"
+  case "$(uname -s)" in
+    Darwin) ;;
+    Linux) [ -r /dev/kvm ] && [ -w /dev/kvm ] || need "T4 on Linux needs KVM: /dev/kvm read-write" "sudo usermod -aG kvm \$USER, then log in again" ;;
+    *) need "T4 runs on a Mac or on Linux with KVM" "run it on one" ;;
+  esac
   docker_ready
-  command -v limactl >/dev/null 2>&1 || need "limactl is not on PATH" "brew install lima"
+  command -v limactl >/dev/null 2>&1 || need "limactl is not on PATH" "install Lima 2.3 or newer (brew install lima, or its Linux release)"
   local f
   [ $# -gt 0 ] || set -- tests/v3/t3/*.test.ts
   for f in "$@"; do in_tier t3 "$f"; done

@@ -107,7 +107,7 @@ export const compareTranscript = (file: string, text: string) => {
 export type Result = { code: number; stdout: string; stderr: string; ms: number };
 export type Stack = {
   tier: "T2" | "T4";
-  backend: "fake" | "vz";
+  backend: "fake" | "vz" | "qemu";
   instance: string;
   home: string;
   work: string;
@@ -210,9 +210,9 @@ export const outboxSaid = (stack: Stack) => {
   };
 };
 
-/** T2: the fake backend. T4: the product backend on a Mac (vz). */
-export const backendOfTier = (): "fake" | "vz" =>
-  process.env.DESOLATE_TIER === "T4" ? "vz" : "fake";
+/** T2: the fake backend. T4: the product backend, vz on a Mac and qemu on Linux. */
+export const backendOfTier = (): "fake" | "vz" | "qemu" =>
+  process.env.DESOLATE_TIER !== "T4" ? "fake" : process.platform === "darwin" ? "vz" : "qemu";
 
 export const newStack = (label: string): Stack => {
   const backend = backendOfTier();
@@ -233,8 +233,9 @@ export const newStack = (label: string): Stack => {
   // The forge: a container of the base image, on the default bridge, where the root reaches it.
   // On a Mac (T4) the container's bridge is inside Docker's own VM, which a vz VM cannot
   // reach: the forge publishes its two ports on the Mac's loopback instead, and is named
-  // by the address a Lima VM reaches the Mac's loopback at.
-  const published = backend === "vz";
+  // by the address a Lima VM reaches the Mac's loopback at. On Linux too, so that the root
+  // VM meets the forge where it does on a Mac, behind the same wall (root/wall.sh).
+  const published = backend !== "fake";
   const freePort = () =>
     Number(
       execFileSync(
@@ -531,9 +532,10 @@ export const newStack = (label: string): Stack => {
       stepStarted = Date.now();
       transcript.push(`## ${name}`, "");
     },
+    // A Linux host's T4 says what Linux's doctor and start say: a transcript of its own.
     checkTranscript: (name) =>
       compareTranscript(
-        path.join(TRANSCRIPTS, `${name}.txt`),
+        path.join(TRANSCRIPTS, `${name}${backend === "qemu" ? ".linux" : ""}.txt`),
         `${transcript.join("\n").trimEnd()}\n`,
       ),
     destroy: () => {

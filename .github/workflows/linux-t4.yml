@@ -1,0 +1,81 @@
+name: linux-t4
+#
+# T4 on Linux: tests/v3/t3/'s suites (the ones a Mac's T4 runs) on real VMs, QEMU with KVM, on
+# GitHub's x64 Ubuntu 24.04 machines (its arm64 ones have no KVM). One suite a job. The admin
+# step a person runs once (desolate doctor prints it) is a step here. Every value the suites
+# use is made up; the job is given no secret, and a token that may only read. What a failed
+# suite leaves, and the Linux transcripts it wrote, are uploaded as the run's artifact.
+on:
+  push:
+    branches: [mac/linux-host]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-t4
+  cancel-in-progress: true
+
+jobs:
+  t4:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [01-boundaries, 02-dev-stack, 03-share-lock, 04-root-reviewer, 05-host-keys]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: KVM for this user
+        # GitHub's documented step: every user may open /dev/kvm. On a person's machine: add
+        # them to the kvm group once (desolate doctor says so).
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: QEMU, virtiofsd, and what the suites need
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            qemu-system-x86 ovmf qemu-utils ipxe-qemu virtiofsd git-lfs jq lsof
+      - name: Lima 2.3.0, by sha256
+        run: |
+          curl -fsSL -o /tmp/lima.tgz https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-x86_64.tar.gz
+          echo "cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9  /tmp/lima.tgz" | sha256sum -c
+          sudo tar -C /usr/local -xzf /tmp/lima.tgz && rm /tmp/lima.tgz
+          limactl --version
+      - name: The one admin step (as desolate doctor prints it)
+        run: |
+          sudo install -D -m 0755 -o root -g root /usr/bin/unshare /usr/local/libexec/desolate-ns && printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desolate-ns /usr/local/libexec/desolate-ns flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/desolate-ns >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/desolate-ns
+          echo "unprivileged user namespaces restricted: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
+          echo "control, plain unshare: $(unshare --user --map-current-user --net true 2>&1 && echo made || echo refused)"
+          echo "the launcher: $(/usr/local/libexec/desolate-ns --user --map-current-user --mount --net -- true 2>&1 && echo made || echo refused)"
+          echo "Landlock ABI: $(python3 -I release/host/vm/confine.py check)"
+      - name: The base image for the stand-in forge
+        run: docker build -q -t desolate/base:latest -f release/image/Dockerfile release
+      - name: T4, ${{ matrix.suite }}
+        env:
+          DESOLATE_TEST_REPORTER: spec
+        run: |
+          # The root VM's ICMP control needs an address that answers an echo: this machine's own.
+          export DESOLATE_TEST_PING=$(hostname -I | awk '{print $1}')
+          tests/v3/run.sh t4 tests/v3/t3/${{ matrix.suite }}.test.ts 2>&1 | tee t4-${{ matrix.suite }}.log
+          exit "${PIPESTATUS[0]}"
+      - name: What is left behind
+        if: always()
+        run: |
+          mkdir -p t4-out
+          cp t4-*.log t4-out/ 2>/dev/null || true
+          cp tests/v3/transcripts/*.linux.txt tests/v3/transcripts/*.actual t4-out/ 2>/dev/null || true
+          cp -r /tmp/desolate-kept-logs t4-out/ 2>/dev/null || true
+          ls -R t4-out | head -100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t4-${{ matrix.suite }}
+          path: t4-out/
+          retention-days: 14

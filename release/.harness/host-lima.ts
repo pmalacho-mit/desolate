@@ -78,6 +78,8 @@ const shown = (text: string, ports?: { sshPort: number; linkPort: number }) => {
     .join("<home>")
     .split(release)
     .join("<release>")
+    .split(fs.realpathSync.native(os.homedir()))
+    .join("<user home>")
     .split(arch)
     .join("<arch>");
   if (ports)
@@ -110,8 +112,10 @@ export const baseYaml = async (backend: Backend): Promise<string> => {
   return shown(fs.readFileSync(path.join(limaHome(), "base.yaml"), "utf8"));
 };
 
-/** The sandbox profile a vz VM is started under (its host process keeps it for
- *  life). On a machine without sandbox-exec the start fails after the profile is written. */
+/** What a VM is started under, as `start` writes it: a vz VM's sandbox profile (its host
+ *  process keeps it for life), a qemu VM's confine.json (what its processes are held to). On
+ *  a machine without sandbox-exec, or without the namespace launcher, the start fails after
+ *  the file is written. */
 export const confinement = async (backend: Backend, spec: VmSpec): Promise<string> => {
   fakeLimactl();
   // The guest, once "started", has its shares mounted as the spec says.
@@ -122,7 +126,10 @@ export const confinement = async (backend: Backend, spec: VmSpec): Promise<strin
   await backend.create(inHome(spec));
   await backend.start(spec.name).catch(() => {});
   return shown(
-    fs.readFileSync(path.join(limaHome(), spec.name, "confine.sb"), "utf8"),
+    fs.readFileSync(
+      path.join(limaHome(), spec.name, backend.kind === "qemu" ? "confine.json" : "confine.sb"),
+      "utf8",
+    ),
     meta(spec.name),
   );
 };

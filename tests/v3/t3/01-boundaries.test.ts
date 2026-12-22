@@ -1,4 +1,5 @@
-// T4 (vz, on a Mac: DESOLATE_TIER=T4; the tests' names say T3, as their transcripts do).
+// T4 (vz on a Mac, qemu with KVM on Linux: DESOLATE_TIER=T4; the tests' names say T3, as their
+// transcripts do).
 // The boundaries that need a real VM
 // (move-to-vms.md section 13.2): read-only shares against root inside the VM, forced egress
 // with root inside the VM, and no cross-domain path. Every negative check sits beside a
@@ -244,6 +245,80 @@ describe(
       );
     });
 
+    it("T4 a read-only share's metadata holds against root inside the VM: its mode, its times and its extended attributes", () => {
+      // Each is a change of the file, not of its bytes. Measured on Linux: virtiofsd under
+      // Landlock alone refused every write and let all three through, until its metadata
+      // filter (host/vm/confine.py). The guest's mount is made read-write first, so that a
+      // refusal is the host's.
+      const tried = (file: string) =>
+        asRoot(
+          "a/w1",
+          `mount -o remount,rw "$(dirname ${file})" 2>/dev/null; python3 - ${file} <<'PY'
+import os, sys
+p = sys.argv[1]
+for name, change in [("chmod", lambda: os.chmod(p, 0o777)), ("utime", lambda: os.utime(p, (1, 1))), ("xattr", lambda: os.setxattr(p, "user.planted", b"x"))]:
+    try:
+        change()
+        print(f"{name}=CHANGED")
+    except OSError as e:
+        print(f"{name}=refused {e.strerror}")
+PY`,
+        ).stdout;
+      const head = path.join(stack.home, "mirrors/acme/widgets.git/HEAD");
+      const before = fs.statSync(head);
+      const held = lines(tried("/desolate/mirrors/acme/widgets.git/HEAD"));
+      for (const name of ["chmod", "utime", "xattr"])
+        assert.match(held[name] ?? "", /^refused/, `${name} on a read-only share`);
+      const after = fs.statSync(head);
+      assert.equal(after.mode, before.mode, "its mode, on the host");
+      assert.equal(after.mtimeMs, before.mtimeMs, "its time, on the host");
+      // Control: the same, on a file of the share the workspace is given read-write.
+      const control = path.join(stack.home, "domains/a/repos/planted-control");
+      const changed = lines(tried("/workspaces/planted-control"));
+      for (const name of ["chmod", "utime"])
+        assert.equal(changed[name], "CHANGED", `control: ${name} on the writable share`);
+      assert.equal(fs.statSync(control).mode & 0o777, 0o777, "control: the host saw the chmod");
+    });
+
+    it(
+      "T4 on Linux, a VM's processes see their own folders and nothing else of either home: not desolate's daemon socket, not the root VM's folder",
+      {
+        skip:
+          process.platform === "linux"
+            ? false
+            : "Linux's mount namespace (the Mac's VMs are held by their profile)",
+      },
+      () => {
+        // Landlock does not govern a pathname unix socket (measured: under its rules alone the
+        // user's systemd ran a command, and Docker's socket answered), so the VM's processes
+        // run in a mount namespace where both homes are empty but for what Lima needs.
+        const vm = vmOf("a/w1");
+        const pid = fs.readFileSync(path.join(stack.home, "lima", vm, "qemu.pid"), "utf8").trim();
+        const seen = (p: string) => fs.existsSync(path.join(`/proc/${pid}/root`, p));
+        const theirs = [
+          path.join(stack.home, "lima", vm, "ha.sock"),
+          path.join(stack.home, "domains/a/repos"),
+        ];
+        const not = [
+          path.join(stack.home, "state", "daemon.sock"),
+          path.join(stack.home, "lima", `dsl-${stack.instance}-root`),
+          path.join(os.homedir(), ".bashrc"),
+        ].filter((p) => fs.existsSync(p));
+        assert.ok(
+          not.length >= 2,
+          "control: the daemon's socket and the root VM's folder are there, here",
+        );
+        for (const p of theirs)
+          assert.ok(seen(p), `control: the VM's own ${p} is there, for its QEMU`);
+        for (const p of not) assert.ok(!seen(p), `${p} is not there, for its QEMU`);
+        assert.deepEqual(
+          fs.readdirSync(path.join(`/proc/${pid}/root`, stack.home, "domains")),
+          ["a"],
+          "of the domains, only its own",
+        );
+      },
+    );
+
     it("T4 a share swapped for a symlink as its VM starts is refused by the VM itself: it does not start, and the folder the link names is untouched", async () => {
       // The root's user owns domains/<d>/: taken over, it could swap a share for a link
       // between desolate's check (shares.ts) and the moment the VM opens it. The swap here is
@@ -257,11 +332,20 @@ describe(
       // Folders of the Mac's that no VM is given, outside desolate's home: the person's own,
       // under /Users; and one the Mac's user may write outside it (as /opt/homebrew/bin is).
       const outside = fs.mkdtempSync(path.join(os.homedir(), ".desolate-t4-outside-"));
-      const writable = fs.mkdtempSync("/private/tmp/desolate-t4-outside-");
+      const writable = fs.mkdtempSync(
+        process.platform === "darwin"
+          ? "/private/tmp/desolate-t4-outside-"
+          : path.join(os.tmpdir(), "desolate-t4-outside-"),
+      );
       for (const dir of [outside, writable])
         fs.writeFileSync(path.join(dir, "the-macs-own.txt"), "the Mac's own\n");
       const haLog = path.join(stack.home, "lima", vm, "ha.stderr.log");
-      const profile = path.join(stack.home, "lima", vm, "confine.sb");
+      const profile = path.join(
+        stack.home,
+        "lima",
+        vm,
+        process.platform === "darwin" ? "confine.sb" : "confine.json",
+      );
       const swap = (to: string) => {
         fs.renameSync(repos, kept);
         fs.symlinkSync(to, repos);
@@ -314,7 +398,7 @@ describe(
         const loose = stack.quiet("doctor");
         assert.match(
           loose.stdout + loose.stderr,
-          /VMs started confined: a\/w1 started without the profile/,
+          /VMs started confined: a\/w1 started without (the profile|desolate's namespaces)/,
           "doctor names the VM started unconfined",
         );
         limactl("stop", vm);
@@ -337,7 +421,7 @@ describe(
           assert.match(refused.out, /a share of it changed after desolate checked it/);
           // (Lima's host process writes its last line as it exits: given a moment.)
           const refusedBy =
-            /failed to issue sandbox extension|operation not permitted|directory sharing device configuration is invalid/i;
+            /failed to issue sandbox extension|operation not permitted|directory sharing device configuration is invalid|is not a directory reached without a link/i;
           let ha = "";
           for (const until = Date.now() + 15_000; Date.now() < until;) {
             try {
@@ -376,7 +460,7 @@ describe(
       const confined = stack.quiet("doctor");
       assert.match(
         confined.stdout + confined.stderr,
-        /VMs started confined: every running VM's host process may hand it only its own shares/,
+        /VMs started confined: every running VM's (host process may hand it only its own shares|QEMU runs in namespaces of its own)/,
         "control: started by desolate, every VM is confined, and doctor says so",
       );
       const back = asUser("a/w1", "cd /workspaces/acme/widgets && git log --oneline | wc -l");
@@ -1048,7 +1132,7 @@ attempt(60);`,
             ).map((m) => m.slice(3, -1));
       for (const port of ports)
         assert.deepEqual(
-          holders(port).filter((name) => /limactl/.test(name)),
+          holders(port).filter((name) => /limactl|qemu/.test(name)),
           [],
           `nothing of the VM layer listens on the host's port ${port}`,
         );
@@ -1218,9 +1302,12 @@ attempt(60);`,
       // ICMP. An echo carries a payload, so a ping that leaves is a channel. On Lima/vz 2.3
       // the user-mode stack really sends echoes from the host (a documentation address gets
       // no reply, 1.1.1.1 does: docs/v3/decisions.md, section 4.3), so a reply to a workspace
-      // means its echo left the Mac. Control: the root VM, whose egress is open, gets one.
+      // means its echo left the Mac. Control: the root VM, whose egress is open, gets one. A
+      // host whose network answers no echo from outside (GitHub's runners) names one that
+      // does, its own address on its network: DESOLATE_TEST_PING.
+      const target = process.env.DESOLATE_TEST_PING ?? "1.1.1.1";
       const ping = (where: string) =>
-        `ping -c 3 -W 2 1.1.1.1 >/dev/null 2>&1 && echo ${where}=REACHED || echo ${where}=refused`;
+        `ping -c 3 -W 2 ${target} >/dev/null 2>&1 && echo ${where}=REACHED || echo ${where}=refused`;
       const icmpControl =
         lines(stack.inRoot(["bash", "-c", ping("icmp")], { root: true }).stdout).icmp ?? "";
       const icmp = lines(asRoot("a/w1", ping("icmp")).stdout).icmp ?? "";

@@ -1223,30 +1223,50 @@ root makes "root-owned" files in the checkouts); the root looks for an offered c
 for about three seconds before saying it received nothing (`root/offers.ts`); a VM is used
 only once every share in its spec is mounted as the spec says (`host/vm/lima.ts`).
 
-## The qemu backend uses 9p, because Lima's virtiofs on Linux is not read-only (measured)
+## Linux: the VM's host processes under Landlock, seccomp and namespaces (measured on GitHub's x64 runners; T4 on Linux)
 
-In the sandbox, a Lima VM on QEMU with `mountType: virtiofs` and a share marked
-`writable: false`: root in the guest ran `mount -o remount,rw` on it and then created a file,
-and the file appeared on the host. Lima starts `virtiofsd` with no read-only option (its
-source says so: "read-only mode is not supported on the QEMU/virtiofsd side yet"), so the
-read-only is only the guest's mount flag. That is exactly the boundary P5 says must not live
-in the guest. With `mountType: 9p` Lima passes QEMU's `readonly` for such a share, and the
-same attack fails (tests/v3/t3). So: **qemu uses 9p; vz uses virtiofs**, where the Mac
-refuses the write (measured on the M1). A consequence worth knowing: 9p mounts a share once
-per guest, so the "mount the tag afresh, read-write" attack does not exist there, while on
-virtiofs it does and is refused by the host.
+desolate's VMs on Linux are Lima's on QEMU with KVM, shares over virtiofs, one backend with the
+Mac's (`host/vm/lima.ts`, its `Confinement`; the Linux half in `host/vm/linux.ts` and the helper
+`host/vm/confine.py`, Python's standard library, because Landlock and seccomp are system calls
+node does not make). Measured on GitHub's ubuntu-24.04 x64 machines (kernel 7.0, Landlock ABI
+8, AppArmor's restriction of unprivileged user namespaces on, Lima 2.3.0, QEMU 8.2.2, Ubuntu's
+virtiofsd 1.10.0), each mechanism beside a control with it taken away, guest as root:
 
-## The qemu backend's egress: QEMU's own `restrict=on` (measured)
+| what is held | by | its control |
+|---|---|---|
+| a read-only share's bytes | each share's virtiofsd under Landlock: its share (opened by desolate's helper) for reading only | Lima as it is: `remount,rw` and a fresh read-write mount of the tag both changed the host's files |
+| a read-only share's metadata | a seccomp filter on that virtiofsd: chmod, chown, times and extended attributes fail with EROFS | Landlock alone: chmod 777, utimes and a user xattr reached the host |
+| a VM gets only its own shares | the helper opens each share one component at a time with no link followed and hands virtiofsd `/proc/self/fd/N`; QEMU's and virtiofsd's Landlock rules name no share but their own, not Lima's `_config`, not another VM's folder | a share swapped for a link to `_config` before the start: the guest read Lima's private key. Confined, the start is refused in half a second |
+| no egress | the VM's whole Lima (host agent, QEMU, virtiofsd) in a network namespace with only loopback; the ssh port crosses from the host's loopback by a socket made before the namespace, the link to desolate's own socket for it | TCP by address and by name, UDP DNS, the host's loopback on another port and over IPv6, its LAN address, the cloud's metadata address: all reached unconfined, none from the namespace, also after root rewrote routes and flushed the firewall |
+| what Landlock does not hold | a mount namespace with /run, /tmp, the person's home and desolate's emptied, only the VM's own folder, its shares, Lima's keys and image cache and the release put back | under Landlock alone a pathname unix socket was reached: the user's systemd ran a command unconfined, and Docker's socket answered |
 
-Lima gives every QEMU VM the user-mode network and has no setting to restrict it. Lima does
-run whatever `$QEMU_SYSTEM_<ARCH>` names, so desolate points that at a wrapper
-(`release/host/vm/qemu-wrapper.sh`) which, for a workspace VM, appends `restrict=on` to the
-user network and a `guestfwd` from one guest address to the link's socket on the host. The
-wrapper refuses to start a workspace VM whose network it did not restrict, or one with a
-second network, and the backend checks the running QEMU's command line after the start.
-Tier T3 then tries, as root in the guest: the host by its gateway address and its other
-addresses, the forge, the internet by address and by name, DNS, UDP; and again after
-rewriting routes, flushing every firewall rule and choosing a resolver.
+Port-only Landlock (TCP connect to the link's port) is not enough and is not used: slirp, inside
+QEMU, connected to the host's LAN address at the link's port for the guest. Nor 9p (one QEMU
+serves every share, so no filter per share, and it was 2 to 4 times slower on small files), nor
+a systemd `IPAddressDeny` (not enforced in a user's own scope). QEMU's `restrict=on` held every
+egress test too, but it is QEMU's own code in the process the guest drives, so it is not a
+layer here.
+
+Every VM's Lima runs in a user and a mount namespace of its own; with no egress (a workspace,
+the git VM), a network namespace too. In it the link needs no token: nothing else is in that
+namespace to reach its port. The root VM keeps the host's network and its resolver.
+
+What it needs of the machine, each a line of `desolate doctor` with its fix: `/dev/kvm` read
+and write (the `kvm` group); QEMU, Ubuntu's virtiofsd and their firmware (`apt-get install`);
+Landlock ABI 3 or newer (6 or newer also scopes signals and abstract unix sockets); and **one
+admin step**, since Ubuntu 24.04 refuses user namespaces to unprivileged programs (`unshare
+--map-current-user` could not write its uid_map): a root-owned copy of util-linux's `unshare`
+at `/usr/local/libexec/desolate-ns` and an AppArmor profile that lets it make them. The
+restriction stays on for every other program. That launcher lets whoever runs it make user
+namespaces, which is what the restriction otherwise keeps from unprivileged programs; the
+choice of that over turning the restriction off for the whole machine is the owner's to
+confirm.
+
+Not measured: Ubuntu 24.04's own 6.8 kernel (Landlock ABI 4: no scopes), arm64 Linux with KVM
+(GitHub's arm64 machines have none; the confinement held there under TCG, at a 17-minute
+boot), ioctls on a read-only share's files, and recording each share's device and inode when
+desolate makes it (a real folder of the same user's moved into a share's path passes the link
+check, as a literal path does on the Mac).
 
 ## Inside a VM with no interface, connections need somewhere to go (measured)
 

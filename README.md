@@ -73,7 +73,9 @@ How desolate has been wrong before, and what each time taught:
 ## System requirements
 
 - A Mac with Apple silicon, with [Lima](https://lima-vm.io) 2.3 or newer (`brew install lima`)
-  and node 22.18 or newer. desolate runs on macOS only, for now. [getting-started](release/docs/getting-started.md) has the rest.
+  and node 22.18 or newer. On Linux (Ubuntu 24.04, x64, with KVM): a prototype, run by T4 on
+  GitHub's machines only, with QEMU, virtiofsd and one admin step that `desolate doctor`
+  prints. [getting-started](release/docs/getting-started.md) has the rest.
 - GitHub CLI (`gh`), to register deploy keys when you clone a repository.
 
 ## Working on this repo
