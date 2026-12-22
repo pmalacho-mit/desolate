@@ -343,7 +343,7 @@ def hold(kind, vm, plan, cmd):
     Both: /usr and /etc to read and run, /sys to read, a /proc of the jail's own processes,
     /dev with null, zero, random and urandom, a private /dev/pts, and the files `plan` names
     (bound from where they are). QEMU also: /dev/kvm, a private /dev/shm (its memory, shared
-    with virtiofsd by descriptor) and /tmp, and the host's resolver file for a VM with egress.
+    with virtiofsd by descriptor), and the host's resolver file for a VM with egress.
     A share's virtiofsd also: its share, bound from the descriptor its wrapper opened. No host
     unix socket is in the jail, and there is nothing else to reach one by."""
     cfg = load(RUN)
@@ -378,21 +378,22 @@ def hold(kind, vm, plan, cmd):
     fresh("proc", "/proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, None)
     if kind == "qemu":
         fresh("tmpfs", "/dev/shm", MS_NOSUID | MS_NODEV, "mode=1777")
-        fresh("tmpfs", "/tmp", MS_NOSUID | MS_NODEV, "mode=1777")
         resolv = os.path.realpath("/etc/resolv.conf")
         if not cfg["net"] and not resolv.startswith("/etc/") and os.path.isfile(resolv):
             put(resolv, resolv)
     for path, _ in plan["files"]:
         put(path, path)
     share = plan.get("share")
-    if share:
-        put(f"/proc/self/fd/{share[0]}", share[1])
+    if share:  # a mount of another namespace's cannot be bound: opened again here, and checked
+        put(f"/proc/self/fd/{same(share)}", share[1])
     os.makedirs(JAIL + plan["cwd"], exist_ok=True)
     os.chdir(JAIL)
     syscall(NR["pivot_root"], ctypes.c_char_p(b"."), ctypes.c_char_p(b"."))
     if libc.umount2(b".", 2) != 0:  # MNT_DETACH: the host's root is gone from the jail
         fail(f"umount of the old root: {os.strerror(ctypes.get_errno())}")
     os.chdir(plan["cwd"])
+    if share:  # and once more in the jail's root, at the number virtiofsd is told
+        os.dup2(same(share), share[0])
 
     if libc.prctl(47, 4, 0, 0, 0) != 0:  # PR_CAP_AMBIENT_CLEAR_ALL: none survives the exec
         fail("the ambient capabilities could not be cleared")
@@ -411,7 +412,6 @@ def hold(kind, vm, plan, cmd):
     if kind == "qemu":
         r.path("/dev/kvm", READ_FILE | WRITE_FILE | IOCTL_DEV)
         r.path("/dev/shm", r.all)
-        r.path("/tmp", r.all)
         r.path("/run/systemd/resolve", RO)
     if plan["cwd"] != "/":
         r.path(plan["cwd"], RO)
@@ -426,6 +426,15 @@ def hold(kind, vm, plan, cmd):
     else:
         seccomp({})
     os.execv(cmd[0], cmd)
+
+
+def same(share):
+    """The share opened again without links where this process is, refused unless it is the
+    very folder its wrapper opened (share[0]): nothing swapped in between."""
+    fd = open_dir_no_links(share[1])
+    if (os.fstat(fd).st_dev, os.fstat(fd).st_ino) != (os.fstat(share[0]).st_dev, os.fstat(share[0]).st_ino):
+        fail(f"refused the share {share[1]}: it changed after it was opened")
+    return fd
 
 
 def qemu(real, args):

@@ -2324,7 +2324,8 @@ export const limaBackend = (platform: string = process.platform): Backend => {
           // With no egress, the helper's bridge holds it, outside the VM's network namespace;
           // with egress, QEMU's own forward.
           sshHolder: (egress) => (egress === "none" ? "bridge.pid" : "qemu.pid"),
-          sshPid: (pid, egress) => (egress === "none" ? pid : jailedPid(pid)),
+          // The base VM, which Lima starts as it is, has QEMU itself in its pid file.
+          sshPid: (pid, egress) => (egress === "none" ? pid : jailedPid(pid) || pid),
           lsof: "/usr/bin/lsof",
           needs: linuxNeeds,
           endOf,

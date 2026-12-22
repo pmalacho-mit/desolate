@@ -82,8 +82,13 @@ def attempt(op, arg):
     elif op == "io_uring":
         params = ctypes.create_string_buffer(120)
         sc(425, ctypes.c_uint(4), params)
-    elif op == "file_setattr":  # struct file_attr, fa_xflags = FS_XFLAG_NODUMP
-        attr = ctypes.create_string_buffer(struct.pack("QIIII", 0x80000, 0, 0, 0, 0), 24)
+    elif op == "file_setattr":  # struct file_attr as file_getattr says, with FS_XFLAG_NODUMP
+        attr = ctypes.create_string_buffer(24)
+        try:
+            sc(468, ctypes.c_int(-100), arg.encode(), attr, ctypes.c_size_t(24), ctypes.c_uint(0))
+        except OSError:
+            pass
+        struct.pack_into("Q", attr, 0, struct.unpack_from("Q", attr)[0] | 0x80000)
         sc(469, ctypes.c_int(-100), arg.encode(), attr, ctypes.c_size_t(24), ctypes.c_uint(0))
     elif op in ("setflags", "fssetxattr"):
         fd = os.open(arg, os.O_RDONLY)
@@ -273,7 +278,8 @@ def main():
     for need in (STANDIN, LAUNCHER):
         if not os.access(need, os.X_OK):
             sys.exit(f"{need} is not there: see this file's top")
-    t = tempfile.mkdtemp(prefix="desolate-confine-")
+    # In the home, on the machine's disk (its /tmp is tmpfs, which has no FS_IOC_FSSETXATTR).
+    t = tempfile.mkdtemp(prefix="desolate-confine-", dir=os.path.expanduser("~"))
     vm, ro, rw, outside = (os.path.join(t, p) for p in ("lima/vm", "ro", "rw", "outside"))
     for d in (vm, ro, rw, outside):
         os.makedirs(d)
