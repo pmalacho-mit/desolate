@@ -5,6 +5,7 @@ Type=exec
 ExecStart=/usr/local/libexec/desolate/run-vm.sh
 User=dsl-root
 NetworkNamespacePath=/run/netns/desolate-root
+Environment="NETWORK=eth0 lo"
 IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
 BindPaths=/srv/desolate/vm/root/state:/vm /srv/desolate/vm/root/out:/out
 BindReadOnlyPaths=/srv/desolate/vm/root/conf:/conf

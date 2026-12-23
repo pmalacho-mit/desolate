@@ -73,7 +73,7 @@ def main():
     if not os.path.exists(img):
         code, out = run(f"curl -fsSL -o {img}.part {IMAGE[0]} && echo '{IMAGE[1]}  {img}.part' | sha256sum -c --quiet && mv {img}.part {img}", timeout=600)
         rec("image", "ok" if code == 0 else "FAILED", f"{time.monotonic() - t0:.0f} s {out}")
-    rec("versions", "info", run("limactl --version; qemu-system-x86_64 --version | head -1; /usr/libexec/virtiofsd --version; ls -l /dev/kvm")[1] + run("limactl --version", "desolate")[1])
+    rec("versions", "info", run("limactl --version; qemu-system-x86_64 --version | head -1; /usr/libexec/virtiofsd --version; /usr/libexec/virtiofsd --help | grep -c translate-uid; ls -l /dev/kvm")[1] + run("limactl --version", "desolate")[1])
     run(f"rm -f {HOME}/key*; ssh-keygen -q -t ed25519 -N '' -C desolate -f {HOME}/key", "desolate")
     key = " ".join(open(f"{HOME}/key.pub").read().split()[:2])
     for dom in ("01", "02"):
@@ -92,7 +92,9 @@ def main():
     # The control: the same unit, its network the host's and its read-only folders writable.
     ws = open(f"{ETC}/desolate-ws-02@.service").read()
     binds = [x for x in (ws + open(f"{ETC}/desolate-.service.d/10-hold.conf").read()).splitlines() if x.startswith(("BindPaths=", "BindReadOnlyPaths="))]
-    write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", "[Service]\nPrivateNetwork=no\nBindReadOnlyPaths=\n" + "\n".join(b.replace("BindReadOnlyPaths=/run/desolate", "BindPaths=/run/desolate") for b in binds) + "\n")
+    write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", "[Service]\nPrivateNetwork=no\nExecStart=\nExecStart=/usr/local/libexec/desolate/run-vm-control.sh\nBindReadOnlyPaths=\n" + "\n".join(b.replace("BindReadOnlyPaths=/run/desolate", "BindPaths=/run/desolate") for b in binds) + "\n")
+    script = open("/usr/local/libexec/desolate/run-vm.sh").read()
+    write("/usr/local/libexec/desolate/run-vm-control.sh", re.sub(r"(?m)^(held NoNewPrivs|\[ \"\$\(sed).*\n", "", script), 0o755)
     # A newer virtiofsd, which can give the guest's one user another number on the host.
     new = "/usr/local/lib/desolate/virtiofsd-new"
     if os.path.exists(new):
@@ -114,7 +116,7 @@ def main():
                 up[vm] = time.monotonic() - began[vm]
         return len(up) == len(ALL) or all(show(ALL[v], "ActiveState")["ActiveState"] != "active" for v in ALL if v not in up)
 
-    wait_for(poll, 600, 3)
+    wait_for(poll, int(os.environ.get("PROBE_WAIT", "600")), 3)
     for vm, unit in ALL.items():
         logs = f"{S}/vm/{vm}/state/lima/vm"
         run(f"mkdir -p {OUT}/vm-{vm}; cp {logs}/*.log {logs}/lima.yaml {OUT}/vm-{vm}/; journalctl -q --no-pager -u {unit} >{OUT}/vm-{vm}/journal.txt")
@@ -186,6 +188,16 @@ def main():
         rec("root.use", "info", out)
         if "01-02" in up:
             rec("root.delivers", "CONTROL-OK" if ssh("01-02", "cat /mnt/inbox/from-root")[1] == "d" else "CONTROL-BAD", "a file the root VM leaves in the inbox, read in the workspace")
+
+    # A unit whose settings did not take: the script says so and starts nothing.
+    for name, line in [("network", "PrivateNetwork=no"), ("privileges", "NoNewPrivileges=no\nSystemCallFilter=\nSystemCallArchitectures=\nRestrictAddressFamilies=\nRestrictNamespaces=no\nRestrictSUIDSGID=no\nRestrictRealtime=no\nLockPersonality=no\nProtectKernelTunables=no\nProtectKernelModules=no\nProtectKernelLogs=no\nProtectClock=no\nProtectHostname=no\nPrivateDevices=no")]:
+        write(f"{ETC}/desolate-ws-03@01.service.d/90-x.conf", f"[Service]\n{line}\n")
+        run("systemctl daemon-reload; systemctl start desolate-ws-03@01.service")
+        time.sleep(2)
+        st = show("desolate-ws-03@01.service", "ActiveState")
+        said = run("journalctl -q --no-pager -o cat -u desolate-ws-03@01.service | grep -E 'this unit' | tail -n 1")[1]
+        rec(f"refuses.{name}", "HELD" if st["ActiveState"] != "active" and said else "OPEN", f"{st} {said}")
+    run(f"rm -rf {ETC}/desolate-ws-03@01.service.d; systemctl daemon-reload")
 
     # Stops, and a second start of the same VM.
     if "01-02" in up:

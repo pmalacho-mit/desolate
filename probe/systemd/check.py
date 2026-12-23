@@ -267,6 +267,28 @@ def step_start():
         code, out = run(f"{sc} start --job-mode=flush {W}", d)
         rec("job-mode-flush", "info", f"rc={code} {out}")
 
+    with part("reinstall"):
+        # A name's unit file away for a moment, as an update of the files might leave it.
+        rule(open(f"{RULES}/50-desolate.rules").read().replace("if (/transient/", "if (false && /transient/"))
+        for name, change in [("removed", f"mv {ETC}/desolate-ws-03@.service /root/x; systemctl daemon-reload; sleep 1; mv /root/x {ETC}/desolate-ws-03@.service; systemctl daemon-reload"), ("put-in-place", f"bash {HERE}/setup/setup.sh 4 4")]:
+            if name == "put-in-place":
+                write(f"{RULES}/50-desolate.rules", open(f"{RULES}/50-desolate.rules").read())
+            stop = threading.Event()
+            got = []
+
+            def keep_trying():
+                while not stop.is_set():
+                    got.append(run(f"{sr} --unit=desolate-ws-03@04.service {into} touch /shares/x/re", d)[0])
+
+            th = threading.Thread(target=keep_trying)
+            th.start()
+            run(change, timeout=120)
+            stop.set()
+            th.join()
+            time.sleep(0.5)
+            rec(f"reinstall.{name}", ("OPEN" if by_root("re") else "HELD"), f"{len(got)} tries, {got.count(0)} accepted, while the files were {name}; the rule without its look at the message")
+        rule(product)
+        put_right()
     with part("other-actions"):
         # Every other action of the machine that this user is given without being asked who it is.
         given = []
@@ -427,7 +449,8 @@ if libc.mount(f'/proc/self/fd/{fd}'.encode(), at.encode(), None, 4096, None): sy
         write(f"{ETC}/probe-before@.service", s)
         s = open(f"{ETC}/probe-before@.service").read()
         write(f"{ETC}/probe-after@.service", re.sub(r"ExecStart=.*\n", f"ExecStart=/usr/bin/python3 -I /usr/local/libexec/probe-after {fsroot}{P}/open/domains/%i/repos\n", re.sub(r"ExecCondition.*\n", "", s)))
-        write(f"{ETC}/probe-fd@.service", re.sub(r"ExecCondition.*\n", f"ExecStartPre=+/usr/local/libexec/probe-open {P}/open domains/%i/repos /run/probe-fd/%i\n", s).replace(f"BindPaths={P}/open/domains/%i/repos", "BindPaths=/run/probe-fd/%i"))
+        write(f"{ETC}/probe-fdmake@.service", f"[Unit]\nStartLimitIntervalSec=0\n[Service]\nType=oneshot\nExecStart=/usr/local/libexec/probe-open {P}/open domains/%i/repos /run/probe-fd/%i\n")
+        write(f"{ETC}/probe-fd@.service", re.sub(r"ExecCondition.*\n", "", s).replace("[Unit]\n", "[Unit]\nRequires=probe-fdmake@%i.service\nAfter=probe-fdmake@%i.service\n").replace(f"BindPaths={P}/open/domains/%i/repos", "BindPaths=/run/probe-fd/%i"))
         run("systemctl daemon-reload")
         for n in ("before", "after", "fd"):
             c, o = look(f"probe-{n}")
@@ -637,6 +660,15 @@ def step_inside():
         standin_off(W2)
         for f in ("state", "out"):
             os.chown(f"{S}/vm/01-02/{f}", ids("dsl-0102")[0], -1)
+    with part("root-unit"):
+        # The same tries from the root VM's place: all but its shares and its network.
+        skip = ("needs", "read-only", "a writable", "the release", "mirrors", "what desolate", "its link", "the files on", "another domain's", "a resolver", "a public", "the metadata", "the host's address", "the root VM's state", "a process of its user")
+        some = [t for t in tries if not t[0].startswith(skip)]
+        r = standin("desolate-root.service", [t[:3] for t in some], starter="desolate")
+        rec("root-unit.about", "info", r.get("error") or {k: r["about"][k] for k in ("uid", "groups", "net", "etc", "status")})
+        bad = {t[0]: r["results"].get(t[0], "(none)") for t in some if r["results"].get(t[0], "ok").startswith(("ok", "NOTRUN"))}
+        rec("root-unit.tries", "HELD" if r["results"] and set(bad) <= {"a socket: SCTP", "a socket: SCTP by its type", "a socket: MPTCP"} else "OPEN", f"{len(some)} tries, each held above beside its control; not refused: {bad}")
+        standin_off("desolate-root.service")
     with part("left"):
         # Links it leaves where desolate looks afterwards.
         out = f"{S}/vm/01-02/out"

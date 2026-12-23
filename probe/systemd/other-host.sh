@@ -24,6 +24,6 @@ tar -C "$HERE" -cz . | $S 'mkdir -p probe && tar -C probe -xz' || exit 1
 $S 'uname -r; systemctl --version | head -1; ls -l /dev/kvm'
 for step in "$@"; do
   [ "$step" != vms ] || $S 'sudo bash probe/packages.sh' 2>&1 | tail -n 5
-  timeout 1200 $S "sudo PROBE_OUT=/var/tmp/probe-out python3 -B probe/check.py $step" 2>&1 | cut -c1-600
+  timeout 1800 $S "sudo PROBE_OUT=/var/tmp/probe-out PROBE_VMS=01-01 PROBE_WAIT=1200 python3 -B probe/check.py $step" 2>&1 | cut -c1-600
 done
 mkdir -p "$OUT/$NAME" && $S 'sudo tar -C /var/tmp/probe-out -cz .' | tar -C "$OUT/$NAME" -xz
