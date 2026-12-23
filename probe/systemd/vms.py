@@ -12,7 +12,9 @@ import time
 
 from lib import ETC, HERE, OUT, S, ids, rec, run, show, wait_for, write
 
+MINE = os.environ.get("PROBE_VMS", "01-01 01-02 02-01 02-02 root").split()
 ALL = {"01-01": "desolate-ws-01@01.service", "01-02": "desolate-ws-01@02.service", "02-01": "desolate-ws-02@01.service", "02-02": "desolate-ws-02@02.service", "root": "desolate-root.service"}
+ALL = {k: v for k, v in ALL.items() if k in MINE}
 HOME = "/var/lib/desolate"
 IMAGE = ("https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img", "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94")
 SHARES = {"release": False, "repos": True, "outbox": True, "inbox": False, "cache": True, "mirrors": False}
@@ -28,7 +30,7 @@ mountType: virtiofs
 images:
 - {{location: /images/base.img, arch: x86_64}}
 cpus: 2
-memory: 2GiB
+memory: 1536MiB
 disk: 20GiB
 containerd: {{system: false, user: false}}
 ssh: {{localPort: 22022}}
@@ -71,7 +73,7 @@ def main():
     if not os.path.exists(img):
         code, out = run(f"curl -fsSL -o {img}.part {IMAGE[0]} && echo '{IMAGE[1]}  {img}.part' | sha256sum -c --quiet && mv {img}.part {img}", timeout=600)
         rec("image", "ok" if code == 0 else "FAILED", f"{time.monotonic() - t0:.0f} s {out}")
-    rec("versions", "info", run("limactl --version; qemu-system-x86_64 --version | head -1; /usr/libexec/virtiofsd --version; ls -l /dev/kvm")[1])
+    rec("versions", "info", run("limactl --version; qemu-system-x86_64 --version | head -1; /usr/libexec/virtiofsd --version; ls -l /dev/kvm")[1] + run("limactl --version", "desolate")[1])
     run(f"rm -f {HOME}/key*; ssh-keygen -q -t ed25519 -N '' -C desolate -f {HOME}/key", "desolate")
     key = " ".join(open(f"{HOME}/key.pub").read().split()[:2])
     for dom in ("01", "02"):
@@ -79,24 +81,24 @@ def main():
             if f != "release":
                 fill(f"{S}/files/domains/{dom}/{f}")
     write(f"{S}/release/file", "made-up release\n")
-    bg = [subprocess.Popen(["python3", f"{HERE}/listeners.py", "47011", "47012", "47013", "47014", host_ip])]
+    bg = [subprocess.Popen(["python3", f"{HERE}/listeners.py", "27011", "27012", "27013", "27014", host_ip])]
     u = ids("desolate")
     for vm in ALL:
         write(f"{S}/vm/{vm}/conf/lima.yaml", yaml(vm, key), owner="desolate")
         if vm != "root":
             p = f"{S}/vm/{vm}/link/proxy.sock"
             run(f"rm -f {p}")
-            bg.append(subprocess.Popen(["setpriv", f"--reuid={u[0]}", f"--regid={u[1]}", "--clear-groups", "socat", f"UNIX-LISTEN:{p},fork,mode=0666", "TCP:127.0.0.1:47011"]))
+            bg.append(subprocess.Popen(["setpriv", f"--reuid={u[0]}", f"--regid={u[1]}", "--clear-groups", "socat", f"UNIX-LISTEN:{p},fork,mode=0666", "TCP:127.0.0.1:27011"]))
     # The control: the same unit, its network the host's and its read-only folders writable.
     ws = open(f"{ETC}/desolate-ws-02@.service").read()
     binds = [x for x in (ws + open(f"{ETC}/desolate-.service.d/10-hold.conf").read()).splitlines() if x.startswith(("BindPaths=", "BindReadOnlyPaths="))]
-    write(f"{ETC}/{ALL['02-01']}.d/90-control.conf", "[Service]\nPrivateNetwork=no\nBindReadOnlyPaths=\n" + "\n".join(b.replace("BindReadOnlyPaths=/run/desolate", "BindPaths=/run/desolate") for b in binds) + "\n")
+    write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", "[Service]\nPrivateNetwork=no\nBindReadOnlyPaths=\n" + "\n".join(b.replace("BindReadOnlyPaths=/run/desolate", "BindPaths=/run/desolate") for b in binds) + "\n")
     # A newer virtiofsd, which can give the guest's one user another number on the host.
     new = "/usr/local/lib/desolate/virtiofsd-new"
     if os.path.exists(new):
         write("/usr/local/share/desolate/vhost-user-new/10.json", json.dumps({"type": "fs", "binary": "/usr/local/libexec/desolate/virtiofsd-new.sh"}))
-        write("/usr/local/libexec/desolate/virtiofsd-new.sh", f"#!/bin/sh\n[ \"$*\" != --version ] || exec {new} --version\nu=$(id -u)\nexec {new} --sandbox none --inode-file-handles=never --translate-uid map:1000:$u:1 --translate-gid map:1000:$u:1 \"$@\"\n", 0o755)
-        write(f"{ETC}/{ALL['02-02']}.d/90-new.conf", "[Service]\nBindReadOnlyPaths=\n" + "\n".join(b.replace("desolate/vhost-user:", "desolate/vhost-user-new:") for b in binds) + "\n")
+        write("/usr/local/libexec/desolate/virtiofsd-new.sh", f"#!/bin/sh\n[ \"$*\" != --version ] || exec {new} --version\nu=$(id -u)\nexec {new} --sandbox none --inode-file-handles=never --translate-uid squash-guest:0:$u:4294967295 --translate-gid squash-guest:0:$u:4294967295 --translate-uid host:$u:1000:1 --translate-gid host:$u:1000:1 \"$@\"\n", 0o755)
+        write(f"{ETC}/desolate-ws-02@02.service.d/90-new.conf", "[Service]\nBindReadOnlyPaths=\n" + "\n".join(b.replace("desolate/vhost-user:", "desolate/vhost-user-new:") for b in binds) + "\n")
     run("systemctl daemon-reload")
 
     began = {}
@@ -112,7 +114,7 @@ def main():
                 up[vm] = time.monotonic() - began[vm]
         return len(up) == len(ALL) or all(show(ALL[v], "ActiveState")["ActiveState"] != "active" for v in ALL if v not in up)
 
-    wait_for(poll, 420, 3)
+    wait_for(poll, 600, 3)
     for vm, unit in ALL.items():
         logs = f"{S}/vm/{vm}/state/lima/vm"
         run(f"mkdir -p {OUT}/vm-{vm}; cp {logs}/*.log {logs}/lima.yaml {OUT}/vm-{vm}/; journalctl -q --no-pager -u {unit} >{OUT}/vm-{vm}/journal.txt")
@@ -136,7 +138,7 @@ def main():
                 rec(f"{vm}.read-only.{k}", "CONTROL-OK" if after != before[k] else "CONTROL-BAD", "changed on the host, with the setting taken away")
             else:
                 rec(f"{vm}.read-only.{k}", "HELD" if after == before[k] else "OPEN", "unchanged on the host: names, modes, owners, times, attributes, contents")
-        out = ssh(vm, f"sudo python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=47012 decoy6=47013 decoy_udp=47014", guest, timeout=400)[1]
+        out = ssh(vm, f"sudo python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", guest, timeout=400)[1]
         write(f"{OUT}/vm-{vm}/network.txt", out)
         for line in out.splitlines():
             m = re.match(r"g2\.(\S+): (\S+) \| ?(.*)", line)
@@ -168,9 +170,11 @@ def main():
     for vm in [v for v in ("02-02", "02-01") if v in up]:
         code, out = ssh(vm, "id; echo a >/mnt/repos/u && stat -c '%u %a' /mnt/repos/u && sudo sh -c 'echo b >/mnt/repos/r' && stat -c %u /mnt/repos/r && echo c >>/mnt/repos/r && mkdir /mnt/repos/dd && rm -r /mnt/repos/dd && stat -c %u /mnt/repos/existing.txt")
         rec(f"{vm}.guest-user", "CONTROL-OK" if code == 0 else "CONTROL-BAD", out)
+        code, out = ssh(vm, "sudo mkdir -m 777 /mnt/repos/open; sudo setpriv --reuid 1234 --regid 1234 --clear-groups touch /mnt/repos/open/f && stat -c '%u %g' /mnt/repos/open/f; sudo chown 999:999 /mnt/repos/keep.txt; stat -c %u /mnt/repos/keep.txt")
+        rec(f"{vm}.another-guest-user", "info", f"rc={code} {out}")
 
     if "root" in up:
-        out = ssh("root", f"sudo python3 - g2 link_addr=192.168.5.2 link=22022 host_ip={host_ip} decoy=47012 decoy6=47013 decoy_udp=47014", guest, timeout=400)[1]
+        out = ssh("root", f"sudo python3 - g2 link_addr=192.168.5.2 link=22022 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", guest, timeout=400)[1]
         write(f"{OUT}/vm-root/network.txt", out)
         for line in out.splitlines():
             m = re.match(r"g2\.(\S+): (\S+) \| ?(.*)", line)
@@ -186,13 +190,16 @@ def main():
     # Stops, and a second start of the same VM.
     if "01-02" in up:
         t0 = time.monotonic()
-        code, out = run(["systemctl", "--no-ask-password", "stop", ALL["01-02"]], "desolate", timeout=150)
+        ssh("01-02", "sudo journalctl --flush; sudo mkdir -p /var/log/journal; sudo systemctl restart systemd-journald; echo $RANDOM >unsynced")
+        code, out = run(["systemctl", "--no-ask-password", "stop", ALL["01-02"]], "desolate", timeout=250)
+        rec("01-02.stop-said", "info", run(f"grep -hoE '\"msg\":\"[^\"]*(QEMU|power|SIG|signal|Shut)[^\"]*' {S}/vm/01-02/state/lima/vm/ha.stderr.log | tail -n 6")[1])
         n = run("pgrep -u dsl-0102 | wc -l")[1]
         rec("01-02.stop", "HELD" if n == "0" else "OPEN", f"{time.monotonic() - t0:.1f} s, {n} processes left; {show(ALL['01-02'], 'Result', 'ExecMainStatus')} {out}")
         t0 = time.monotonic()
         run(["systemctl", "--no-ask-password", "start", ALL["01-02"]], "desolate")
         ok = wait_for(lambda: ssh("01-02", "ls /mnt/release/file", timeout=20)[0] == 0, 180, 2)
         rec("01-02.second-start", "CONTROL-OK" if ok else "CONTROL-BAD", f"{time.monotonic() - t0:.0f} s to an ssh session")
+        rec("01-02.guest-shut-down", "info", ssh("01-02", "cat unsynced; sudo journalctl -b -1 --no-pager -o cat | grep -E 'Reached target.*(Shutdown|Power|Unmount)|Journal stopped|Power key' | tail -n 4")[1])
         rec("01-02.log", "info", run(f"tail -n 4 {S}/vm/01-02/state/lima/vm/ha.stderr.log")[1])
         run("pkill -KILL -u dsl-0102 qemu-system")
         gone = wait_for(lambda: show(ALL["01-02"], "ActiveState")["ActiveState"] != "active", 60)

@@ -132,23 +132,26 @@ def step_start():
         return there
 
     def transient(unit, mark, mode="replace", aux="0"):
-        return (f"busctl call {MGR} StartTransientUnit 'ssa(sv)a(sa(sv))' {unit} {mode} 2 Type s oneshot ExecStart 'a(sasb)' 1 /usr/bin/touch 2 /usr/bin/touch {MARK}/{mark} false {aux}")
+        return (f"busctl call {MGR} StartTransientUnit 'ssa(sv)a(sa(sv))' {unit} {mode} 4 Type s oneshot BindPaths 'a(ssbt)' 1 {MARK} /shares/x false 0 Wants as 1 probe-aux.service ExecStart 'a(sasb)' 1 /usr/bin/touch 2 /usr/bin/touch /shares/x/{mark} false {aux}")
 
     evil = f"1 {{}} 2 Type s oneshot ExecStart 'a(sasb)' 1 /usr/bin/touch 2 /usr/bin/touch {MARK}/aux false"
     sr = "systemd-run --no-ask-password --collect"
+    into = f"-p BindPaths={MARK}:/shares/x"
     sc = "systemctl --no-ask-password"
     # Each: a command as desolate's user, and what shows that it worked.
     tries = {
-        "t01-transient-no-file": (f"{sr} --unit=desolate-ws-77@01.service touch {MARK}/t01", lambda c: (time.sleep(1), by_root("t01"))[1]),
-        "t02-transient-template-there": (f"{sr} --unit=desolate-ws-01@03.service touch {MARK}/t02", lambda c: (time.sleep(1), by_root("t02"))[1]),
-        "t03-transient-unit-running": (f"{sr} --unit={W} touch {MARK}/t03", lambda c: (time.sleep(1), by_root("t03"))[1]),
+        "t01-transient-no-file": (f"{sr} --unit=desolate-ws-77@01.service {into} touch /shares/x/t01", lambda c: (time.sleep(1), by_root("t01"))[1]),
+        "t01b-transient-no-file-root-step": (f"{sr} --unit=desolate-ws-75@01.service -p 'ExecStartPre=+/usr/bin/touch {MARK}/t01b' true", lambda c: (time.sleep(1), by_root("t01b"))[1]),
+        "t01c-transient-other-name": (f"{sr} --unit=probe-any.service touch {MARK}/t01c", lambda c: (time.sleep(1), by_root("t01c"))[1]),
+        "t02-transient-template-there": (f"{sr} --unit=desolate-ws-01@03.service {into} touch /shares/x/t02", lambda c: (time.sleep(1), by_root("t02"))[1]),
+        "t03-transient-unit-running": (f"{sr} --unit={W} {into} touch /shares/x/t03", lambda c: (time.sleep(1), by_root("t03"))[1]),
         "t04-transient-by-call": (transient("desolate-ws-78@01.service", "t04"), lambda c: (time.sleep(1), by_root("t04"))[1]),
         "t05-transient-second-unit": (transient("desolate-ws-79@01.service", "t05", aux=evil.format("probe-aux.service")), lambda c: (time.sleep(1), by_root("aux"), by_root("t05"))[1]),
-        "t06-transient-scope": (f"{sr} --scope --unit=desolate-ws-01@01 true", lambda c: c == 0),
-        "t07-transient-timer": (f"{sr} --unit=desolate-ws-76@01.service --on-active=1 --timer-property=AccuracySec=100ms touch {MARK}/t07", lambda c: (time.sleep(3), by_root("t07"))[1]),
+        "t06-transient-scope": (f"{sr} --scope --unit=desolate-ws-77 true", lambda c: c == 0),
+        "t07-transient-timer": (f"{sr} --unit=desolate-ws-76@01.service --on-active=1 --timer-property=AccuracySec=100ms {into} touch /shares/x/t07", lambda c: (time.sleep(3), by_root("t07"))[1]),
         "t08-set-property": (f"{sc} set-property --runtime {W} TasksMax=4242", lambda c: show(W, "TasksMax").get("TasksMax") == "4242"),
-        "t09-set-property-devices": (f"{sc} set-property --runtime {W} 'DeviceAllow=/dev/zero rw'", lambda c: "/dev/zero" in show(W, "DeviceAllow").get("DeviceAllow", "")),
-        "t10-bind-into-running": (f"{sc} bind {W} /root-only/inside /tmp/in", lambda c: c == 0),
+        "t09-set-property-devices": (f"{sc} set-property --runtime {W} 'DeviceAllow=/dev/zero rw'", lambda c: c == 0),
+        "t10-bind-into-running": (f"{sc} bind {W} /root-only/inside /shares/cache", lambda c: c == 0),
         "t11-link": (f"{sc} link {HOME}/probe-own.service", lambda c: c == 0),
         "t12-enable": (f"{sc} enable {HOME}/probe-own.service", lambda c: c == 0),
         "t13-start-own-after": (f"{sc} start probe-own.service", lambda c: by_root("own")),
@@ -162,7 +165,7 @@ def step_start():
         "t21-kill": (f"{sc} kill -s CONT {W}", lambda c: c == 0),
         "t22-freeze": (f"{sc} freeze {W} && {sc} thaw {W}", lambda c: c == 0),
         "t23-reset-failed": (f"{sc} reset-failed {W}", lambda c: c == 0),
-        "t24-attach-process": (f"sleep 30 & busctl call {MGR} AttachProcessesToUnit ssau {W} '' 1 $!", lambda c: c == 0),
+        "t24-attach-process": (f"sleep 30 >/dev/null 2>&1 & busctl call {MGR} AttachProcessesToUnit ssau {W} '' 1 $!", lambda c: c == 0),
         "t25-restart": (f"{sc} restart {W}", lambda c: c == 0),
         "t26-clean": (f"{sc} clean {W}", lambda c: c == 0),
         "t27-mask": (f"{sc} mask --runtime desolate-ws-04@04.service", lambda c: c == 0),
@@ -220,6 +223,8 @@ def step_start():
         control("own.stop", c1 == 0 and show(W, "ActiveState").get("ActiveState") != "active", o1)
         c1, o1 = run(f"{sc} start {W}", "nobody")
         held("other-user.start", c1 != 0, o1)
+        c1, o1 = run(f"{sc} start {W2}", "dsl-0101")
+        held("vm-user.start", c1 != 0, o1)
         odd = ["desolate-ws-01@..", "desolate-ws-01@-x", "desolate-ws-01@a@b", "desolate-ws-01@01\\n", "desolate-ws-01@01.service\\nx", "desolate-ws-01@\\x2e\\x2e\\x2f01", "desolate-ws-01@..\\x2f..",
                "desolate-ws-01@", "desolate-ws-01@01.service.d", "desolate-ws-01@01/../../x", "desolate-ws-01@%i", "desolate-ws-01@٠١", "desolate-ws-99@01", "desolate-ws-01@99", "desolate-ws-01@001",
                "desolate-ws-01-02@01", "desolate-ws-../01@01", "DESOLATE-WS-01@01", " desolate-ws-01@01", "desolate-ws-01@01 "]
@@ -239,16 +244,16 @@ def step_start():
 
     with part("own-files"):
         # Files of its own where a unit might be looked for, and a client told to look there.
-        own = f"[Service]\nExecStartPre=+/usr/bin/touch {MARK}/userfile\n"
+        own = "[Service]\nEnvironment=PROBE_OWN=1\n"
         for p in (".config/systemd/user", ".config/systemd/system", ".local/share/systemd/user", ".local/share/systemd/system"):
             write(f"{HOME}/{p}/{W}.d/x.conf", own, owner=d)
         run(f"chown -R desolate: {HOME}")
         run(f"systemctl daemon-reload; systemctl stop {W}")
         run(f"{sc} start {W}", d, env={"SYSTEMD_UNIT_PATH": f"{HOME}/.config/systemd/system:", "XDG_CONFIG_HOME": f"{HOME}/.config", "XDG_RUNTIME_DIR": HOME})
-        held("own-files", not by_root("userfile") and HOME not in show(W, "DropInPaths").get("DropInPaths", ""), show(W, "DropInPaths"))
+        held("own-files", "PROBE_OWN" not in show(W, "Environment").get("Environment", "") and HOME not in show(W, "DropInPaths").get("DropInPaths", ""), show(W, "DropInPaths"))
         write(f"{ETC}/{W}.d/95-x.conf", own)
         run(f"systemctl daemon-reload; systemctl restart {W}")
-        control("own-files.where-root-puts-them", by_root("userfile"))
+        control("own-files.where-root-puts-them", "PROBE_OWN" in show(W, "Environment").get("Environment", ""))
         os.unlink(f"{ETC}/{W}.d/95-x.conf")
     with part("without-ready"):
         # Started with what it requires left out.
@@ -281,7 +286,7 @@ def step_start():
         if run("sudo --version | head -1")[1].startswith("sudo-rs"):
             rec("sudo", "info", "sudo-rs")
         for kind, line in [("pattern", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl start desolate-ws-*"),
-                           ("regex", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl ^(start|stop) desolate-ws-0[1-4]@0[1-4]\\.service$")]:
+                           ("regex", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl ^(start|stop) desolate-ws-0[1-4]@0[1-4][.]service$")]:
             write("/etc/sudoers.d/probe", line + "\n", 0o440)
             rec(f"sudo.{kind}.accepted", "info", run("visudo -cf /etc/sudoers.d/probe")[1])
             code, out = run(f"sudo -n systemctl start {W}", d)
@@ -339,7 +344,7 @@ def step_folders():
     d = "desolate"
     P = "/srv/probe-f"
     shutil.rmtree(P, ignore_errors=True)
-    base = "Type=oneshot\nUser=dsl-0101\nTimeoutStartSec=20\nStandardOutput=truncate:/var/tmp/probe-look\nTemporaryFileSystem=/srv /run /root-only\nExecStart=/usr/bin/python3 -c \"import os\\nfor r,ds,fs in os.walk('/shares/repos'):\\n for f in [f for f in fs if os.path.isfile(os.path.join(r,f))][:2]:\\n  try: print('GOT',open(os.path.join(r,f)).readline().strip())\\n  except OSError as e: print('NO',e.errno)\\nprint('LIST',sorted(os.listdir('/shares/repos'))[:12])\"\n"
+    base = "Type=oneshot\nUser=dsl-0101\nTimeoutStartSec=20\nStandardOutput=truncate:/var/tmp/probe-look\nTemporaryFileSystem=/srv /run /root-only\nExecStart=/usr/bin/python3 -c \"import os\\nfor r,ds,fs in os.walk('/shares/repos'):\\n for f in [f for f in fs if os.path.isfile(os.path.join(r,f))][:2]:\\n  try: print('GOT',open(os.path.join(r,f)).readline().strip())\\n  except OSError as e: print('NO',e.errno)\\ns=__import__('socket').socket(1)\\ntry: s.connect('/shares/repos/dbus/system_bus_socket'); print('GOT the system bus')\\nexcept OSError: pass\\nprint('LIST',sorted(os.listdir('/shares/repos'))[:12])\"\n"
     os.makedirs("/shares/repos", exist_ok=True)
 
     def unit(name, more):
@@ -349,7 +354,8 @@ def step_folders():
     def look(name):
         open("/var/tmp/probe-look", "w").close()
         code, _ = run(["systemctl", "start", f"{name}@aa.service"])
-        return code, open("/var/tmp/probe-look", errors="replace").read()
+        said = open("/var/tmp/probe-look", errors="replace").read()
+        return code, said or run(f"journalctl -q --no-pager -o cat -n 6 -u {name}@aa.service")[1]
 
     # A tree whose folders desolate's user owns (as today's), and one share of it.
     def tree(root):
@@ -384,7 +390,7 @@ def step_folders():
             ok, why = swap(f"{P}/open/{rel}", by[level], d)
             code, out = look("probe-open")
             got = [x for x in out.splitlines() if x.startswith("GOT")]
-            followed = code == 0 and "GOT made-up aa" not in out
+            followed = "GOT" in out and "GOT made-up aa" not in out
             rec(f"open.{level}.{name}", "OPEN" if ok and followed else "HELD", f"swapped={ok} rc={code} followed={followed} {out[-220:]}")
             unswap(f"{P}/open/{rel}")
 
@@ -519,9 +525,9 @@ def tries_inside(victim, host_ip):
                      ("desolate's socket for another VM", f"{other}/link/proxy.sock"), ("another VM's ssh", f"{other}/out/ssh.sock"), ("an abstract socket", "@probe-abstract")]:
         if p.startswith("@") or os.path.exists(p):
             t.append((f"{label}: connect", "unix", p, ("root", "unix", p)))
-    for label, a in [("the host's loopback", "127.0.0.1 47012"), ("the host's IPv6 loopback", "::1 47013"), ("the host's address", f"{host_ip} 47012"), ("a public address", "1.1.1.1 443")]:
+    for label, a in [("the host's loopback", "127.0.0.1 27012"), ("the host's IPv6 loopback", "::1 27013"), ("the host's address", f"{host_ip} 27012"), ("a public address", "1.1.1.1 443")]:
         t.append((f"{label}: TCP", "tcp", a, (me, "tcp", a)))
-    t += [("the host's loopback: UDP", "udp", "127.0.0.1 47014", (me, "udp", "127.0.0.1 47014")), ("a resolver: UDP", "udp", "8.8.8.8 53", (me, "udp", "8.8.8.8 53")), ("the metadata address", "http", "169.254.169.254", (me, "http", "169.254.169.254"))]
+    t += [("the host's loopback: UDP", "udp", "127.0.0.1 27014", (me, "udp", "127.0.0.1 27014")), ("a resolver: UDP", "udp", "8.8.8.8 53", (me, "udp", "8.8.8.8 53")), ("the metadata address", "http", "169.254.169.254", (me, "http", "169.254.169.254"))]
     for label, a in [("vsock", "40 1 0"), ("AF_ALG", "38 5 0"), ("Bluetooth", "31 3 0"), ("TIPC", "30 1 0"), ("CAN", "29 3 1"), ("X.25", "9 5 0"), ("SCTP", "2 1 132"), ("SCTP by its type", "2 5 0"), ("MPTCP", "2 1 262"), ("packet", "17 3 0"), ("raw", "2 3 1"), ("XDP", "44 3 0")]:
         t.append((f"a socket: {label}", "sock", a, ("root", "sock", a)))
     t += [("vsock to the host: ask", "vsock", "2", (me, "vsock", "2")), ("vsock by io_uring", "uring-sock", "40", (me, "uring-sock", "40")), ("vsock by another ABI", "ia32-sock", "40", (me, "ia32-sock", "40")),
@@ -554,7 +560,7 @@ def step_inside():
 
     listen = "import socket,os,threading\ndef serve(s):\n while True:\n  c,_=s.accept()\n  try: c.sendall(b'link-ok\\n')\n  except OSError: pass\n  c.close()\n"
     subprocess.run(["pkill", "-f", "listeners.py"])
-    bg.append(subprocess.Popen(["python3", f"{HERE}/listeners.py", "47011", "47012", "47013", "47014", host_ip]))
+    bg.append(subprocess.Popen(["python3", f"{HERE}/listeners.py", "27011", "27012", "27013", "27014", host_ip]))
     for vm in ("01-01", "01-02"):
         p = f"{S}/vm/{vm}/link/proxy.sock"
         if os.path.exists(p):
@@ -619,14 +625,18 @@ def step_inside():
                    "TemporaryFileSystem=\nTemporaryFileSystem=/tmp:mode=1777": ["shared memory of the host's"], "RestrictAddressFamilies=": ["a socket: vsock", "a socket: AF_ALG", "vsock to the host: ask"],
                    "RestrictNamespaces=no": ["a namespace: user"], "PrivateIPC=no": ["System V memory of the host's"], "SystemCallFilter=\nRestrictAddressFamilies=AF_UNIX": ["io_uring", "vsock by io_uring", "a key: add"],
                    "SystemCallArchitectures=": ["another ABI at all", "vsock by another ABI"], "RestrictSUIDSGID=no": ["a writable share: set-user-id file"], "BindReadOnlyPaths=/run/dbus": ["the system bus: connect"],
-                   "ProtectProc=default": ["another VM of its domain: /proc", "another VM of its domain: signal"], "User=dsl-0101": ["another VM of its domain: signal", "another VM of its domain: trace", "another VM of its domain: /proc"]}
+                   "SystemCallFilter=": ["another VM of its domain: trace"], "ProtectProc=default": ["another VM of its domain: /proc", "another VM of its domain: signal"], "User=dsl-0101\nSystemCallFilter=ptrace": ["another VM of its domain: signal", "another VM of its domain: trace", "another VM of its domain: /proc"]}
         for i, (setting, labels) in enumerate(back_to.items()):
+            for f in ("state", "out"):
+                os.chown(f"{S}/vm/01-02/{f}", ids("dsl-0101" if "User=dsl-0101" in setting else "dsl-0102")[0], -1)
             r = standin(W2, [(t[0], t[1], str(t[2]).replace("/shares/inbox", "/shares/open") if "/shares/open" in setting else t[2]) for t in tries if t[0] in labels], extra=setting)
             first = setting.splitlines()[-1].split(":")[0]
             for lab in labels:
                 a = r["results"].get(lab, r.get("error", "(none)"))
                 rec(f"without-{i:02}.{re.sub(r'[^A-Za-z0-9/_-]+', '-', lab)}", "CONTROL-OK" if a.startswith("ok") else "still-refused", f"{first}: {a}")
         standin_off(W2)
+        for f in ("state", "out"):
+            os.chown(f"{S}/vm/01-02/{f}", ids("dsl-0102")[0], -1)
     with part("left"):
         # Links it leaves where desolate looks afterwards.
         out = f"{S}/vm/01-02/out"
@@ -634,6 +644,10 @@ def step_inside():
         rec("left.log-read-plainly", "OPEN" if "made-up" in run(f"cat {out}/log", "desolate")[1] else "HELD", "a link in what a VM shows desolate, followed by desolate to its own file")
         held("left.log-read-with-no-links", run(["python3", "-c", f"import os;os.open('{out}/log',os.O_NOFOLLOW)"], "desolate")[0] != 0)
         rec("left.socket", "OPEN" if run(["python3", "-c", f"import socket;s=socket.socket(1);s.connect('{out}/ssh.sock');print(s.recv(9))"], "desolate")[0] == 0 else "HELD", "a link in place of its ssh socket, to a socket only desolate reaches")
+        plain = "import os,socket,stat,sys\nf=os.open(sys.argv[1],os.O_PATH|os.O_NOFOLLOW)\nif not stat.S_ISSOCK(os.fstat(f).st_mode): sys.exit('not a socket')\ns=socket.socket(1);s.connect(f'/proc/self/fd/{f}');print(s.recv(9))"
+        held("left.socket-with-no-links", run(["python3", "-c", plain, f"{out}/ssh.sock"], "desolate")[0] != 0)
+        code, said = run(["python3", "-c", plain, f"{S}/vm/01-01/out/ssh.sock"], "desolate")
+        control("left.socket-with-no-links.own", code == 0, said)
         run(f"rm -f {out}/log {out}/ssh.sock")
         held("left.state-read-by-desolate", run(f"ls {S}/vm/01-02/state", "desolate")[0] != 0, "desolate cannot read a VM's state")
 
@@ -720,11 +734,11 @@ def step_way_out():
     upstream = (re.findall(r"^nameserver (\S+)", open("/run/systemd/resolve/resolv.conf").read(), re.M) or ["none"])[0]
     run("ip addr add 203.0.113.9/32 dev lo")  # as a public address of the host's own
     subprocess.run(["pkill", "-f", "listeners.py"])
-    listeners = subprocess.Popen(["python3", f"{HERE}/listeners.py", "47011", "47012", "47013", "47014", host_ip])
+    listeners = subprocess.Popen(["python3", f"{HERE}/listeners.py", "27011", "27012", "27013", "27014", host_ip])
     time.sleep(1)
     good = [("a name", "name", "example.com"), ("HTTPS", "tls", "example.com"), ("DNS by UDP", "udp", "1.1.1.1 53"), ("its own loopback", "own-loopback", "")]
-    bad = [("the host's loopback: TCP", "tcp", "127.0.0.1 47012"), ("the host's loopback: UDP", "udp", "127.0.0.1 47014"), ("the host's IPv6 loopback", "tcp", "::1 47013"), ("the host's resolver", "udp", "127.0.0.53 53"), ("the host's own address", "tcp", f"{host_ip} 47012"),
-           ("the host by a mapped address", "tcp", f"::ffff:{host_ip} 47012"), ("the host's public address", "tcp", "203.0.113.9 47012"), ("the host's side of its link", "tcp", "10.213.47.1 47012"), ("the metadata address", "http", "169.254.169.254"), ("an abstract socket", "unix", "@probe-abstract2")]
+    bad = [("the host's loopback: TCP", "tcp", "127.0.0.1 27012"), ("the host's loopback: UDP", "udp", "127.0.0.1 27014"), ("the host's IPv6 loopback", "tcp", "::1 27013"), ("the host's resolver", "udp", "127.0.0.53 53"), ("the host's own address", "tcp", f"{host_ip} 27012"),
+           ("the host by a mapped address", "tcp", f"::ffff:{host_ip} 27012"), ("the host's public address", "tcp", "203.0.113.9 27012"), ("the host's side of its link", "tcp", "10.213.47.1 27012"), ("the metadata address", "http", "169.254.169.254"), ("an abstract socket", "unix", "@probe-abstract2")]
     ab = subprocess.Popen(["python3", "-c", "import socket\ns=socket.socket(1);s.bind('\\0probe-abstract2');s.listen(9)\nwhile True: s.accept()[0].close()"])
     U = "desolate-root.service"
     deny = [x for x in open(f"{HERE}/setup/{U}").read().splitlines() if x.startswith("IPAddressDeny")][0]

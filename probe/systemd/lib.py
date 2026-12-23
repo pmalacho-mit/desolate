@@ -107,7 +107,7 @@ def standin_off(unit):
 
 def outside(user, tries, groups=None):
     """The same tries by the same program, as `user` with no unit around it: the control."""
-    code, out = run(["python3", "-I", f"{HERE}/standin.py", "-"], user=user, groups=groups, stdin=json.dumps({"tries": tries}).encode(), timeout=120)
+    code, out = run(["python3", "-I", "/usr/local/libexec/desolate/standin.py", "-"], user=user, groups=groups, stdin=json.dumps({"tries": tries}).encode(), timeout=500)
     try:
         return json.loads(out.splitlines()[-1])
     except (ValueError, IndexError):

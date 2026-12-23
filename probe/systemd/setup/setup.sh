@@ -47,10 +47,10 @@ printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >$SHARE/resolv.conf
 
 # Units: one template for each domain's number, so that a name says both (%j the domain, %i the VM).
 install -d $ETC/desolate-.service.d
-install -m 0644 "$HERE/hold.conf" $ETC/desolate-.service.d/10-hold.conf
-install -m 0644 "$HERE"/{desolate-root.service,dsl-ready.service} $ETC/
-rm -f $ETC/desolate-{ws,wipe}-*@.service
-for d in $(nn "$D"); do for u in ws wipe; do install -m 0644 "$HERE/desolate-$u@.service" "$ETC/desolate-$u-$d@.service"; done; done
+put() { install -m 0644 "$HERE/$1" "$2.new" && mv "$2.new" "$2"; } # never away: see desolate.rules
+put hold.conf $ETC/desolate-.service.d/10-hold.conf
+for u in desolate-root.service dsl-ready.service; do put $u $ETC/$u; done
+for d in $(nn "$D"); do for u in ws wipe; do put "desolate-$u@.service" "$ETC/desolate-$u-$d@.service"; done; done
 systemctl daemon-reload
 systemctl enable --quiet dsl-ready.service
 systemctl restart dsl-ready.service

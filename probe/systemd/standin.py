@@ -224,7 +224,7 @@ def attempt(op, arg):
     elif op == "setuid":
         in_child(lambda: os.setuid(int(a)))
     elif op == "exec":
-        p = subprocess.run(a.split(), capture_output=True, text=True, timeout=30)
+        p = subprocess.run(a.split(), capture_output=True, text=True, timeout=12, stdin=subprocess.DEVNULL)
         if p.returncode:
             raise OSError(errno.EPERM, (p.stdout + p.stderr)[-150:])
         return p.stdout.strip()[:150]
@@ -274,13 +274,20 @@ def main():
     alone = sys.argv[1:] == ["-"]
     asked = json.loads(sys.stdin.read() if alone else open("/conf/tries.json").read())
     results = {}
+
+    def late(*_):
+        raise TimeoutError("this try took 15 s")
+
+    signal.signal(signal.SIGALRM, late)
     for label, op, arg in asked["tries"]:
+        signal.alarm(15)
         try:
             results[label] = "ok " + str(attempt(op, arg) or "")
         except OSError as e:
             results[label] = errno.errorcode.get(e.errno, str(e.errno)) if e.errno else f"error {e}"[:80]
         except Exception as e:  # a try that could not be made is not one that was refused
             results[label] = f"NOTRUN {e!r}"[:120]
+        signal.alarm(0)
     said = json.dumps({"results": results, "about": about()})
     if alone:
         print(said)

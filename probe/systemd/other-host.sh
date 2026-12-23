@@ -14,7 +14,7 @@ users: [{name: probe, sudo: 'ALL=(ALL) NOPASSWD:ALL', shell: /bin/bash, ssh_auth
 UD
 echo 'instance-id: probe' >meta-data
 genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data
-qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 10G -display none -serial file:"$OUT/console-$NAME.log" -daemonize \
+qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 13G -display none -serial file:"$OUT/console-$NAME.log" -daemonize \
   -drive file=disk.img,if=virtio -drive file=seed.iso,if=virtio,format=raw,readonly=on \
   -nic user,model=virtio,hostfwd=tcp:127.0.0.1:2222-:22
 S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 probe@127.0.0.1"
@@ -23,6 +23,7 @@ $S 'cloud-init status --wait' || true
 tar -C "$HERE" -cz . | $S 'mkdir -p probe && tar -C probe -xz' || exit 1
 $S 'uname -r; systemctl --version | head -1; ls -l /dev/kvm'
 for step in "$@"; do
-  timeout 900 $S "sudo PROBE_OUT=/var/tmp/probe-out python3 -B probe/check.py $step" 2>&1 | tail -n 400
+  [ "$step" != vms ] || $S 'sudo bash probe/packages.sh' 2>&1 | tail -n 5
+  timeout 1200 $S "sudo PROBE_OUT=/var/tmp/probe-out python3 -B probe/check.py $step" 2>&1 | cut -c1-600
 done
 mkdir -p "$OUT/$NAME" && $S 'sudo tar -C /var/tmp/probe-out -cz .' | tar -C "$OUT/$NAME" -xz

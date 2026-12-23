@@ -22,14 +22,14 @@ jobs:
   # No VM: the permission, the folders, a stand-in in a VM's place, owners, the way out.
   units:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - run: sudo -E python3 -B probe/systemd/check.py install
       - run: sudo -E python3 -B probe/systemd/check.py start
         if: always()
-        timeout-minutes: 10
+        timeout-minutes: 15
       - run: sudo -E python3 -B probe/systemd/check.py folders
         if: always()
         timeout-minutes: 8
@@ -59,7 +59,7 @@ jobs:
             url: https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img
             sha: 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -67,7 +67,7 @@ jobs:
           sudo chmod 666 /dev/kvm
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ipxe-qemu genisoimage >/dev/null
-      - run: bash probe/systemd/other-host.sh ${{ matrix.name }} ${{ matrix.url }} ${{ matrix.sha }} install start folders inside owners way-out
+      - run: bash probe/systemd/other-host.sh ${{ matrix.name }} ${{ matrix.url }} ${{ matrix.sha }} install start folders inside owners way-out vms
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "other-host-${{ matrix.name }}", path: probe-out/, retention-days: 14 }
@@ -78,12 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf qemu-utils ipxe-qemu virtiofsd socat libcap-ng-dev libseccomp-dev pkg-config >/dev/null
-          curl -fsSL -o /tmp/lima.tgz https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-x86_64.tar.gz
-          echo "cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9  /tmp/lima.tgz" | sha256sum -c
-          sudo tar -C /usr/local -xzf /tmp/lima.tgz
+      - run: sudo bash probe/systemd/packages.sh libcap-ng-dev libseccomp-dev pkg-config
       - name: A newer virtiofsd, by sha256
         run: |
           curl -fsSL -o /tmp/v.tgz https://gitlab.com/virtio-fs/virtiofsd/-/archive/v1.15.0/virtiofsd-v1.15.0.tar.gz
