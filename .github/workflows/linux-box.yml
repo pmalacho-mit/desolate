@@ -1,0 +1,72 @@
+name: linux-box
+#
+# desolate on a Linux box: release/host/box/setup.sh once with sudo, then the release's own
+# commands as the ordinary user `desolate`: a base, a root VM, workspaces as systemd system units,
+# each guarantee beside a control (tests/v3/box/check.py). Only a push to its own branch runs it.
+# Every value it uses is made up; it is given no secret, and a token that may only read.
+on:
+  push:
+    branches: [mac/linux-box]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-box
+  cancel-in-progress: true
+
+env:
+  BOX_OUT: ${{ github.workspace }}/box-out
+
+jobs:
+  box:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: sudo -E python3 -B tests/v3/box/check.py setup
+        timeout-minutes: 20
+      - run: sudo -E python3 -B tests/v3/box/check.py start
+        timeout-minutes: 10
+        if: ${{ !cancelled() }}
+      - run: sudo -E python3 -B tests/v3/box/check.py day
+        timeout-minutes: 60
+        if: ${{ !cancelled() }}
+      - run: sudo -E python3 -B tests/v3/box/check.py guarantees
+        timeout-minutes: 30
+        if: ${{ !cancelled() }}
+      - run: sudo -E python3 -B tests/v3/box/check.py leave
+        timeout-minutes: 20
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: box, path: box-out/, retention-days: 14 }
+
+  # The setup and the permission on Ubuntu 26.04's own image (its systemd takes a transient unit's
+  # name for one the rule may allow), booted here with KVM. No VM of desolate's in it.
+  newer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ipxe-qemu genisoimage >/dev/null
+      - run: bash tests/v3/box/other-host.sh https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0 setup start
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: newer, path: box-out/, retention-days: 14 }
+
+  t1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: make test

@@ -395,14 +395,19 @@ const rawWatcher = (): Shown => {
  *  its whole credential, and a VM exec's arguments are those of the Mac's ssh, which every
  *  macOS user reads (`ps`). `docker`: its docker step. */
 export const startScript = (
-  b: Pick<Backend, "exec" | "link">,
+  b: Pick<Backend, "exec" | "link" | "guestUid">,
   vm: string,
   timeoutMs: number,
   ...docker: ["docker"] | []
 ) =>
   b.exec(
     vm,
-    ["bash", `${guest.release}/workspace/start.sh`, String(process.getuid!()), ...docker],
+    [
+      "bash",
+      `${guest.release}/workspace/start.sh`,
+      String(b.guestUid?.(vm) ?? process.getuid!()),
+      ...docker,
+    ],
     { root: true, timeoutMs, input: `${b.link(vm).guest}\n` },
   );
 
@@ -922,7 +927,7 @@ export const up = async (
     : null;
   const domainSize = view.size;
   let template: string | null = null;
-  if (b.kind !== "fake" && valueOf(TEMPLATES) === "on") {
+  if (b.kind === "vz" && valueOf(TEMPLATES) === "on") {
     const { ensure } = await import("./templates.ts");
     const say = (line: string) =>
       json ? process.stderr.write(`${forTerminal(line)}\n`) : out(line);
@@ -2062,6 +2067,7 @@ export const remove = async (
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
+    await backend().places?.take(target);
     fs.rmSync(looksFile(target), { force: true });
     // What else was the domain's goes with it, so a domain made later with its name starts
     // with none of it: its secrets (root's to delete, once the root's user has stopped its

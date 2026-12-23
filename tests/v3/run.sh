@@ -147,11 +147,11 @@ t1() {
   else
     need "prettier is not installed, so nothing checks the TypeScript is formatted" "npm install"
   fi
-  for script in release/cli.sh release/image/*.sh release/root/*.sh release/root/hooks/* release/root/keyring-askpass release/root/git-remote-desolate release/workspace/*.sh release/workspace/desolate tests/v3/*.sh tests/v3/forge/*.sh tests/probes/v3/*.sh; do
+  for script in release/cli.sh release/host/box/*.sh release/image/*.sh release/root/*.sh release/root/hooks/* release/root/keyring-askpass release/root/git-remote-desolate release/workspace/*.sh release/workspace/desolate tests/v3/*.sh tests/v3/box/*.sh tests/v3/forge/*.sh tests/probes/v3/*.sh; do
     bash -n "$script" || { echo "syntax: $script" >&2; failed=1; }
   done
   if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -S warning release/cli.sh release/image/*.sh release/root/*.sh release/workspace/*.sh tests/v3/*.sh tests/v3/forge/*.sh tests/probes/v3/*.sh || failed=1
+    shellcheck -S warning release/cli.sh release/host/box/*.sh release/image/*.sh release/root/*.sh release/workspace/*.sh tests/v3/*.sh tests/v3/box/*.sh tests/v3/forge/*.sh tests/probes/v3/*.sh || failed=1
   else
     echo "   (shellcheck not installed: shell scripts were syntax-checked only)"
   fi

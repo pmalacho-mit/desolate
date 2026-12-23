@@ -8,7 +8,7 @@ import { ANYWHERE_COST } from "./envfile.ts";
 import type { PlanRow } from "./envfile.ts";
 import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
-import { isSlug } from "../shared/names.ts";
+import { isSlug, parseRepo } from "../shared/names.ts";
 import { printable } from "../shared/text.ts";
 import { guest, paths } from "./paths.ts";
 import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
@@ -185,6 +185,18 @@ const trustCa = async (domain: string) => {
 /** --repo, given once or more. */
 const repoList = (value: unknown): string[] =>
   Array.isArray(value) ? value.map(String) : typeof value === "string" ? [value] : [];
+
+/** A repository into a domain, as its root has it. On a box its mirror came with the domain, and
+ *  is shown to the root and taken as cloned first (vm/types.ts, `places`). */
+const addRepo = async (domain: string, repo: string) => {
+  const { places } = backend();
+  const named = places && parseRepo(repo);
+  if (named) {
+    await places.repo(domain, named);
+    await rootctl("repo.adopt", { repo }, { quiet: true });
+  }
+  return rootctl("domain.add-repo", { slug: domain, repo }, { quiet: true });
+};
 
 /** One repository out of a domain (`domain <d> remove --repo`), only while none of its
  *  workspaces runs (each mounts the domain's whole folder, and its clone goes) and, unless
@@ -1200,6 +1212,7 @@ export const domainCommand = async (
         'desolate domain create <slug> [--title "..."] [--repo <owner>/<repo>]...',
         EXIT.usage,
       );
+    await backend().places?.give(second);
     const made = await rootctl(
       "domain.create",
       { slug: second, title: values.title },
@@ -1208,8 +1221,7 @@ export const domainCommand = async (
     await ensureProxyUser(made.slug);
     // Its repositories at once: `desolate domain create acme --repo a/x --repo a/y`.
     const repos = repoList(values.repo);
-    for (const repo of repos)
-      await rootctl("domain.add-repo", { slug: made.slug, repo }, { quiet: true });
+    for (const repo of repos) await addRepo(made.slug, repo);
     if (json) return out(JSON.stringify({ ...made, repos }));
     return out(
       `created the domain ${made.slug} ("${printable(made.title, Infinity)}")${repos.length ? ` with ${repos.join(", ")}` : ""}.\nnext: ${repos.length ? `desolate up ${made.slug} --branch <branch>` : `desolate domain ${made.slug} add --repo <owner>/<repo>`}`,
@@ -1225,7 +1237,7 @@ export const domainCommand = async (
     if (repoList(values.repo).length) {
       const all = [];
       for (const repo of repoList(values.repo)) {
-        const added = await rootctl("domain.add-repo", { slug: first, repo }, { quiet: true });
+        const added = await addRepo(first, repo);
         all.push(added);
         if (json) continue;
         out(

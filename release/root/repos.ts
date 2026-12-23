@@ -539,6 +539,27 @@ export const ensureClone = async (repo: Repo, defaultBranch: string | null): Pro
   return fresh;
 };
 
+/** A repository whose mirror was brought here by the host (a Linux box: vm/systemd.ts), taken as
+ *  cloned: with no key, so that nothing here fetches or pushes it, and its root clone made. */
+export const adopt = async (repo: Repo) => {
+  const head = await git(mirrorPath(repo), ["symbolic-ref", "--short", "HEAD"]);
+  if (head.code !== 0)
+    refuse(
+      `what is here as ${repoId(repo)}'s mirror is not one: ${gitSaid(head)}`,
+      `bring it again with its domain`,
+    );
+  const defaultBranch = isBranch(head.stdout.trim()) ? head.stdout.trim() : null;
+  // (Cloned is said once the root clone is there too, as fetchNow says it.)
+  const said = (fetchedAt: string | null) => {
+    const record = { pushable: false, anonymous: false, defaultBranch, fetchedAt };
+    save({ repos: { ...registry().repos, [repoId(repo)]: record } });
+  };
+  said(null);
+  await ensureClone(repo, defaultBranch);
+  said(new Date().toISOString());
+  return { repo: repoId(repo), defaultBranch };
+};
+
 export const list = () =>
   Object.entries(registry().repos)
     .map(([name, record]) => ({ repo: name, ...record }))

@@ -175,6 +175,11 @@ export const clone = async (
   json: boolean,
 ) => {
   const repo = repoId(repoArg(name));
+  if (backend().places)
+    refuse(
+      "this machine holds no key and asks no forge: nothing is cloned on it",
+      "clone it on your Mac: a repository comes here with its domain",
+    );
   if (typeof options.domain === "string" && !isSlug(options.domain))
     refuse(
       `'${options.domain}' is not a domain name`,

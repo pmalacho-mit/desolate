@@ -127,6 +127,9 @@ export const ops: Record<string, Op> = {
   async "repo.fetch"(args, log, signal) {
     return repos.fetch(repoOf(args.repo), log, signal);
   },
+  async "repo.adopt"(args) {
+    return repos.adopt(repoOf(args.repo));
+  },
   async "repo.list"() {
     return repos.list();
   },

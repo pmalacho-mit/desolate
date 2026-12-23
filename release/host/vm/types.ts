@@ -1,8 +1,8 @@
-// The VM layer: one interface, two kinds of backend (section 13.2).
+// The VM layer: one interface, three kinds of backend (section 13.2).
 //
 //   fake   each "VM" is a container. NO hypervisor isolation, and it says so everywhere.
-//   vz     Lima's Virtualization.framework driver on a Mac: the product backend, the one there
-//          is (desolate runs on macOS only, for now).
+//   vz     Lima's Virtualization.framework driver on a Mac: the product backend.
+//   systemd  Lima's QEMU driver in system units of a Linux box (systemd.ts, host/box/).
 //
 // Everything above this file is written against `Backend` only. What a backend must enforce
 // OUTSIDE the VM (P5), so that root inside it cannot undo it:
@@ -11,6 +11,7 @@
 //   - nothing in the VM is reachable from the host except through exec() and dial().
 import type { ChildProcess } from "node:child_process";
 import type { Duplex } from "node:stream";
+import type { Repo } from "../../shared/names.ts";
 import type { RunResult } from "../../shared/run.ts";
 import type { Invoke, Table, Throws } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 
@@ -69,7 +70,7 @@ export type ExecOptions = {
 export type Check = { name: string; ok: boolean; detail: string; fix?: string };
 
 export interface Backend {
-  readonly kind: "fake" | "vz";
+  readonly kind: "fake" | "vz" | "systemd";
   /** false for `fake`. Shown on every workspace and checked by `doctor`. */
   readonly isolated: boolean;
   /** What this backend needs on the host, for `doctor` and `bootstrap`. */
@@ -129,6 +130,18 @@ export interface Backend {
    *  so that its next start takes the key it shows once and gives it a new one at once
    *  (`desolate host-key`). */
   forgetHostKey?(name: string): Promise<void>;
+  /** The uid of a VM's ordinary user, where it is not this process's own: a VM that runs as a
+   *  user of its own sees its shares as that user's (systemd.ts). */
+  guestUid?(name: string): number;
+  /** Where a domain's folder is one of a fixed number of places (systemd.ts): one given to a
+   *  domain before the root makes it, a repository's mirror in it shown to the root, and the
+   *  place emptied and taken back once the root removed the domain. A machine with these holds
+   *  no key and asks no forge: a repository comes to it as a mirror. */
+  places?: {
+    give(domain: string): Promise<void>;
+    repo(domain: string, repo: Repo): Promise<void>;
+    take(domain: string): Promise<void>;
+  };
 }
 
 export const GUEST_USER = "desolate";

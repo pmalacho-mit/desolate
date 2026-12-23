@@ -357,6 +357,8 @@ export const FEATURES: Feature[] = [
       "release/host/bootstrap.ts",
       "release/host/install-folder.ts",
       "release/host/stack.ts",
+      "release/host/vm/systemd.ts",
+      "release/host/box/",
       "release/host/replies.ts",
       "release/host/failures.ts",
       "release/host/daemon.ts",
