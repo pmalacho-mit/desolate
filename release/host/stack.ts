@@ -64,7 +64,7 @@ export const backendKind = (
 
 declare namespace backendKind {
   /** the fake backend (no isolation at all) only when a test run loaded it into this command;
-   *  the control: vz, whatever DESOLATE_BACKEND (no longer read) says */
+   *  the control: the machine's own, whatever DESOLATE_BACKEND (no longer read) says */
   export type FakeOnlyLoaded = [
     Given<
       [Invoke<typeof emptyHome>],
@@ -72,7 +72,10 @@ declare namespace backendKind {
     >,
     Given<
       [Invoke<typeof emptyHome>, Invoke<typeof setEnv, [name: "DESOLATE_BACKEND", value: "fake"]>],
-      Expect<Invoke<typeof backendKind>, "=", "vz">
+      [
+        Expect<Invoke<typeof backendKind, [undefined, platform: "darwin"]>, "=", "vz">,
+        Expect<Invoke<typeof backendKind, [undefined, platform: "linux"]>, "=", "systemd">,
+      ]
     >,
     Given<
       [
