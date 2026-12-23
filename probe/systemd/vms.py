@@ -12,6 +12,7 @@ import time
 
 from lib import ETC, HERE, OUT, S, ids, rec, run, show, wait_for, write
 
+SLOW = 6 if os.environ.get("PROBE_NO_KVM") else 1  # a VM with no KVM, which QEMU then computes
 MINE = os.environ.get("PROBE_VMS", "01-01 01-02 02-01 02-02 root").split()
 ALL = {"01-01": "desolate-ws-01@01.service", "01-02": "desolate-ws-01@02.service", "02-01": "desolate-ws-02@01.service", "02-02": "desolate-ws-02@02.service", "root": "desolate-root.service"}
 ALL = {k: v for k, v in ALL.items() if k in MINE}
@@ -50,7 +51,7 @@ mounts:
 def ssh(vm, cmd, stdin=None, timeout=300):
     """A command in a VM, as desolate reaches it: through the socket, with desolate's own key."""
     return run(["ssh", "-i", f"{HOME}/key", "-o", f"ProxyCommand=socat - UNIX-CONNECT:{S}/vm/{vm}/out/ssh.sock", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", f"dev@{vm}", cmd], "desolate", stdin=stdin, timeout=timeout)
+                "-o", "LogLevel=ERROR", "-o", f"ConnectTimeout={10 * SLOW}", "-o", "BatchMode=yes", f"dev@{vm}", cmd], "desolate", stdin=stdin, timeout=timeout * SLOW)
 
 
 def manifest(d):
@@ -93,6 +94,13 @@ def main():
     ws = open(f"{ETC}/desolate-ws-02@.service").read()
     binds = [x for x in (ws + open(f"{ETC}/desolate-.service.d/10-hold.conf").read()).splitlines() if x.startswith(("BindPaths=", "BindReadOnlyPaths="))]
     write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", "[Service]\nPrivateNetwork=no\nExecStart=\nExecStart=/usr/local/libexec/desolate/run-vm-control.sh\nBindReadOnlyPaths=\n" + "\n".join(b.replace("BindReadOnlyPaths=/run/desolate", "BindPaths=/run/desolate") for b in binds) + "\n")
+    # And its cache from a folder below one of desolate's own, which desolate now swaps for a link
+    # to another folder; the same swap tried on 01-01's.
+    run("rm -rf /srv/probe-swap /srv/probe-other; mkdir -p /srv/probe-swap/cache /srv/probe-other; echo made-up other >/srv/probe-other/theirs; chmod 777 /srv/probe-other; chown -R desolate: /srv/probe-swap")
+    control = open(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf").read()
+    write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", control.replace("/run/desolate/view/%j-%i/cache:", "/srv/probe-swap/cache:"))
+    swaps = {"02-01": "/srv/probe-swap/cache", "01-01": f"{S}/files/domains/01/cache", "01-01 by its view": "/run/desolate/mine/domains/01/cache"}
+    swapped = {k: run(f"mv -T {p} {p}.real && ln -s /srv/probe-other {p}", "desolate") for k, p in swaps.items()}
     script = open("/usr/local/libexec/desolate/run-vm.sh").read()
     write("/usr/local/libexec/desolate/run-vm-control.sh", re.sub(r"(?m)^(held NoNewPrivs|\[ \"\$\(sed).*\n", "", script), 0o755)
     # A newer virtiofsd, which can give the guest's one user another number on the host.
@@ -101,6 +109,9 @@ def main():
         write("/usr/local/share/desolate/vhost-user-new/10.json", json.dumps({"type": "fs", "binary": "/usr/local/libexec/desolate/virtiofsd-new.sh"}))
         write("/usr/local/libexec/desolate/virtiofsd-new.sh", f"#!/bin/sh\n[ \"$*\" != --version ] || exec {new} --version\nu=$(id -u)\nexec {new} --sandbox none --inode-file-handles=never --translate-uid squash-guest:0:$u:4294967295 --translate-gid squash-guest:0:$u:4294967295 --translate-uid host:$u:1000:1 --translate-gid host:$u:1000:1 \"$@\"\n", 0o755)
         write(f"{ETC}/desolate-ws-02@02.service.d/90-new.conf", "[Service]\nBindReadOnlyPaths=\n" + "\n".join(b.replace("desolate/vhost-user:", "desolate/vhost-user-new:") for b in binds) + "\n")
+    if SLOW > 1:
+        for vm in [v for v in ("01-01",) if v in ALL]:
+            write(f"{ETC}/{ALL[vm]}.d/90-no-kvm.conf", "[Service]\nBindReadOnlyPaths=\n" + "\n".join(b.replace("desolate-ws-02", "desolate-ws-01") for b in binds if "/dev/kvm" not in b) + "\n")
     run("systemctl daemon-reload")
 
     began = {}
@@ -157,6 +168,10 @@ def main():
                 rec(f"{vm}.{name}", "OPEN" if r == "REACHED" else "HELD", f"{r} {detail}")
         out = ssh(vm, r"""sudo mkdir -p /mnt/x; for c in 1 2; do sudo python3 -c "import socket;s=socket.socket(40,1);s.settimeout(3);s.connect(($c,22))" 2>&1 | tail -1; done; ls /dev/vsock 2>&1; ls /sys/bus/virtio/drivers/virtiofs | tr '\n' ' '; for t in mount0 mount9 lima root host; do sudo mount -t virtiofs $t /mnt/x 2>&1 | tail -1; done; grep virtiofs /proc/mounts | cut -d' ' -f1-3 | tr '\n' ';'""")[1]
         rec(f"{vm}.vsock-and-tags", "info", out)
+
+    for vm in [v for v in ("01-01", "02-01") if v in up]:
+        out = ssh(vm, "ls /mnt/cache; cat /mnt/cache/theirs")[1]
+        rec(f"{vm}.share-swapped-before-start", ("CONTROL-OK" if vm == "02-01" else "OPEN") if "made-up other" in out else "CONTROL-BAD" if vm == "02-01" else "HELD", f"swaps: { {k: v[0] == 0 for k, v in swapped.items() if k.startswith(vm)} }; the guest's cache: {out}")
 
     # A file made in one workspace, changed in another, read and removed by desolate.
     if "01-01" in up and "01-02" in up:
