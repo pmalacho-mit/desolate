@@ -1,0 +1,10 @@
+[Unit]
+Description=desolate: empty the place of workspace VM %j-%i
+Conflicts=desolate-ws-%j@%i.service
+After=desolate-ws-%j@%i.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find /vm /out -mindepth 1 -delete
+User=dsl-%j%i
+PrivateNetwork=yes
+BindPaths=/srv/desolate/vm/%j-%i/state:/vm /srv/desolate/vm/%j-%i/out:/out

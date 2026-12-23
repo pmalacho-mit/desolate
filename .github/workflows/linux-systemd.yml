@@ -1,0 +1,100 @@
+name: linux-systemd
+#
+# Measures system units for desolate's VMs on Linux (probe/systemd/): who may start which, what
+# a unit may reach, and real VMs under them, each beside a control. Only a push to its own
+# branch runs it. Every value it uses is made up; it is given no secret, and a token that may
+# only read.
+on:
+  push:
+    branches: [mac/linux-systemd]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-systemd
+  cancel-in-progress: true
+
+env:
+  PROBE_OUT: ${{ github.workspace }}/probe-out
+
+jobs:
+  # No VM: the permission, the folders, a stand-in in a VM's place, owners, the way out.
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: sudo -E python3 -B probe/systemd/check.py install
+      - run: sudo -E python3 -B probe/systemd/check.py start
+        if: always()
+        timeout-minutes: 10
+      - run: sudo -E python3 -B probe/systemd/check.py folders
+        if: always()
+        timeout-minutes: 8
+      - run: sudo -E python3 -B probe/systemd/check.py inside
+        if: always()
+        timeout-minutes: 8
+      - run: sudo -E python3 -B probe/systemd/check.py owners
+        if: always()
+        timeout-minutes: 5
+      - run: sudo -E python3 -B probe/systemd/check.py way-out
+        if: always()
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: probe-out/, retention-days: 14 }
+
+  # The same on Ubuntu's own images: 24.04 with its stock kernel, and 26.04 with a newer systemd.
+  other-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: noble
+            url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+            sha: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+          - name: resolute
+            url: https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img
+            sha: 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ipxe-qemu genisoimage >/dev/null
+      - run: bash probe/systemd/other-host.sh ${{ matrix.name }} ${{ matrix.url }} ${{ matrix.sha }} install start folders inside owners way-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "other-host-${{ matrix.name }}", path: probe-out/, retention-days: 14 }
+
+  vms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf qemu-utils ipxe-qemu virtiofsd socat libcap-ng-dev libseccomp-dev pkg-config >/dev/null
+          curl -fsSL -o /tmp/lima.tgz https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-x86_64.tar.gz
+          echo "cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9  /tmp/lima.tgz" | sha256sum -c
+          sudo tar -C /usr/local -xzf /tmp/lima.tgz
+      - name: A newer virtiofsd, by sha256
+        run: |
+          curl -fsSL -o /tmp/v.tgz https://gitlab.com/virtio-fs/virtiofsd/-/archive/v1.15.0/virtiofsd-v1.15.0.tar.gz
+          echo "333bb121f38f1c8afd5b9eae16f4b5267a9d8d0c6b1f0281fc03a2027346764a  /tmp/v.tgz" | sha256sum -c
+          mkdir /tmp/v && tar -C /tmp/v -xzf /tmp/v.tgz && cd /tmp/v/virtiofsd-v1.15.0 && cargo build --release --locked -q
+          sudo install -D target/release/virtiofsd /usr/local/lib/desolate/virtiofsd-new
+        continue-on-error: true
+      - run: sudo -E python3 -B probe/systemd/check.py install
+      - run: sudo -E python3 -B probe/systemd/check.py vms
+        if: always()
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: vms, path: probe-out/, retention-days: 14 }

@@ -1,0 +1,12 @@
+// desolate's user may start and stop its VMs, by these names only: each has a unit file. (From
+// systemd 257 on a transient unit is asked for in the same words, but for its message: a name
+// here with no unit file would be anything at all, run as root.)
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "desolate") return;
+  var unit = String(action.lookup("unit")), verb = String(action.lookup("verb"));
+  if (/transient/.test(String(action.lookup("polkit.message")))) return polkit.Result.NO;
+  if (verb !== "start" && verb !== "stop") return polkit.Result.NO;
+  if (/^desolate-(ws|wipe)-(@DOMAINS@)@(@VMS@)\.service$/.test(unit) || unit === "desolate-root.service")
+    return polkit.Result.YES;
+  return polkit.Result.NO;
+});
