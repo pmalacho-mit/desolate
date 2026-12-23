@@ -10,14 +10,14 @@ qemu-img create -q -f qcow2 -b base.img -F qcow2 disk.img 30G
 ssh-keygen -q -t ed25519 -N '' -f key
 cat >user-data <<UD
 #cloud-config
-users: [{name: admin, sudo: 'ALL=(ALL) NOPASSWD:ALL', shell: /bin/bash, ssh_authorized_keys: ['$(cat key.pub)']}]
+users: [{name: probe, sudo: 'ALL=(ALL) NOPASSWD:ALL', shell: /bin/bash, ssh_authorized_keys: ['$(cat key.pub)']}]
 UD
 echo 'instance-id: probe' >meta-data
 genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data
 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 10G -display none -serial file:"$OUT/console-$NAME.log" -daemonize \
   -drive file=disk.img,if=virtio -drive file=seed.iso,if=virtio,format=raw,readonly=on \
   -nic user,model=virtio,hostfwd=tcp:127.0.0.1:2222-:22
-S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 admin@127.0.0.1"
+S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 probe@127.0.0.1"
 for _ in $(seq 60); do $S true 2>/dev/null && break; sleep 3; done
 $S 'cloud-init status --wait' || true
 tar -C "$HERE" -cz . | $S 'mkdir -p probe && tar -C probe -xz' || exit 1

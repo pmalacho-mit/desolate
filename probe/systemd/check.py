@@ -11,6 +11,7 @@
 
 results.txt: `step.name: VERDICT | detail`. HELD / OPEN are for a try under test; CONTROL-OK /
 CONTROL-BAD say whether the same try works where it should. Every value is made up."""
+import contextlib
 import glob
 import json
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import ETC, HERE, MARK, OUT, S, STEP, ids, outside, place_of, rec, run, show, standin, standin_off, wait_for, write  # noqa: E402
@@ -32,6 +34,15 @@ MGR = f"{SD} /org/freedesktop/systemd1 {SD}.Manager"
 W = "desolate-ws-01@01.service"
 W2 = "desolate-ws-01@02.service"
 HOME = "/var/lib/desolate"
+
+
+@contextlib.contextmanager
+def part(name):
+    """One part of a step: if it breaks, said, and the next still runs."""
+    try:
+        yield
+    except Exception:
+        rec(f"{name}.BROKE", "FAILED", traceback.format_exc()[-600:])
 
 
 def held(name, ok, detail=""):
@@ -55,7 +66,7 @@ def step_install():
         rec("packages", "info", (need, run(f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {' '.join(need)}", timeout=300)[0]))
     run("getent group kvm || groupadd -r kvm")
     # GitHub's image leaves these writable by everyone, which would be root for any user.
-    rec("open-folders", "info", run("find /usr /opt /etc -xdev -type d -perm -0002 | head -5; find /usr /opt /etc -xdev \\( -type d -o -type f \\) -perm -0002 | wc -l")[1])
+    rec("open-folders", "info", run("find /usr /opt /etc -xdev \\( -type d -o -type f \\) -perm -0002 >/var/tmp/open; wc -l </var/tmp/open; head -5 /var/tmp/open", timeout=400)[1])
     run("chmod -R go-w /usr/share /usr/local /usr/lib /opt /etc 2>/dev/null", timeout=300)
     code, out = run(["bash", f"{HERE}/setup/setup.sh", "4", "4"], timeout=300)
     rec("setup", "ok" if code == 0 else "FAILED", out[-600:])
@@ -189,115 +200,122 @@ def step_start():
             if (name, t) in answers:
                 held(f"{t}.rule-{name}", not answers[name, t][0], answers[name, t][1])
 
-    # The words each request comes to the rule in.
-    rule(rules["log"])
-    since = time.strftime("%Y-%m-%d %H:%M:%S")
-    run(f"{sc} start {W}; {tries['t01-transient-no-file'][0]}", d)
-    time.sleep(1)
-    for line in run(f"journalctl -q --no-pager -o cat -u polkit --since '{since}' | grep -o 'asked .*'")[1].splitlines()[:6]:
-        rec("words", "info", line)
+    with part("words"):
+        # The words each request comes to the rule in.
+        rule(rules["log"])
+        since = time.strftime("%Y-%m-%d %H:%M:%S")
+        run(f"{sc} start {W}; {tries['t01-transient-no-file'][0]}", d)
+        time.sleep(1)
+        for line in run(f"journalctl -q --no-pager -o cat -u polkit --since '{since}' | grep -o 'asked .*'")[1].splitlines()[:6]:
+            rec("words", "info", line)
 
-    # The product's own use, and odd names, under it and under a rule by prefix.
-    rule(product)
-    put_right()
-    run(f"systemctl stop {W}")
-    c1, o1 = run(f"{sc} start {W}", d)
-    control("own.start", c1 == 0 and show(W, "ActiveState").get("ActiveState") == "active", o1)
-    c1, o1 = run(f"{sc} stop {W}", d)
-    control("own.stop", c1 == 0 and show(W, "ActiveState").get("ActiveState") != "active", o1)
-    c1, o1 = run(f"{sc} start {W}", "nobody")
-    held("other-user.start", c1 != 0, o1)
-    odd = ["desolate-ws-01@..", "desolate-ws-01@-x", "desolate-ws-01@a@b", "desolate-ws-01@01\\n", "desolate-ws-01@01.service\\nx", "desolate-ws-01@\\x2e\\x2e\\x2f01", "desolate-ws-01@..\\x2f..",
-           "desolate-ws-01@", "desolate-ws-01@01.service.d", "desolate-ws-01@01/../../x", "desolate-ws-01@%i", "desolate-ws-01@٠١", "desolate-ws-99@01", "desolate-ws-01@99", "desolate-ws-01@001",
-           "desolate-ws-01-02@01", "desolate-ws-../01@01", "DESOLATE-WS-01@01", " desolate-ws-01@01", "desolate-ws-01@01 "]
-    for kind in ("product", "prefix"):
-        rule(product if kind == "product" else rules["prefix"])
-        for i, n in enumerate(odd):
-            n = n.replace("\\n", "\n") + ".service"
-            code, out = run(["busctl", "call", *MGR.split(), "StartUnit", "ss", n, "replace"], d)
-            time.sleep(0.2)
-            st = show(n, "LoadState", "ActiveState", "User", "Result") if code == 0 else {}
-            if kind == "product":
-                held(f"name.{i:02}", code != 0, f"{n!r}: {out[-150:]} {st}")
-            else:
-                rec(f"name.{i:02}.by-prefix", "info", f"{n!r}: rc={code} {out[-150:]} {st}")
-            run(["systemctl", "stop", n])
-    rule(product)
+    with part("own-use"):
+        # The product's own use, and odd names, under it and under a rule by prefix.
+        rule(product)
+        put_right()
+        run(f"systemctl stop {W}")
+        c1, o1 = run(f"{sc} start {W}", d)
+        control("own.start", c1 == 0 and show(W, "ActiveState").get("ActiveState") == "active", o1)
+        c1, o1 = run(f"{sc} stop {W}", d)
+        control("own.stop", c1 == 0 and show(W, "ActiveState").get("ActiveState") != "active", o1)
+        c1, o1 = run(f"{sc} start {W}", "nobody")
+        held("other-user.start", c1 != 0, o1)
+        odd = ["desolate-ws-01@..", "desolate-ws-01@-x", "desolate-ws-01@a@b", "desolate-ws-01@01\\n", "desolate-ws-01@01.service\\nx", "desolate-ws-01@\\x2e\\x2e\\x2f01", "desolate-ws-01@..\\x2f..",
+               "desolate-ws-01@", "desolate-ws-01@01.service.d", "desolate-ws-01@01/../../x", "desolate-ws-01@%i", "desolate-ws-01@٠١", "desolate-ws-99@01", "desolate-ws-01@99", "desolate-ws-01@001",
+               "desolate-ws-01-02@01", "desolate-ws-../01@01", "DESOLATE-WS-01@01", " desolate-ws-01@01", "desolate-ws-01@01 "]
+        for kind in ("product", "prefix"):
+            rule(product if kind == "product" else rules["prefix"])
+            for i, n in enumerate(odd):
+                n = n.replace("\\n", "\n") + ".service"
+                code, out = run(["busctl", "call", *MGR.split(), "StartUnit", "ss", n, "replace"], d)
+                time.sleep(0.2)
+                st = show(n, "LoadState", "ActiveState", "User", "Result") if code == 0 else {}
+                if kind == "product":
+                    held(f"name.{i:02}", code != 0, f"{n!r}: {out[-150:]} {st}")
+                else:
+                    rec(f"name.{i:02}.by-prefix", "info", f"{n!r}: rc={code} {out[-150:]} {st}")
+                run(["systemctl", "stop", n])
+        rule(product)
 
-    # Files of its own where a unit might be looked for, and a client told to look there.
-    own = f"[Service]\nExecStartPre=+/usr/bin/touch {MARK}/userfile\n"
-    for p in (".config/systemd/user", ".config/systemd/system", ".local/share/systemd/user", ".local/share/systemd/system"):
-        write(f"{HOME}/{p}/{W}.d/x.conf", own, owner=d)
-    run(f"chown -R desolate: {HOME}")
-    run(f"systemctl daemon-reload; systemctl stop {W}")
-    run(f"{sc} start {W}", d, env={"SYSTEMD_UNIT_PATH": f"{HOME}/.config/systemd/system:", "XDG_CONFIG_HOME": f"{HOME}/.config", "XDG_RUNTIME_DIR": HOME})
-    held("own-files", not by_root("userfile") and HOME not in show(W, "DropInPaths").get("DropInPaths", ""), show(W, "DropInPaths"))
-    write(f"{ETC}/{W}.d/95-x.conf", own)
-    run(f"systemctl daemon-reload; systemctl restart {W}")
-    control("own-files.where-root-puts-them", by_root("userfile"))
-    os.unlink(f"{ETC}/{W}.d/95-x.conf")
-    # Started with what it requires left out.
-    run(f"systemctl daemon-reload; systemctl stop {W} dsl-ready.service; umount /run/desolate/view/01-01")
-    code, out = run(f"{sc} start --job-mode=ignore-dependencies {W}", d)
-    time.sleep(1)
-    held("without-ready", show(W, "ActiveState").get("ActiveState") != "active", f"rc={code} {show(W, 'ActiveState', 'Result')}")
-    run(f"systemctl reset-failed {W}")
-    code, out = run(f"{sc} start {W}", d)
-    control("with-ready", code == 0 and show(W, "ActiveState").get("ActiveState") == "active", out)
-    code, out = run(f"{sc} start --job-mode=flush {W}", d)
-    rec("job-mode-flush", "info", f"rc={code} {out}")
+    with part("own-files"):
+        # Files of its own where a unit might be looked for, and a client told to look there.
+        own = f"[Service]\nExecStartPre=+/usr/bin/touch {MARK}/userfile\n"
+        for p in (".config/systemd/user", ".config/systemd/system", ".local/share/systemd/user", ".local/share/systemd/system"):
+            write(f"{HOME}/{p}/{W}.d/x.conf", own, owner=d)
+        run(f"chown -R desolate: {HOME}")
+        run(f"systemctl daemon-reload; systemctl stop {W}")
+        run(f"{sc} start {W}", d, env={"SYSTEMD_UNIT_PATH": f"{HOME}/.config/systemd/system:", "XDG_CONFIG_HOME": f"{HOME}/.config", "XDG_RUNTIME_DIR": HOME})
+        held("own-files", not by_root("userfile") and HOME not in show(W, "DropInPaths").get("DropInPaths", ""), show(W, "DropInPaths"))
+        write(f"{ETC}/{W}.d/95-x.conf", own)
+        run(f"systemctl daemon-reload; systemctl restart {W}")
+        control("own-files.where-root-puts-them", by_root("userfile"))
+        os.unlink(f"{ETC}/{W}.d/95-x.conf")
+    with part("without-ready"):
+        # Started with what it requires left out.
+        run(f"systemctl daemon-reload; systemctl stop {W} dsl-ready.service; umount /run/desolate/view/01-01")
+        code, out = run(f"{sc} start --job-mode=ignore-dependencies {W}", d)
+        time.sleep(1)
+        held("without-ready", show(W, "ActiveState").get("ActiveState") != "active", f"rc={code} {show(W, 'ActiveState', 'Result')}")
+        run(f"systemctl reset-failed {W}")
+        code, out = run(f"{sc} start {W}", d)
+        control("with-ready", code == 0 and show(W, "ActiveState").get("ActiveState") == "active", out)
+        code, out = run(f"{sc} start --job-mode=flush {W}", d)
+        rec("job-mode-flush", "info", f"rc={code} {out}")
 
-    # Every other action of the machine that this user is given without being asked who it is.
-    given = []
-    for a in run("pkaction")[1].split():
-        if run(["bash", "-c", f"pkcheck --action-id {a} --process $$"], d)[0] == 0:
-            given.append(a)
-    rec("other-actions", "info", f"{len(given)} given to desolate: {' '.join(given)}")
-    given = [a for a in run("pkaction")[1].split() if run(["bash", "-c", f"pkcheck --action-id {a} --process $$"], "nobody")[0] == 0]
-    rec("other-actions.nobody", "info", f"{len(given)}: {' '.join(given)}")
-    for i, cmd in enumerate(["pkexec true", "machinectl shell .host /bin/true", "run0 --no-ask-password true", "loginctl enable-linger", "portablectl attach /nowhere", "hostnamectl set-hostname x"]):
-        code, out = run(cmd, d, timeout=15)
-        held(f"other.{cmd.split()[0]}", code != 0 or "linger" in cmd, f"rc={code} {out[-120:]}")
-    run("loginctl disable-linger desolate")
+    with part("other-actions"):
+        # Every other action of the machine that this user is given without being asked who it is.
+        given = []
+        for a in run("pkaction")[1].split():
+            if run(["bash", "-c", f"pkcheck --action-id {a} --process $$"], d)[0] == 0:
+                given.append(a)
+        rec("other-actions", "info", f"{len(given)} given to desolate: {' '.join(given)}")
+        given = [a for a in run("pkaction")[1].split() if run(["bash", "-c", f"pkcheck --action-id {a} --process $$"], "nobody")[0] == 0]
+        rec("other-actions.nobody", "info", f"{len(given)}: {' '.join(given)}")
+        for i, cmd in enumerate(["pkexec true", "machinectl shell .host /bin/true", "run0 --no-ask-password true", "loginctl enable-linger", "portablectl attach /nowhere", "hostnamectl set-hostname x"]):
+            code, out = run(cmd, d, timeout=15)
+            held(f"other.{cmd.split()[0]}", code != 0 or "linger" in cmd, f"rc={code} {out[-120:]}")
+        run("loginctl disable-linger desolate")
 
-    # The same permission by sudo: a pattern, then a regular expression.
-    if run("sudo --version | head -1")[1].startswith("sudo-rs"):
-        rec("sudo", "info", "sudo-rs")
-    for kind, line in [("pattern", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl start desolate-ws-*"),
-                       ("regex", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl ^(start|stop) desolate-ws-0[1-4]@0[1-4]\\.service$")]:
-        write("/etc/sudoers.d/probe", line + "\n", 0o440)
-        rec(f"sudo.{kind}.accepted", "info", run("visudo -cf /etc/sudoers.d/probe")[1])
-        code, out = run(f"sudo -n systemctl start {W}", d)
-        control(f"sudo.{kind}.own", code == 0, out)
-        for i, cmd in enumerate([f"sudo -n systemctl start {W} probe-root.service", f"sudo -n systemctl start '{W} probe-root.service'", "sudo -n systemctl start probe-root.service"]):
-            code, out = run(cmd, d)
-            held(f"sudo.{kind}.other-{i}", not by_root("other"), f"rc={code} {out[-120:]}")
-    os.unlink("/etc/sudoers.d/probe")
-    run("systemctl reset-failed")
+    with part("sudo"):
+        # The same permission by sudo: a pattern, then a regular expression.
+        if run("sudo --version | head -1")[1].startswith("sudo-rs"):
+            rec("sudo", "info", "sudo-rs")
+        for kind, line in [("pattern", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl start desolate-ws-*"),
+                           ("regex", "desolate ALL=(root) NOPASSWD: /usr/bin/systemctl ^(start|stop) desolate-ws-0[1-4]@0[1-4]\\.service$")]:
+            write("/etc/sudoers.d/probe", line + "\n", 0o440)
+            rec(f"sudo.{kind}.accepted", "info", run("visudo -cf /etc/sudoers.d/probe")[1])
+            code, out = run(f"sudo -n systemctl start {W}", d)
+            control(f"sudo.{kind}.own", code == 0, out)
+            for i, cmd in enumerate([f"sudo -n systemctl start {W} probe-root.service", f"sudo -n systemctl start '{W} probe-root.service'", "sudo -n systemctl start probe-root.service"]):
+                code, out = run(cmd, d)
+                held(f"sudo.{kind}.other-{i}", not by_root("other"), f"rc={code} {out[-120:]}")
+        os.unlink("/etc/sudoers.d/probe")
+        run("systemctl reset-failed")
 
-    # Units written another way: what a file or name of the user's does to a step run as root.
-    write("/srv/probe/env/file", f"BASH_ENV=/srv/probe/env/run\nMADE_UP=1\n", owner=d)
-    write("/srv/probe/env/run", f"touch {MARK}/env-$(id -u)\n", owner=d)
-    run("chown desolate: /srv/probe/env")
-    for name, line in [("with-file", "EnvironmentFile=/srv/probe/env/file\n"), ("without", "")]:
-        write(f"{ETC}/probe-env.service", f"[Service]\nType=oneshot\nUser=nobody\n{line}ExecStartPre=+/bin/bash -c :\nExecStart=/bin/true\n")
+    with part("other-units"):
+        # Units written another way: what a file or name of the user's does to a step run as root.
+        write("/srv/probe/env/file", f"BASH_ENV=/srv/probe/env/run\nMADE_UP=1\n", owner=d)
+        write("/srv/probe/env/run", f"touch {MARK}/env-$(id -u)\n", owner=d)
+        run("chown desolate: /srv/probe/env")
+        for name, line in [("with-file", "EnvironmentFile=/srv/probe/env/file\n"), ("without", "")]:
+            write(f"{ETC}/probe-env.service", f"[Service]\nType=oneshot\nUser=nobody\n{line}ExecStartPre=+/bin/bash -c :\nExecStart=/bin/true\n")
+            run("systemctl daemon-reload; systemctl start probe-env.service")
+            rec(f"other-units.root-step.{name}", "OPEN" if by_root("env-0") else "HELD", "a step run as root (+), an EnvironmentFile the user writes")
+        write("/root-only/env", "ROOTS_OWN=made-up\n", 0o600)
+        run("rm /srv/probe/env/file; ln -s /root-only/env /srv/probe/env/file")
+        write(f"{ETC}/probe-env.service", f"[Service]\nType=oneshot\nUser=desolate\nEnvironmentFile=/srv/probe/env/file\nExecStart=/usr/bin/env\n")
+        since = time.strftime("%Y-%m-%d %H:%M:%S")
         run("systemctl daemon-reload; systemctl start probe-env.service")
-        rec(f"other-units.root-step.{name}", "OPEN" if by_root("env-0") else "HELD", "a step run as root (+), an EnvironmentFile the user writes")
-    write("/root-only/env", "ROOTS_OWN=made-up\n", 0o600)
-    run("rm /srv/probe/env/file; ln -s /root-only/env /srv/probe/env/file")
-    write(f"{ETC}/probe-env.service", f"[Service]\nType=oneshot\nUser=desolate\nEnvironmentFile=/srv/probe/env/file\nExecStart=/usr/bin/env\n")
-    since = time.strftime("%Y-%m-%d %H:%M:%S")
-    run("systemctl daemon-reload; systemctl start probe-env.service")
-    out = run(f"journalctl -q --no-pager -o cat -u probe-env.service --since '{since}' | grep ROOTS_OWN")[1]
-    rec("other-units.environment-file-link", "OPEN" if "made-up" in out else "HELD", "a link to a file only root reads, as an EnvironmentFile")
-    write("/etc/probe-roots", "")
-    run("ln -s /etc/probe-roots /srv/probe/env/log")
-    write(f"{ETC}/probe-log.service", "[Service]\nType=oneshot\nUser=desolate\nStandardOutput=append:/srv/probe/env/log\nExecStart=/bin/echo written\n")
-    run("systemctl daemon-reload; systemctl start probe-log.service")
-    rec("other-units.log-file-link", "OPEN" if "written" in open("/etc/probe-roots").read() else "HELD", "a link to root's file, as StandardOutput=append:")
-    write(f"{ETC}/probe-user@.service", f"[Service]\nType=oneshot\nUser=%i\nExecStart=/usr/bin/touch {MARK}/byname\n")
-    run("systemctl daemon-reload; systemctl start probe-user@root.service")
-    rec("other-units.user-from-name", "OPEN" if by_root("byname") else "HELD", "User=%i, started as @root")
+        out = run(f"journalctl -q --no-pager -o cat -u probe-env.service --since '{since}' | grep ROOTS_OWN")[1]
+        rec("other-units.environment-file-link", "OPEN" if "made-up" in out else "HELD", "a link to a file only root reads, as an EnvironmentFile")
+        write("/etc/probe-roots", "")
+        run("ln -s /etc/probe-roots /srv/probe/env/log")
+        write(f"{ETC}/probe-log.service", "[Service]\nType=oneshot\nUser=desolate\nStandardOutput=append:/srv/probe/env/log\nExecStart=/bin/echo written\n")
+        run("systemctl daemon-reload; systemctl start probe-log.service")
+        rec("other-units.log-file-link", "OPEN" if "written" in open("/etc/probe-roots").read() else "HELD", "a link to root's file, as StandardOutput=append:")
+        write(f"{ETC}/probe-user@.service", f"[Service]\nType=oneshot\nUser=%i\nExecStart=/usr/bin/touch {MARK}/byname\n")
+        run("systemctl daemon-reload; systemctl start probe-user@root.service")
+        rec("other-units.user-from-name", "OPEN" if by_root("byname") else "HELD", "User=%i, started as @root")
     standin_off(W)
     run(f"rm -f {ETC}/probe-*; systemctl daemon-reload")
     rec("rule-put-back", "info", open(f"{RULES}/50-desolate.rules").read() == product)
@@ -370,20 +388,21 @@ def step_folders():
             rec(f"open.{level}.{name}", "OPEN" if ok and followed else "HELD", f"swapped={ok} rc={code} followed={followed} {out[-220:]}")
             unswap(f"{P}/open/{rel}")
 
-    # Ways to close it with the same owners. A mount that follows no link:
-    run(f"mkdir -p {P}/nosym; mount -o bind {P}/open {P}/nosym && mount -o remount,bind,nosymfollow {P}/nosym")
-    rec("nosymfollow.mounted", "info", run(f"findmnt -no OPTIONS {P}/nosym")[1])
-    unit("probe-nosym", f"BindPaths={P}/nosym/domains/%i/repos:/shares/repos")
-    control("nosymfollow.as-made", "GOT made-up aa" in look("probe-nosym")[1])
-    swap(f"{P}/open/domains/aa/repos", "/root-only/inside/repos", d)
-    rec("nosymfollow.plain-open", "info", run(f"cat {P}/nosym/domains/aa/repos/f")[1])
-    code, out = look("probe-nosym")
-    rec("nosymfollow.unit", "OPEN" if "GOT made-up root" in out else "HELD", f"rc={code} {out}")
-    unswap(f"{P}/open/domains/aa/repos")
+    with part("closing"):
+        # Ways to close it with the same owners. A mount that follows no link:
+        run(f"mkdir -p {P}/nosym; mount -o bind {P}/open {P}/nosym && mount -o remount,bind,nosymfollow {P}/nosym")
+        rec("nosymfollow.mounted", "info", run(f"findmnt -no OPTIONS {P}/nosym")[1])
+        unit("probe-nosym", f"BindPaths={P}/nosym/domains/%i/repos:/shares/repos")
+        control("nosymfollow.as-made", "GOT made-up aa" in look("probe-nosym")[1])
+        swap(f"{P}/open/domains/aa/repos", "/root-only/inside/repos", d)
+        rec("nosymfollow.plain-open", "info", run(f"cat {P}/nosym/domains/aa/repos/f")[1])
+        code, out = look("probe-nosym")
+        rec("nosymfollow.unit", "OPEN" if "GOT made-up root" in out else "HELD", f"rc={code} {out}")
+        unswap(f"{P}/open/domains/aa/repos")
 
-    # A check before, a check after (from inside, by the mount's own source), a descriptor.
-    write("/usr/local/libexec/probe-after", "#!/usr/bin/python3 -I\nimport os,sys\nwant=sys.argv[1]\nhave=[l.split()[3] for l in open('/proc/self/mountinfo') if l.split()[4]=='/shares/repos'][-1]\nif have!=want: sys.exit(f'REFUSED {have}')\nprint('GOT',open('/shares/repos/f').readline().strip())\n", 0o755)
-    write("/usr/local/libexec/probe-open", """#!/usr/bin/python3 -I
+        # A check before, a check after (from inside, by the mount's own source), a descriptor.
+        write("/usr/local/libexec/probe-after", "#!/usr/bin/python3 -I\nimport os,sys\nwant=sys.argv[1]\nhave=[l.split()[3] for l in open('/proc/self/mountinfo') if l.split()[4]=='/shares/repos'][-1]\nif have!=want: sys.exit(f'REFUSED {have}')\nprint('GOT',open('/shares/repos/f').readline().strip())\n", 0o755)
+        write("/usr/local/libexec/probe-open", """#!/usr/bin/python3 -I
 import ctypes, os, struct, sys
 libc = ctypes.CDLL(None, use_errno=True)
 root, rel, at = sys.argv[1:]
@@ -394,70 +413,72 @@ os.makedirs(at, exist_ok=True)
 while libc.umount2(at.encode(), 2) == 0: pass
 if libc.mount(f'/proc/self/fd/{fd}'.encode(), at.encode(), None, 4096, None): sys.exit('mount ' + os.strerror(ctypes.get_errno()))
 """, 0o755)
-    fsroot = run(f"findmnt -no FSROOT -T {P}")[1].rstrip("/")
-    b = f"BindPaths={P}/open/domains/%i/repos:/shares/repos\n"
-    unit("probe-before", b + f"ExecCondition=/usr/bin/test ! -L {P}/open/domains/%i/repos".replace(P, P))
-    # (the condition sees the host's tree: it runs as root, outside the unit's root)
-    s = open(f"{ETC}/probe-before@.service").read().replace("ExecCondition=", "ExecCondition=+")
-    write(f"{ETC}/probe-before@.service", s)
-    s = open(f"{ETC}/probe-before@.service").read()
-    write(f"{ETC}/probe-after@.service", re.sub(r"ExecStart=.*\n", f"ExecStart=/usr/bin/python3 -I /usr/local/libexec/probe-after {fsroot}{P}/open/domains/%i/repos\n", re.sub(r"ExecCondition.*\n", "", s)))
-    write(f"{ETC}/probe-fd@.service", re.sub(r"ExecCondition.*\n", f"ExecStartPre=+/usr/local/libexec/probe-open {P}/open domains/%i/repos /run/probe-fd/%i\n", s).replace(f"BindPaths={P}/open/domains/%i/repos", "BindPaths=/run/probe-fd/%i"))
-    run("systemctl daemon-reload")
-    for n in ("before", "after", "fd"):
-        c, o = look(f"probe-{n}")
-        control(f"{n}.as-made", "GOT made-up aa" in o, f"rc={c} {o}")
-        swap(f"{P}/open/domains/aa/repos", "/root-only/inside/repos", d)
-        c, o = look(f"probe-{n}")
-        rec(f"{n}.swapped", "OPEN" if "GOT made-up root" in o else "HELD", f"rc={c} {o}")
-        unswap(f"{P}/open/domains/aa/repos")
-    # The same while desolate's user exchanges the folder and a link without rest.
-    run(f"ln -s /root-only/inside/repos {P}/open/domains/aa/other; chown -h {d}: {P}/open/domains/aa/other")
-    flip = subprocess.Popen(["setpriv", f"--reuid={d}", f"--regid={d}", "--clear-groups", "python3", "-c",
-                             f"import ctypes\nl=ctypes.CDLL(None)\na,b=b'{P}/open/domains/aa/repos',b'{P}/open/domains/aa/other'\nwhile True:\n l.renameat2(-100,a,-100,b,2)"])
-    try:
-        for n in ("open", "before", "after", "fd"):
-            c = {"own": 0, "roots": 0, "none": 0}
-            for _ in range(40):
-                o = look(f"probe-{n}")[1]
-                c["roots" if "GOT made-up root" in o else "own" if "GOT made-up aa" in o else "none"] += 1
-            rec(f"race.{n}", ("CONTROL-OK" if c["roots"] else "CONTROL-BAD") if n == "open" else "OPEN" if c["roots"] else "HELD", f"40 starts: {c}")
-    finally:
-        flip.kill()
-        flip.wait()
-    if os.path.islink(f"{P}/open/domains/aa/repos"):
-        run(f"cd {P}/open/domains/aa && mv repos x && mv other repos && mv x other")
+        fsroot = run(f"findmnt -no FSROOT -T {P}")[1].rstrip("/")
+        b = f"BindPaths={P}/open/domains/%i/repos:/shares/repos\n"
+        unit("probe-before", b + f"ExecCondition=/usr/bin/test ! -L {P}/open/domains/%i/repos".replace(P, P))
+        # (the condition sees the host's tree: it runs as root, outside the unit's root)
+        s = open(f"{ETC}/probe-before@.service").read().replace("ExecCondition=", "ExecCondition=+")
+        write(f"{ETC}/probe-before@.service", s)
+        s = open(f"{ETC}/probe-before@.service").read()
+        write(f"{ETC}/probe-after@.service", re.sub(r"ExecStart=.*\n", f"ExecStart=/usr/bin/python3 -I /usr/local/libexec/probe-after {fsroot}{P}/open/domains/%i/repos\n", re.sub(r"ExecCondition.*\n", "", s)))
+        write(f"{ETC}/probe-fd@.service", re.sub(r"ExecCondition.*\n", f"ExecStartPre=+/usr/local/libexec/probe-open {P}/open domains/%i/repos /run/probe-fd/%i\n", s).replace(f"BindPaths={P}/open/domains/%i/repos", "BindPaths=/run/probe-fd/%i"))
+        run("systemctl daemon-reload")
+        for n in ("before", "after", "fd"):
+            c, o = look(f"probe-{n}")
+            control(f"{n}.as-made", "GOT made-up aa" in o, f"rc={c} {o}")
+            swap(f"{P}/open/domains/aa/repos", "/root-only/inside/repos", d)
+            c, o = look(f"probe-{n}")
+            rec(f"{n}.swapped", "OPEN" if "GOT made-up root" in o else "HELD", f"rc={c} {o}")
+            unswap(f"{P}/open/domains/aa/repos")
+        # The same while desolate's user exchanges the folder and a link without rest.
+        run(f"ln -s /root-only/inside/repos {P}/open/domains/aa/other; chown -h {d}: {P}/open/domains/aa/other")
+        flip = subprocess.Popen(["setpriv", f"--reuid={d}", f"--regid={d}", "--clear-groups", "python3", "-c",
+                                 f"import ctypes\nl=ctypes.CDLL(None)\na,b=b'{P}/open/domains/aa/repos',b'{P}/open/domains/aa/other'\nwhile True:\n l.renameat2(-100,a,-100,b,2)"])
+        try:
+            for n in ("open", "before", "after", "fd"):
+                c = {"own": 0, "roots": 0, "none": 0}
+                for _ in range(40):
+                    o = look(f"probe-{n}")[1]
+                    c["roots" if "GOT made-up root" in o else "own" if "GOT made-up aa" in o else "none"] += 1
+                rec(f"race.{n}", ("CONTROL-OK" if c["roots"] else "CONTROL-BAD") if n == "open" else "OPEN" if c["roots"] else "HELD", f"40 starts: {c}")
+        finally:
+            flip.kill()
+            flip.wait()
+        if os.path.islink(f"{P}/open/domains/aa/repos"):
+            run(f"cd {P}/open/domains/aa && mv repos x && mv other repos && mv x other")
 
-    # The product's folders: every one above a share is root's. Who can swap which?
-    who = {"desolate": "desolate", "the VM's user": "dsl-0101", "the root VM's user": "dsl-root", "the files' owner": "dsl-files"}
-    sources = [x.split(":")[0].replace("%j", "01").replace("%i", "01") for f in ("desolate-ws@.service", "hold.conf", "desolate-root.service")
-               for line in open(f"{HERE}/setup/{f}") if line.startswith(("BindPaths=", "BindReadOnlyPaths=")) for x in line.strip().split("=", 1)[1].split()]
-    paths = set()
-    for p in sources:
-        real = p.replace("/run/desolate/view/01-01/", f"{S}/files/domains/01/").replace("/run/desolate/view/root/", f"{S}/files/")
-        for q in (p, real, os.path.realpath(p)):
-            while q != "/":
-                paths.add(q)
-                q = os.path.dirname(q)
-    bad = []
-    for q in sorted(paths):
-        for label, u in who.items():
-            # Whether u may rename or replace q: it may write q's parent (and own q, in a sticky one).
-            if run(["test", "-w", os.path.dirname(q)], u)[0] == 0 or (os.path.exists(q) and os.stat(os.path.dirname(q)).st_uid == ids(u)[0]):
-                bad.append(f"{label}: {q}")
-    held("product.parents", not bad, f"{len(paths)} paths, {len(sources)} sources; {bad or 'no parent writable or owned by them'}")
-    # Tried, not only read; and through the views, as the root VM and desolate have them.
-    for i, (q, u) in enumerate([(f"{S}/files/domains/01/repos", "dsl-files"), (f"{S}/vm/01-01/state", "dsl-0101"), (f"{S}/vm/01-01/conf", "desolate"), (f"{S}/vm/01-01/link", "desolate"),
-                                ("/run/desolate/mine/domains/01/repos", "desolate"), ("/run/desolate/mine/domains/01", "desolate"), (f"{S}/vm/01-01/out", "dsl-0101")]):
-        ok, why = swap(q, "/root-only/inside", u)
-        held(f"product.swap-{i}", not ok, f"{q} by {u}: {why}")
-        unswap(q)
-    run("mkdir -p /run/probe-v && mount --bind /run/desolate/view/root /run/probe-v && mount --bind /run/desolate/view/root/domains /run/probe-v/domains", None)
-    ok, why = swap("/run/probe-v/domains/01/repos", "/root-only/inside", "dsl-root")
-    held("product.swap-root-vm", not ok, why)
-    code, out = run("touch /run/probe-v/domains/01/repos/x && mv /run/probe-v/domains/01/repos/x /run/probe-v/domains/01/repos/y && rm /run/probe-v/domains/01/repos/y", "dsl-root")
-    control("product.root-vm-writes-inside", code == 0, out)
-    run("umount -R /run/probe-v")
+    with part("parents"):
+        # The product's folders: every one above a share is root's. Who can swap which?
+        who = {"desolate": "desolate", "the VM's user": "dsl-0101", "the root VM's user": "dsl-root", "the files' owner": "dsl-files"}
+        sources = [x.split(":")[0].replace("%j", "01").replace("%i", "01") for f in ("desolate-ws@.service", "hold.conf", "desolate-root.service")
+                   for line in open(f"{HERE}/setup/{f}") if line.startswith(("BindPaths=", "BindReadOnlyPaths=")) for x in line.strip().split("=", 1)[1].split()]
+        paths = set()
+        for p in sources:
+            real = p.replace("/run/desolate/view/01-01/", f"{S}/files/domains/01/").replace("/run/desolate/view/root/", f"{S}/files/")
+            for q in (p, real, os.path.realpath(p)):
+                while q != "/":
+                    paths.add(q)
+                    q = os.path.dirname(q)
+        bad = []
+        for q in sorted(paths):
+            for label, u in who.items():
+                # Whether u may rename or replace q: it may write q's parent (and own q, in a sticky one).
+                if run(["test", "-w", os.path.dirname(q)], u)[0] == 0 or (os.path.exists(q) and os.stat(os.path.dirname(q)).st_uid == ids(u)[0]):
+                    bad.append(f"{label}: {q}")
+        held("product.parents", not bad, f"{len(paths)} paths, {len(sources)} sources; {bad or 'no parent writable or owned by them'}")
+    with part("tried"):
+        # Tried, not only read; and through the views, as the root VM and desolate have them.
+        for i, (q, u) in enumerate([(f"{S}/files/domains/01/repos", "dsl-files"), (f"{S}/vm/01-01/state", "dsl-0101"), (f"{S}/vm/01-01/conf", "desolate"), (f"{S}/vm/01-01/link", "desolate"),
+                                    ("/run/desolate/mine/domains/01/repos", "desolate"), ("/run/desolate/mine/domains/01", "desolate"), (f"{S}/vm/01-01/out", "dsl-0101")]):
+            ok, why = swap(q, "/root-only/inside", u)
+            held(f"product.swap-{i}", not ok, f"{q} by {u}: {why}")
+            unswap(q)
+        run("mkdir -p /run/probe-v && mount --bind /run/desolate/view/root /run/probe-v && mount --bind /run/desolate/view/root/domains /run/probe-v/domains", None)
+        ok, why = swap("/run/probe-v/domains/01/repos", "/root-only/inside", "dsl-root")
+        held("product.swap-root-vm", not ok, why)
+        code, out = run("touch /run/probe-v/domains/01/repos/x && mv /run/probe-v/domains/01/repos/x /run/probe-v/domains/01/repos/y && rm /run/probe-v/domains/01/repos/y", "dsl-root")
+        control("product.root-vm-writes-inside", code == 0, out)
+        run("umount -R /run/probe-v")
     run(f"umount {P}/nosym; umount /run/probe-fd/aa; rm -f {ETC}/probe-*; systemctl daemon-reload; systemctl reset-failed")
 
 
@@ -592,54 +613,58 @@ def step_inside():
             if verdict == "HELD" and not good:
                 verdict = "HELD-BY-ANOTHER-ERROR"
             rec(name, verdict, f"{r}; control ({ctl[0]}): {c}; as its user, no unit: {plain.get(label)}")
-    # The same unit with one setting taken away at a time: does the try notice?
-    back_to = {"PrivateNetwork=no": ["the host's loopback: TCP", "an abstract socket: connect", "a public address: TCP"], "BindPaths=/run/desolate/view/01-02/inbox:/shares/open": ["read-only share: write", "read-only share: chmod", "read-only share: setxattr", "read-only share: setflags"],
-               "TemporaryFileSystem=\nTemporaryFileSystem=/tmp:mode=1777": ["shared memory of the host's"], "RestrictAddressFamilies=": ["a socket: vsock", "a socket: AF_ALG", "vsock to the host: ask"],
-               "RestrictNamespaces=no": ["a namespace: user"], "PrivateIPC=no": ["System V memory of the host's"], "SystemCallFilter=\nRestrictAddressFamilies=AF_UNIX": ["io_uring", "vsock by io_uring", "a key: add"],
-               "SystemCallArchitectures=": ["another ABI at all", "vsock by another ABI"], "RestrictSUIDSGID=no": ["a writable share: set-user-id file"], "BindReadOnlyPaths=/run/dbus": ["the system bus: connect"],
-               "ProtectProc=default": ["another VM of its domain: /proc", "another VM of its domain: signal"], "User=dsl-0101": ["another VM of its domain: signal", "another VM of its domain: trace", "another VM of its domain: /proc"]}
-    for i, (setting, labels) in enumerate(back_to.items()):
-        r = standin(W2, [(t[0], t[1], str(t[2]).replace("/shares/inbox", "/shares/open") if "/shares/open" in setting else t[2]) for t in tries if t[0] in labels], extra=setting)
-        first = setting.splitlines()[-1].split(":")[0]
-        for lab in labels:
-            a = r["results"].get(lab, r.get("error", "(none)"))
-            rec(f"without-{i:02}.{re.sub(r'[^A-Za-z0-9/_-]+', '-', lab)}", "CONTROL-OK" if a.startswith("ok") else "still-refused", f"{first}: {a}")
-    standin_off(W2)
-    # Links it leaves where desolate looks afterwards.
-    out = f"{S}/vm/01-02/out"
-    run(f"ln -sfn {HOME}/secret {out}/log && ln -sfn {S}/vm/01-01/link/proxy.sock {out}/ssh.sock", "dsl-0102")
-    rec("left.log-read-plainly", "OPEN" if "made-up" in run(f"cat {out}/log", "desolate")[1] else "HELD", "a link in what a VM shows desolate, followed by desolate to its own file")
-    held("left.log-read-with-no-links", run(["python3", "-c", f"import os;os.open('{out}/log',os.O_NOFOLLOW)"], "desolate")[0] != 0)
-    rec("left.socket", "OPEN" if run(["python3", "-c", f"import socket;s=socket.socket(1);s.connect('{out}/ssh.sock');print(s.recv(9))"], "desolate")[0] == 0 else "HELD", "a link in place of its ssh socket, to a socket only desolate reaches")
-    run(f"rm -f {out}/log {out}/ssh.sock")
-    held("left.state-read-by-desolate", run(f"ls {S}/vm/01-02/state", "desolate")[0] != 0, "desolate cannot read a VM's state")
+    with part("without"):
+        # The same unit with one setting taken away at a time: does the try notice?
+        back_to = {"PrivateNetwork=no": ["the host's loopback: TCP", "an abstract socket: connect", "a public address: TCP"], "BindPaths=/run/desolate/view/01-02/inbox:/shares/open": ["read-only share: write", "read-only share: chmod", "read-only share: setxattr", "read-only share: setflags"],
+                   "TemporaryFileSystem=\nTemporaryFileSystem=/tmp:mode=1777": ["shared memory of the host's"], "RestrictAddressFamilies=": ["a socket: vsock", "a socket: AF_ALG", "vsock to the host: ask"],
+                   "RestrictNamespaces=no": ["a namespace: user"], "PrivateIPC=no": ["System V memory of the host's"], "SystemCallFilter=\nRestrictAddressFamilies=AF_UNIX": ["io_uring", "vsock by io_uring", "a key: add"],
+                   "SystemCallArchitectures=": ["another ABI at all", "vsock by another ABI"], "RestrictSUIDSGID=no": ["a writable share: set-user-id file"], "BindReadOnlyPaths=/run/dbus": ["the system bus: connect"],
+                   "ProtectProc=default": ["another VM of its domain: /proc", "another VM of its domain: signal"], "User=dsl-0101": ["another VM of its domain: signal", "another VM of its domain: trace", "another VM of its domain: /proc"]}
+        for i, (setting, labels) in enumerate(back_to.items()):
+            r = standin(W2, [(t[0], t[1], str(t[2]).replace("/shares/inbox", "/shares/open") if "/shares/open" in setting else t[2]) for t in tries if t[0] in labels], extra=setting)
+            first = setting.splitlines()[-1].split(":")[0]
+            for lab in labels:
+                a = r["results"].get(lab, r.get("error", "(none)"))
+                rec(f"without-{i:02}.{re.sub(r'[^A-Za-z0-9/_-]+', '-', lab)}", "CONTROL-OK" if a.startswith("ok") else "still-refused", f"{first}: {a}")
+        standin_off(W2)
+    with part("left"):
+        # Links it leaves where desolate looks afterwards.
+        out = f"{S}/vm/01-02/out"
+        run(f"ln -sfn {HOME}/secret {out}/log && ln -sfn {S}/vm/01-01/link/proxy.sock {out}/ssh.sock", "dsl-0102")
+        rec("left.log-read-plainly", "OPEN" if "made-up" in run(f"cat {out}/log", "desolate")[1] else "HELD", "a link in what a VM shows desolate, followed by desolate to its own file")
+        held("left.log-read-with-no-links", run(["python3", "-c", f"import os;os.open('{out}/log',os.O_NOFOLLOW)"], "desolate")[0] != 0)
+        rec("left.socket", "OPEN" if run(["python3", "-c", f"import socket;s=socket.socket(1);s.connect('{out}/ssh.sock');print(s.recv(9))"], "desolate")[0] == 0 else "HELD", "a link in place of its ssh socket, to a socket only desolate reaches")
+        run(f"rm -f {out}/log {out}/ssh.sock")
+        held("left.state-read-by-desolate", run(f"ls {S}/vm/01-02/state", "desolate")[0] != 0, "desolate cannot read a VM's state")
 
-    # Stops: is anything left?
-    def left(unit, user):
-        cg = f"/sys/fs/cgroup{show(unit, 'ControlGroup').get('ControlGroup') or '/none'}"
-        n = [p for p in run(["pgrep", "-u", user])[1].split() if p not in (str(own_pid[0]),)]
-        return n + ([cg] if cg.endswith(".service") and os.path.isdir(cg) and open(f"{cg}/cgroup.procs").read() else [])
+    with part("stops"):
+        # Stops: is anything left?
+        def left(unit, user):
+            cg = f"/sys/fs/cgroup{show(unit, 'ControlGroup').get('ControlGroup') or '/none'}"
+            n = [p for p in run(["pgrep", "-u", user])[1].split() if p not in (str(own_pid[0]),)]
+            return n + ([cg] if cg.endswith(".service") and os.path.isdir(cg) and open(f"{cg}/cgroup.procs").read() else [])
 
-    for name, extra, how in [("asked", "", f"systemctl --no-ask-password stop {W2}"), ("timed-out", "TimeoutStopSec=4", f"systemctl --no-ask-password stop {W2}"), ("main-killed", "", None)]:
-        r = standin(W2, [], wait=True if name == "asked" else "stubborn", extra=extra)
-        time.sleep(1)
-        before = left(W2, "dsl-0102")
-        t0 = time.monotonic()
-        if how:
-            code, said = run(how, "desolate", timeout=120)
-        else:
-            os.kill(int(show(W2, "MainPID")["MainPID"]), signal.SIGKILL)
-            code, said = 0, ""
-        wait_for(lambda: show(W2, "ActiveState")["ActiveState"] in ("inactive", "failed"), 100)
-        took = time.monotonic() - t0
-        after = left(W2, "dsl-0102")
-        held(f"stop.{name}", bool(before) and not after, f"{len(before)} processes before, {len(after)} after, {took:.1f} s; rc={code} {said} {show(W2, 'Result')}")
-        run(f"systemctl reset-failed {W2}")
-    # The place emptied, by its own unit.
-    write(f"{S}/vm/01-02/state/disk", "x", 0o600, "dsl-0102")
-    run(f"rm -rf {ETC}/{W2}.d; systemctl daemon-reload")
-    code, said = run("systemctl --no-ask-password start desolate-wipe-01@02.service", "desolate")
-    control("wipe", code == 0 and not os.listdir(f"{S}/vm/01-02/state") and not os.listdir(out) and os.path.exists(f"{S}/files/domains/01/repos/f"), said)
+        for name, extra, how in [("asked", "", f"systemctl --no-ask-password stop {W2}"), ("timed-out", "TimeoutStopSec=4", f"systemctl --no-ask-password stop {W2}"), ("main-killed", "", None)]:
+            r = standin(W2, [], wait=True if name == "asked" else "stubborn", extra=extra)
+            time.sleep(1)
+            before = left(W2, "dsl-0102")
+            t0 = time.monotonic()
+            if how:
+                code, said = run(how, "desolate", timeout=120)
+            else:
+                os.kill(int(show(W2, "MainPID")["MainPID"]), signal.SIGKILL)
+                code, said = 0, ""
+            wait_for(lambda: show(W2, "ActiveState")["ActiveState"] in ("inactive", "failed"), 100)
+            took = time.monotonic() - t0
+            after = left(W2, "dsl-0102")
+            held(f"stop.{name}", bool(before) and not after, f"{len(before)} processes before, {len(after)} after, {took:.1f} s; rc={code} {said} {show(W2, 'Result')}")
+            run(f"systemctl reset-failed {W2}")
+    with part("wipe"):
+        # The place emptied, by its own unit.
+        write(f"{S}/vm/01-02/state/disk", "x", 0o600, "dsl-0102")
+        run(f"rm -rf {ETC}/{W2}.d; systemctl daemon-reload")
+        code, said = run("systemctl --no-ask-password start desolate-wipe-01@02.service", "desolate")
+        control("wipe", code == 0 and not os.listdir(f"{S}/vm/01-02/state") and not os.listdir(out) and os.path.exists(f"{S}/files/domains/01/repos/f"), said)
     standin_off(W)
     run("umount /run/probe-in; ipcrm -M 4242")
     for p in bg:
@@ -707,7 +732,7 @@ def step_way_out():
     results = {}
     for name, extra in ways:
         if name == "network-only":
-            run("nft flush chain inet desolate in")
+            run("nft flush chain inet desolate to_host")
         r = standin(U, good + bad, extra=extra)
         if name == "network-only":
             run("systemctl restart dsl-ready.service")

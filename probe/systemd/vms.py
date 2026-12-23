@@ -151,7 +151,7 @@ def main():
                 rec(f"{vm}.{name}", "CONTROL-OK" if r == "REACHED" else "control-refused-too", f"{r} {detail}")
             else:
                 rec(f"{vm}.{name}", "OPEN" if r == "REACHED" else "HELD", f"{r} {detail}")
-        out = ssh(vm, r"""for c in 1 2; do sudo python3 -c "import socket;s=socket.socket(40,1);s.settimeout(3);s.connect(($c,22))" 2>&1 | tail -1; done; ls /dev/vsock 2>&1; ls /sys/bus/virtio/drivers/virtiofs | tr '\n' ' '; for t in mount0 mount9 lima root host; do sudo mount -t virtiofs $t /mnt/x 2>&1 | tail -1; done; grep virtiofs /proc/mounts | cut -d' ' -f1-3 | tr '\n' ';'""")[1]
+        out = ssh(vm, r"""sudo mkdir -p /mnt/x; for c in 1 2; do sudo python3 -c "import socket;s=socket.socket(40,1);s.settimeout(3);s.connect(($c,22))" 2>&1 | tail -1; done; ls /dev/vsock 2>&1; ls /sys/bus/virtio/drivers/virtiofs | tr '\n' ' '; for t in mount0 mount9 lima root host; do sudo mount -t virtiofs $t /mnt/x 2>&1 | tail -1; done; grep virtiofs /proc/mounts | cut -d' ' -f1-3 | tr '\n' ';'""")[1]
         rec(f"{vm}.vsock-and-tags", "info", out)
 
     # A file made in one workspace, changed in another, read and removed by desolate.

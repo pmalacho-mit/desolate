@@ -7,6 +7,8 @@ D=${1:-8} V=${2:-8} HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=/usr/local/libexec/desolate SHARE=/usr/local/share/desolate S=/srv/desolate ETC=/etc/systemd/system
 nn() { seq -f %02g 1 "$1"; }
 
+install -d /etc/sysusers.d /etc/polkit-1/rules.d
+
 # Users: desolate's own; the owner of every shared file on the disk; one for each VM.
 {
   echo 'u desolate 48500 "desolate" /var/lib/desolate /bin/bash'

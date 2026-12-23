@@ -36,8 +36,8 @@ nft -f - <<'NFT'
 table inet desolate
 delete table inet desolate
 table inet desolate {
-  chain in { type filter hook input priority -10; iifname "dslroot" drop; }
-  chain out { type nat hook postrouting priority 100; ip saddr 10.213.47.2 masquerade; }
+  chain to_host { type filter hook input priority -10; iifname "dslroot" drop; }
+  chain way_out { type nat hook postrouting priority 100; ip saddr 10.213.47.2 masquerade; }
 }
 NFT
 # Docker's forward chain drops what is not its own.
