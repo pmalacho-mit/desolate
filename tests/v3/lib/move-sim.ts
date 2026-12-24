@@ -56,6 +56,7 @@ const vms = {
   }),
   list: async () => Promise.all(Object.keys(records().vms).map((name) => vms.info(name))),
   create: async (spec: { name: string; labels: Vm["labels"]; shares: Shares }) => {
+    fs.rmSync(dying, { force: true });
     const shares = Object.fromEntries(spec.shares.map((s) => [s.guest, s.host]));
     records((r) => (r.vms[spec.name] = { status: "stopped", labels: spec.labels, shares }));
   },

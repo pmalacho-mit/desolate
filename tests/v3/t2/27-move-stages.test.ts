@@ -24,7 +24,18 @@ if (!INSIDE)
     const did = spawnSync(
       "docker",
       [
-        ...["run", "--rm", "--privileged", "--network", "none", "--user", "0", ...mounts],
+        ...[
+          "run",
+          "--rm",
+          "--privileged",
+          "--network",
+          "none",
+          "--hostname",
+          "localhost",
+          "--user",
+          "0",
+          ...mounts,
+        ],
         ...["desolate/base:latest", "bash", "-c", run],
       ],
       { encoding: "utf8", maxBuffer: 1 << 26 },
@@ -75,6 +86,12 @@ const dies = (op: string, nth: number, after: boolean) =>
     `n=$(($(cat /ends/n-${op} 2>/dev/null || echo 0) + 1)); echo $n >/ends/n-${op}
      [ $n != ${nth} ] || { ${after ? "reach >/dev/null 2>&1;" : ""} kill -9 $PPID; exit; }`,
   );
+
+/** Both ends as they are, put aside under a name, or `back`. */
+const kept = (name: string, back = false) => {
+  const [from, to] = back ? [`/saved-${name}`, "/ends"] : ["/ends", `/saved-${name}`];
+  execFileSync("sudo", ["bash", "-c", `mkdir -p ${to}; rm -rf ${to}/*; cp -a ${from}/. ${to}`]);
+};
 
 describe("T2 whose a domain is", { skip: !INSIDE }, () => {
   beforeEach(() => {
@@ -145,35 +162,32 @@ reach
     // (The two begin from the same: a domain at home, or away, with work done since.)
     const way = { send, bring };
     for (const verb of ["send", "bring"] as const) {
+      kept("home", verb === "bring");
       if (verb === "bring") ok(send());
       files(verb === "send" ? MAC : BOX, "echo work > acme/web/work");
-      spawnSync("bash", ["-c", "sudo rm -rf /saved; sudo cp -a /ends /saved"]);
-      const again = () =>
-        spawnSync("bash", ["-c", "sudo rm -rf /ends/*; sudo cp -a /saved/. /ends"]);
+      kept("begun");
       for (const step of steps[verb])
         for (const after of step.startsWith("server") ? [false] : [false, true]) {
           const what = `${verb}, killed ${after ? "after" : "before"} ${step}`;
           const [op, nth] = step.split(" ") as [string, string];
-          const stop = () => {
-            again();
-            dies(op, Number(nth), after);
-            assert.equal(way[verb]().code, null, what);
-            nothing();
-          };
-          stop();
+          kept("begun", true);
+          dies(op, Number(nth), after);
+          assert.equal(way[verb]().code, null, what);
+          nothing();
+          kept("stopped");
           assert.notEqual(whose(), "mac,box", what);
           ok(way[verb]());
           assert.equal(whose(), verb === "send" ? "box" : "mac", what);
           assert.equal(files(verb === "send" ? BOX : MAC, "cat acme/web/work"), "work", what);
           // The other way on, with no box to ask: the Mac has it, with all that it has had.
-          stop();
+          kept("stopped", true);
           fs.writeFileSync("/ends/lost", "");
           const { said } = bring(" --without-box");
           nothing();
           assert.ok(holds(MAC), `${what}: ${said}`);
           const has = verb === "send" || /as it was on den at/.test(said);
           assert.equal(files(MAC, "cat acme/web/work 2>/dev/null || true") === "work", has, what);
-          if (op === "gone") assert.ok(has, what);
+          assert.equal(has, verb === "send" || op === "gone", what);
         }
     }
   });
