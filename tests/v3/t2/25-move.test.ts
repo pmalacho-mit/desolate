@@ -12,6 +12,8 @@ import { bootstrap, git, newStack } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 const REAL = process.env.MOVE_BOX;
+/** With MOVE_FILES=<n> the times alone are taken, with so many files. */
+const claim = process.env.MOVE_FILES ? it.skip : it;
 const CLI = path.resolve(import.meta.dirname, "../../../release/cli.sh");
 const REPO = "/workspaces/acme/widgets";
 let mac: Stack;
@@ -51,7 +53,11 @@ reach() {
 }
 op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last")
 [ -z "$op" ] || [ ! -e "${ssh}/instead-$op" ] || . "${ssh}/instead-$op"
-reach "$@"
+[ -n "$op" ] && [ -e "${ssh}/times" ] || { reach "$@"; exit; }
+echo "$(date +%s%N) the box's $op begins" >> "${ssh}/times"
+reach "$@"; code=$?
+echo "$(date +%s%N) the box's $op ends" >> "${ssh}/times"
+exit $code
 `,
     { mode: 0o755 },
   );
@@ -175,7 +181,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     far?.destroy();
   });
 
-  it("refuses to stop a workspace unasked; sent, all but what git ignores is there", () => {
+  claim("refuses to stop a workspace unasked; sent, all but what git ignores is there", () => {
     const asked = mac.quiet("domain", "dev", "send", "--to", "den");
     assert.equal(asked.code, 75);
     assert.match(asked.stderr, /dev\/w1 would be stopped/);
@@ -197,7 +203,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     assert.deepEqual(held(), was, "the Mac's copy is not touched");
   });
 
-  it("away, it is not used here; the command says where it is", () => {
+  claim("away, it is not used here; the command says where it is", () => {
     for (const words of [
       ["start", "dev/w1"],
       ["up", "dev"],
@@ -221,7 +227,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     assert.equal(mac.quiet("list").code, 0, "control: what does not use it still runs");
   });
 
-  it("a line cut anywhere, or a box that lies, leaves the Mac's copy as it was", () => {
+  claim("a line cut anywhere, or a box that lies, leaves the Mac's copy as it was", () => {
     onBox(`cd ${REPO}; git rm -q gone.txt; echo done > done.txt; git add done.txt
       git -c user.name=b -c user.email=b@x commit -qm "on the box"; rm -r 'odd[1]*?'; git worktree remove --force .worktrees/one
       mkdir -p node_modules; echo box > node_modules/m; echo second >> ~/.claude/projects/talk.jsonl
@@ -265,7 +271,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     }
   });
 
-  it("killed anywhere on the way back, the next bring goes on, and no copy is lost", () => {
+  claim("killed anywhere on the way back, the next bring goes on, and no copy is lost", () => {
     const was = held();
     const left = path.join(ssh, "left");
     const points: [what: string, copy: string, stop: () => void][] = [
@@ -315,31 +321,36 @@ describe("T2 a domain goes to a box and comes back", () => {
     }
   });
 
-  it("brought back: the box's work is here, deletions too, and what is ignored here stayed", () => {
-    assert.equal(/! one file on a Mac: .*pair\/.oo and .*pair\/.oo/.test(ok(bring())), pair);
-    ok(mac.quiet("start", "dev/w1"));
-    const now =
-      onMac(`cd ${REPO}; git log -1 --format=%s; cat done.txt; ls -d gone.txt 'odd[1]*?' .worktrees/one 2>/dev/null || true
+  claim(
+    "brought back: the box's work is here, deletions too, and what is ignored here stayed",
+    () => {
+      assert.equal(/! one file on a Mac: .*pair\/.oo and .*pair\/.oo/.test(ok(bring())), pair);
+      ok(mac.quiet("start", "dev/w1"));
+      const now =
+        onMac(`cd ${REPO}; git log -1 --format=%s; cat done.txt; ls -d gone.txt 'odd[1]*?' .worktrees/one 2>/dev/null || true
       cat node_modules/m .worktrees/two/node_modules/m a.log; git status --short; cat ~/.claude/projects/talk.jsonl; ls -A ~/.claude`);
-    assert.deepEqual(now.trim().split("\n"), [
-      ...["on the box", "done", "mac", "m", "l", " M README.md"],
-      ...["?? away", "?? link", '?? "new\\nline"', "?? pair/", "?? run.sh", "first", "second"],
-      ...[".credentials.json", "cache", "projects"],
-    ]);
-    assert.equal(
-      fs.readlinkSync(
-        path.join(mac.home, "domains/dev", REPO.replace("/workspaces", "repos"), "away"),
-      ),
-      path.join(mac.work, "own"),
-    );
-    assert.equal(fs.readFileSync(path.join(mac.work, "own/f"), "utf8"), "the Mac's");
-    assert.ok(fs.existsSync(path.join(mac.home, "domains/dev/repos.before/acme/widgets/gone.txt")));
-    const there = mac.quiet("box", "run", "den", "--", "start", "dev/w1");
-    assert.notEqual(there.code, 0);
-    assert.match(there.stderr, /is on the Mac it came from/);
-  });
+      assert.deepEqual(now.trim().split("\n"), [
+        ...["on the box", "done", "mac", "m", "l", " M README.md"],
+        ...["?? away", "?? link", '?? "new\\nline"', "?? pair/", "?? run.sh", "first", "second"],
+        ...[".credentials.json", "cache", "projects"],
+      ]);
+      assert.equal(
+        fs.readlinkSync(
+          path.join(mac.home, "domains/dev", REPO.replace("/workspaces", "repos"), "away"),
+        ),
+        path.join(mac.work, "own"),
+      );
+      assert.equal(fs.readFileSync(path.join(mac.work, "own/f"), "utf8"), "the Mac's");
+      assert.ok(
+        fs.existsSync(path.join(mac.home, "domains/dev/repos.before/acme/widgets/gone.txt")),
+      );
+      const there = mac.quiet("box", "run", "den", "--", "start", "dev/w1");
+      assert.notEqual(there.code, 0);
+      assert.match(there.stderr, /is on the Mac it came from/);
+    },
+  );
 
-  it("killed anywhere on the way there, both ends never hold it, and send goes on", () => {
+  claim("killed anywhere on the way there, both ends never hold it, and send goes on", () => {
     onMac(`echo third >> ~/.claude/projects/talk.jsonl; echo late > ${REPO}/late.txt`);
     for (const [what, op, script] of [
       ["the first pass", "server", DIE],
@@ -373,7 +384,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     assert.match(onMac(`cat ~/.claude/projects/talk.jsonl`), /third\nfourth\n$/);
   });
 
-  it("a ref written again in the same second, at the same size, goes", () => {
+  claim("a ref written again in the same second, at the same size, goes", () => {
     const refs = `cd ${REPO}; f=.git/refs/heads/same; old=$(git rev-parse HEAD^) new=$(git rev-parse HEAD)`;
     onMac(`${refs}; echo $old > $f; touch -d '2026-01-01 00:00:00.1' $f`);
     ok(send());
@@ -383,83 +394,158 @@ describe("T2 a domain goes to a box and comes back", () => {
     onMac(`${refs}; test $(cat $f) = $new`);
   });
 
-  it("a box that is lost: the Mac's copy as it was sent; the work left there is not run over", () => {
-    ok(send());
-    onBox(`echo there > ${REPO}/there.txt`);
-    // (Every connection to it fails, as to a machine that is gone.)
-    fs.writeFileSync(path.join(ssh, "lost"), "");
-    const failed = bring();
-    assert.match(failed.stderr, /was not reached/);
-    assert.match(failed.stderr, /if that box is lost: desolate domain dev bring --without-box/);
-    assert.match(mac.quiet("start", "dev/w1").stderr, /bring --without-box/);
-    const was = held();
-    const said = ok(mac.quiet("domain", "dev", "bring", "--without-box"));
-    assert.match(said, /as it was sent to den, .*\d.* What was done on den since is not in it/);
-    assert.deepEqual(held(), was);
-    ok(mac.quiet("start", "dev/w1"));
-    onMac(`test ! -e ${REPO}/there.txt; echo here > ${REPO}/here.txt`);
-    fs.rmSync(path.join(ssh, "lost"));
-    const again = send();
-    assert.notEqual(again.code, 0);
-    assert.match(again.stderr, /at work, and what was done in it may be nowhere else/);
-    assert.match(again.stderr, /box run den -- rm dev\/<workspace>/);
-    assert.equal(
-      onBox(`cat ${REPO}/there.txt; ls ${REPO}/here.txt 2>/dev/null || true`, true),
-      "there\n",
-    );
-    // Control: removed there, as it says, it is sent.
-    ok(mac.quiet("box", "run", "den", "--", "rm", "dev/w1"));
-    ok(mac.quiet("box", "run", "den", "--", "rm", "dev", "--discard"));
-    ok(send());
-    onBox(`test ! -e ${REPO}/there.txt; test -e ${REPO}/here.txt`, true);
-    ok(bring());
-    ok(mac.quiet("start", "dev/w1"));
-  });
-
-  // Not a claim: the numbers behind the docs' "later trips take only what changed".
-  it("times", { skip: !process.env.MOVE_FILES }, () => {
-    const files = Number(process.env.MOVE_FILES);
-    const change = `for i in 1 2 3 4 5 6 7 8 9 10; do date +%s%N >> ${REPO}/load/$i/0; done`;
-    onMac(`cd ${REPO}; node -e '
-      const { mkdirSync, writeFileSync } = require("node:fs"), { randomBytes } = require("node:crypto");
-      for (let n = 0; n < ${files}; n++) {
-        if (n % 100 === 0) mkdirSync("load/" + n / 100, { recursive: true });
-        writeFileSync("load/" + Math.floor(n / 100) + "/" + n % 100, randomBytes(5000).toString("hex") + "\\n".repeat(10000));
-      }'; git add load; git -c user.name=m -c user.email=m@x commit -qm load`);
-    for (const ms of [0, 40]) {
-      // Only what goes over ssh is held back, half on each way.
-      const tc = (line: string) => spawnSync("sudo", ["tc", ...line.split(" ")]);
-      tc("qdisc del dev lo root");
-      if (ms) {
-        tc(`qdisc add dev lo root handle 1: prio bands 3 priomap${" 0".repeat(16)}`);
-        tc(`qdisc add dev lo parent 1:3 handle 30: netem delay ${ms / 2}ms limit 100000`);
-        for (const [ip, end] of ["ip", "ipv6"].flatMap((p) => [
-          [p, "sport"],
-          [p, "dport"],
-        ]))
-          tc(
-            `filter add dev lo parent 1:0 protocol ${ip} prio ${ip === "ip" ? 1 : 2} u32 match ${ip === "ip" ? ip : "ip6"} ${end} 22 0xffff flowid 1:3`,
-          );
-      }
-      const told = (what: string, said: string) =>
-        console.log(
-          `# TIME ${ms} ms, ${files} files, ${what}: ${said.match(/^(everything|what changed|nothing could).*$/gm)!.join("; ")}`,
-        );
-      // (The box's copy goes, so that all of it crosses.)
+  claim(
+    "a box that is lost: the Mac's copy as it was sent; the work left there is not run over",
+    () => {
+      ok(send());
+      onBox(`echo there > ${REPO}/there.txt`);
+      // (Every connection to it fails, as to a machine that is gone.)
+      fs.writeFileSync(path.join(ssh, "lost"), "");
+      const failed = bring();
+      assert.match(failed.stderr, /was not reached/);
+      assert.match(failed.stderr, /if that box is lost: desolate domain dev bring --without-box/);
+      assert.match(mac.quiet("start", "dev/w1").stderr, /bring --without-box/);
+      const was = held();
+      const said = ok(mac.quiet("domain", "dev", "bring", "--without-box"));
+      assert.match(said, /as it was sent to den, .*\d.* What was done on den since is not in it/);
+      assert.deepEqual(held(), was);
+      ok(mac.quiet("start", "dev/w1"));
+      onMac(`test ! -e ${REPO}/there.txt; echo here > ${REPO}/here.txt`);
+      fs.rmSync(path.join(ssh, "lost"));
+      const again = send();
+      assert.notEqual(again.code, 0);
+      assert.match(again.stderr, /at work, and what was done in it may be nowhere else/);
+      assert.match(again.stderr, /box run den -- rm dev\/<workspace>/);
+      assert.equal(
+        onBox(`cat ${REPO}/there.txt; ls ${REPO}/here.txt 2>/dev/null || true`, true),
+        "there\n",
+      );
+      // Control: removed there, as it says, it is sent.
       ok(mac.quiet("box", "run", "den", "--", "rm", "dev/w1"));
       ok(mac.quiet("box", "run", "den", "--", "rm", "dev", "--discard"));
-      told("the first trip", ok(send()));
-      const scan = `time find /workspaces -printf '%s %T@ %p\\n' | wc -l`;
-      console.log(
-        `# TIME a bare walk on the box: ${onBox(`{ ${scan}; } 2>&1 | tr '\\n' ' '`, true)}`,
+      ok(send());
+      onBox(`test ! -e ${REPO}/there.txt; test -e ${REPO}/here.txt`, true);
+      ok(bring());
+      ok(mac.quiet("start", "dev/w1"));
+    },
+  );
+
+  // The real Claude Code against a stand-in for its API (box/model.mjs), with a made-up key.
+  claim("a conversation goes on there, and here again", { skip: !process.env.MOVE_CLAUDE }, () => {
+    const model = fs.readFileSync(path.join(import.meta.dirname, "../box/model.mjs"), "base64");
+    /** One turn: what Claude Code said, and all that it sent. */
+    const turn = (run: typeof onMac, answer: string, words: string) =>
+      run(`[ -x ~/tool/node_modules/.bin/claude ] || npm install --silent --prefix ~/tool @anthropic-ai/claude-code >&2
+        echo ${model} | base64 -d > /tmp/model.mjs; rm -f /tmp/asked
+        node /tmp/model.mjs /tmp/asked '${answer}' >/tmp/model.log 2>&1 & trap 'kill $!' EXIT; sleep 1; cd ${REPO}
+        NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 ANTHROPIC_BASE_URL=http://127.0.0.1:9911 ANTHROPIC_API_KEY=made-up-key \
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ~/tool/node_modules/.bin/claude ${words} </dev/null 2>&1 || true
+        cat /tmp/asked 2>/dev/null || true`);
+    turn(onMac, "I will remember marmalade", "-p 'the word is marmalade'");
+    ok(send());
+    const there = turn(
+      (script) => onBox(script, true),
+      "It was marmalade",
+      "--continue -p 'which word?'",
+    );
+    assert.match(there, /the word is marmalade[^]*I will remember marmalade[^]*which word\?/);
+    ok(bring());
+    ok(mac.quiet("start", "dev/w1"));
+    const back = turn(onMac, "Yes", "--continue -p 'and now?'");
+    assert.match(back, /the word is marmalade[^]*which word\?[^]*It was marmalade[^]*and now\?/);
+    // Control: without what was carried there is nothing to go on with.
+    const none = turn(
+      (script) => onMac(`mv ~/.claude ~/aside; ${script}`),
+      "No",
+      "--continue -p 'and now?'",
+    );
+    assert.doesNotMatch(none, /marmalade/);
+    onMac("rm -rf ~/.claude; mv ~/aside ~/.claude");
+  });
+
+  // Not a claim: the numbers behind the docs' "later trips take only what changed". Two thirds of
+  // the files are in git, a third is what it ignores.
+  it("times", { skip: !process.env.MOVE_FILES }, () => {
+    const files = Number(process.env.MOVE_FILES);
+    const log = path.join(ssh, "times");
+    fs.writeFileSync(log, "");
+    // Text as code is: about 2.5 to 1, packed. Then a pack, as a clone has.
+    onMac(`cd ${REPO}; node -e '
+      const { mkdirSync, writeFileSync } = require("node:fs"), { randomBytes } = require("node:crypto");
+      const fill = (top, count, size) => {
+        for (let n = 0; n < count; n++) {
+          const dir = top + "/" + Math.floor(n / 100);
+          if (n % 100 === 0) mkdirSync(dir, { recursive: true });
+          writeFileSync(dir + "/" + n % 100, randomBytes(size * 0.4).toString("hex") + "\\n".repeat(size * 0.2));
+        }
+      };
+      fill("load", ${files}, 16000); fill("node_modules/load", ${files / 2}, 8000);'
+      git add load; git -c user.name=m -c user.email=m@x commit -qm load; git -c pack.window=0 repack -adq; du -sm . .git`);
+    const change = `for i in 1 2 3 4 5 6 7 8 9 10; do echo changed >> ${REPO}/load/$i/0; done`;
+    const walk = `for i in 1 2; do s=$(date +%s%N); n=$(find ${REPO} -printf '%s %T@ %p\\n' | wc -l); echo "$n names in $((($(date +%s%N) - s) / 1000000)) ms;"; done; s=$(date +%s%N); git -C ${REPO} status --porcelain | wc -l; echo "git status in $((($(date +%s%N) - s) / 1000000)) ms"`;
+    const tc = (line: string) => spawnSync("sudo", ["tc", ...line.split(" ")]).status;
+    const say = (what: string, lines: string) =>
+      console.log(lines.trim().replace(/^/gm, `# TIME ${what} | `));
+    /** A trip, each line it says and each step it asks of the box at its second. */
+    const trip = (what: string, words: string[]) => {
+      fs.writeFileSync(log, "");
+      const stamp = `T=$(date +%s%N); "$@" 2>&1 | while IFS= read -r l; do printf '%d %s\\n' $((($(date +%s%N) - T) / 1000000)) "$l"; done; echo "$T" >&2; exit \${PIPESTATUS[0]}`;
+      const did = spawnSync("bash", ["-c", stamp, "_", CLI, "domain", "dev", ...words], {
+        ...{ env: mac.env, encoding: "utf8", maxBuffer: 1 << 26 },
+      });
+      assert.equal(did.status, 0, did.stdout);
+      const began = Number(did.stderr.trim().split("\n").at(-1)) / 1e6;
+      const steps = fs.readFileSync(log, "utf8").trim().split("\n");
+      const said = steps.map((l) =>
+        l.replace(/^\d+/, (ns) => `${Math.round(Number(ns) / 1e6 - began)}`),
       );
-      told("back, nothing changed", ok(bring()));
+      const all = [...did.stdout.trim().split("\n"), ...said].filter(
+        (l) => !/\.\.\. |next:/.test(l),
+      );
+      say(what, all.sort((a, b) => parseInt(a) - parseInt(b)).join("\n"));
+    };
+    const there = ["send", "--to", "den", "--stop"];
+    for (const ms of [0, 40]) {
+      tc("qdisc del dev lo root");
+      if (ms) {
+        // Only what goes over ssh is held back, on each way.
+        assert.equal(
+          tc(`qdisc add dev lo root handle 1: prio bands 3 priomap${" 0".repeat(16)}`),
+          0,
+        );
+        assert.equal(
+          tc(`qdisc add dev lo parent 1:3 handle 30: netem delay ${ms}ms limit 100000`),
+          0,
+        );
+        for (const [n, ip, match] of [
+          [1, "ip", "ip"],
+          [2, "ipv6", "ip6"],
+        ])
+          for (const end of ["sport", "dport"])
+            assert.equal(
+              tc(
+                `filter add dev lo parent 1:0 protocol ${ip} prio ${n} u32 match ${match} ${end} 22 0xffff flowid 1:3`,
+              ),
+              0,
+            );
+      }
+      // (The box's copy goes, so that all of it crosses.)
+      mac.quiet("box", "run", "den", "--", "rm", "dev/w1");
+      mac.quiet("box", "run", "den", "--", "rm", "dev", "--discard");
+      trip(`${ms} ms, first trip`, there);
+      say(`${ms} ms, a bare walk on the box`, onBox(walk));
+      trip(`${ms} ms, back, nothing changed`, ["bring", "--stop"]);
+      ok(mac.quiet("start", "dev/w1"));
+      if (!ms) say("a bare walk on the Mac's side", onMac(walk));
+      trip(`${ms} ms, there again, nothing changed`, there);
+      ok(bring());
       ok(mac.quiet("start", "dev/w1"));
       onMac(change);
-      told("there again, ten files changed", ok(send()));
-      told("back again, nothing changed", ok(bring()));
+      trip(`${ms} ms, there again, ten files changed`, there);
+      onBox(change);
+      trip(`${ms} ms, back, ten files changed`, ["bring", "--stop"]);
       ok(mac.quiet("start", "dev/w1"));
     }
-    spawnSync("sudo", ["tc", "qdisc", "del", "dev", "lo", "root"]);
+    tc("qdisc del dev lo root");
   });
 });

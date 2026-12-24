@@ -4,6 +4,9 @@ Description=desolate root VM
 Type=exec
 ExecStart=/usr/local/libexec/desolate/run-vm.sh
 TimeoutStopSec=200
+# When the VMs together fill their slice (desolate.slice), a workspace ends before the VM that
+# serves them all, though this one may be the largest.
+OOMScoreAdjust=-500
 User=dsl-root
 NetworkNamespacePath=/run/netns/desolate-root
 Environment="NETWORK=eth0 lo"

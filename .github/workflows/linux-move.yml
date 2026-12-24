@@ -1,0 +1,64 @@
+name: linux-move
+#
+# A domain sent from a Mac's side (the end-to-end tests' stack, in containers) to a real box on the
+# same runner, set up by `desolate box add`, and brought back (tests/v3/box/move.sh). `times` is
+# the same with 150,000 files, at no delay and at 40 ms each way; it claims nothing. `units` is the
+# box's own first two steps, for what this branch changes in them. Only a push to its own branch
+# runs it. Every value it uses is made up; it is given no secret, and a token that may only read.
+on:
+  push:
+    branches: [mac/linux-move]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-move
+  cancel-in-progress: true
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    env: { MOVE_CLAUDE: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: move, path: move.txt, retention-days: 14 }
+
+  times:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    env: { MOVE_FILES: "100000" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: times, path: move.txt, retention-days: 14 }
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { BOX_OUT: "${{ github.workspace }}/box-out" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: sudo -E python3 -B tests/v3/box/check.py setup
+      - run: sudo -E python3 -B tests/v3/box/check.py start
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: box-out/, retention-days: 14 }

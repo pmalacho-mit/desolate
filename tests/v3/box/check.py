@@ -221,7 +221,26 @@ def step_start():
             else:
                 held("held.memory", used <= 300 and took["ActiveState"] != "active" and most == 300 << 20, said)
                 works("held.memory.the-other-goes-on", idle == "active", said)
-        run(f"systemctl stop {W} desolate-ws-01@02.service; rm -rf {ETC}/desolate.slice.d {ETC}/desolate-ws-01@02.service.d; systemctl daemon-reload; systemctl reset-failed")
+        # The slice still at 300 MB: the root VM's unit takes 190 of it, then a workspace's 140.
+        root, other = "desolate-root.service", "desolate-ws-01@02.service"
+        eats = lambda mb: f"""[Service]\nExecStart=\nExecStart=/usr/bin/python3 -c "import time; x = bytes([1]) * ({mb} << 20); time.sleep(600)"\n"""
+        write(f"{ETC}/{other}.d/90-hog.conf", eats(140))
+        for kind in ("control", "held"):
+            run(f"systemctl stop {W} {other} {root}; systemctl reset-failed")
+            write(f"{ETC}/{root}.d/90-hog.conf", eats(190) + ("OOMScoreAdjust=0\n" if kind == "control" else ""))
+            code, out = run(f"systemctl daemon-reload; systemctl start {root}")
+            wait_for(lambda: int(run(f"cat {now}.current")[1]) > 190 << 20, 30)
+            alone = show(root, "ActiveState")["ActiveState"]
+            run(f"systemctl start {other}")
+            state = lambda: {u: show(u, "ActiveState")["ActiveState"] for u in (root, other)}
+            wait_for(lambda: set(state().values()) != {"active"}, 30)
+            ended = [u for u, s in state().items() if s != "active"]
+            said = f"the root's alone: {alone} {last(out, 100)}; ended: {ended}"
+            if kind == "control":
+                control("control.memory.the-largest-is-ended", alone == "active" and ended == [root], said)
+            else:
+                held("held.memory.the-root-is-spared", alone == "active" and ended == [other], said)
+        run(f"systemctl stop {W} {other} {root}; rm -rf {ETC}/desolate.slice.d {ETC}/{other}.d {ETC}/{root}.d; systemctl daemon-reload; systemctl reset-failed")
     run(f"systemctl stop {W}; rm -rf {ETC}/{W}.d {ETC}/box-other.service; systemctl daemon-reload")
 
 
