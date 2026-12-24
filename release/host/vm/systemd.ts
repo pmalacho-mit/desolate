@@ -235,13 +235,16 @@ export const systemdBackend = (): Backend => {
 
   /** Domains' places, shown to (or taken from) the root's code in the root VM, if it is up. */
   const show = async (verb: "on" | "off", domains: string[]) => {
-    const root = rootVmName(INSTANCE);
-    if (domains.length === 0 || down(root)) return;
-    const did = await backend.exec(
-      root,
-      ["bash", `${guest.release}/host/box/places.sh`, verb].concat(
+    if (domains.length > 0 && !down(rootVmName(INSTANCE)))
+      await inRoot(
+        verb,
         domains.map((d) => `${d}=${numberOf(d)}`),
-      ),
+      );
+  };
+  const inRoot = async (verb: string, words: string[]) => {
+    const did = await backend.exec(
+      rootVmName(INSTANCE),
+      ["bash", `${guest.release}/host/box/places.sh`, verb, ...words],
       { root: true, timeoutMs: 120_000 },
     );
     if (did.code !== 0)
@@ -558,7 +561,7 @@ export const systemdBackend = (): Backend => {
         if (other)
           refuse(
             `${repoId(repo)} is in the domain ${other}, and on a box a repository is in one domain at most`,
-            `desolate rm ${other}, if it is done there`,
+            `desolate domain ${other} remove --repo ${repoId(repo)}, if it is done there`,
           );
         if (!fs.existsSync(mirror(domain)))
           refuse(
@@ -566,6 +569,10 @@ export const systemdBackend = (): Backend => {
             "clone it on your Mac: a repository comes here with its domain",
           );
         await show("on", [domain]);
+      },
+      async drop(domain, repo) {
+        const n = numberOf(domain);
+        if (n) await inRoot("drop", [n, repoId(repo)]);
       },
       async take(domain) {
         const n = numberOf(domain);

@@ -10,6 +10,5 @@ TimeoutStopSec=1800
 User=dsl-base
 NetworkNamespacePath=/run/netns/desolate-base
 Environment="NETWORK=eth0 lo"
-IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
 BindPaths=/srv/desolate/vm/base/state:/vm /srv/desolate/vm/base/out:/out /srv/desolate/vm/base/image:/image
 BindReadOnlyPaths=/srv/desolate/vm/base/conf:/conf

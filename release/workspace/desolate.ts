@@ -682,7 +682,7 @@ const main = async (argv: string[]) => {
       if (reply.ok !== true)
         fail(
           `the root could not refresh ${repo}: ${String(reply.error)}`,
-          "on the host: desolate fetch " + repo,
+          String(reply.fix ?? "on the host: desolate fetch " + repo),
         );
       if (only) continue;
       const fetched = await run(

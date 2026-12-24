@@ -25,7 +25,7 @@ import { clonePath, KEYRING, ROOT } from "./layout.ts";
 import { review } from "./offers.ts";
 import type { Review } from "./offers.ts";
 import * as repos from "./repos.ts";
-import { remoteTip } from "./repos.ts";
+import { boxRefuses, remoteTip } from "./repos.ts";
 import { pushed } from "./raw-push.ts";
 import { submitForReview } from "./review-client.ts";
 import { send } from "./send.ts";
@@ -515,6 +515,8 @@ const main = async () => {
   const { mode, domain, repoArg, branch, expect, message, signature } = argsOf(
     process.argv.slice(2),
   );
+  const box = boxRefuses();
+  if (box) refuse(box.error, box.fix);
   const r = await review(domain, repoArg, branch);
   const repo = parseRepo(r.repo)!;
   refusePush(r, domain, branch, expect);

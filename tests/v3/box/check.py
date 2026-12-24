@@ -197,6 +197,31 @@ def step_start():
             held(f"name.{i:02}", code != 0, f"{n!r}: {last(out, 150)}")
         code, out = run(f"{sc} start {W}", "dsl-0102")
         held("another-vms-user.start", code != 0, out)
+    with part("memory"):
+        # Two VMs' units, one idle and one that takes 450 MB, half of it as a file in /dev/shm.
+        # The slice's own limit is tried at 300 MB, never at this machine's real memory.
+        now = "/sys/fs/cgroup/desolate.slice/memory"
+        hog = """/bin/sh -c 'head -c 225M /dev/zero >/dev/shm/x && exec python3 -c "import time; x = bytes([1]) * (225 << 20); time.sleep(600)"'"""
+        write(f"{ETC}/desolate-ws-01@02.service.d/90-hog.conf", f"[Service]\nExecStart=\nExecStart={hog}\n")
+        limit = f"{ETC}/desolate.slice.d/90-small.conf"
+        for kind in ("control", "held"):
+            run(f"systemctl stop {W} desolate-ws-01@02.service; systemctl reset-failed")
+            if kind == "held":
+                write(limit, "[Slice]\nMemoryMax=300M\nMemorySwapMax=0\n")
+            run(f"systemctl daemon-reload; systemctl start {W} desolate-ws-01@02.service")
+            most = int(run(f"cat {now}.max")[1])
+            if kind == "control":
+                there = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+                works("memory.the-machine-keeps-some", 0.8 < most / there < 0.9, f"{most >> 20} of {there >> 20} MB")
+            wait_for(lambda: int(run(f"cat {now}.current")[1]) > 440 << 20 or show("desolate-ws-01@02.service", "ActiveState")["ActiveState"] != "active", 30)
+            used, idle, took = int(run(f"cat {now}.current")[1]) >> 20, show(W, "ActiveState")["ActiveState"], show("desolate-ws-01@02.service", "ActiveState", "Result")
+            said = f"limit {most >> 20} MB, in use {used} MB; the idle one {idle}, the other {took}; {run(f'grep oom_kill {now}.events')[1]}"
+            if kind == "control":
+                control("control.memory", used > 440 and took["ActiveState"] == "active", said)
+            else:
+                held("held.memory", used <= 300 and took["ActiveState"] != "active" and most == 300 << 20, said)
+                works("held.memory.the-other-goes-on", idle == "active", said)
+        run(f"systemctl stop {W} desolate-ws-01@02.service; rm -rf {ETC}/desolate.slice.d {ETC}/desolate-ws-01@02.service.d; systemctl daemon-reload; systemctl reset-failed")
     run(f"systemctl stop {W}; rm -rf {ETC}/{W}.d {ETC}/box-other.service; systemctl daemon-reload")
 
 
@@ -250,6 +275,19 @@ def step_day():
         control("a-second-domain-with-its-own", code == 0, last(out))
         code, out = desolate("domain", "beta", "add", "--repo", "made-up/app")
         held("one-domain-a-repository", code != 0 and "one domain at most" in out, last(out))
+        # A repository that leaves one domain may come with another, and back.
+        code, out = desolate("domain", "beta", "remove", "--repo", "made-up/lib")
+        left = os.path.exists(f"{HOME}/domains/beta/mirrors/made-up/lib.git")
+        works("remove-repo-takes-its-mirror", code == 0 and not left and "its mirror went too" in out, last(out))
+        for to, back in (("acme", True), ("beta", False)):
+            put_mirror(to, "made-up/lib", "/var/tmp/seed/made-up/lib.git")
+            code, out = desolate("domain", to, "add", "--repo", "made-up/lib")
+            works(f"it-comes-with-{to}", code == 0, last(out))
+            if back:
+                code, out = desolate("domain", to, "remove", "--repo", "made-up/lib")
+                works(f"it-leaves-{to}", code == 0, last(out))
+        code, out = desolate("doctor")
+        works("remove-repo.doctor", code == 0, " ".join(x for x in out.splitlines() if "FAIL" in x or "fix:" in x) or last(out, 100))
         code, out = desolate("clone", "made-up/other")
         held("clone-on-a-box", code != 0 and "asks no forge" in out, last(out))
         code, out = desolate("domain", "create", "gamma")
@@ -339,6 +377,16 @@ def step_day():
         head = out.split()[-1]
         works("commit", code == 0 and open(f"{repo}/.git/refs/heads/main").read().strip() == head, out)
         rec("branches", "info", desolate("branches", "acme")[1])
+    with part("plain-answers"):
+        for name, (code, out) in {
+            "fetch": desolate("fetch", "made-up/app"),
+            "push": desolate("push", "acme", "made-up/app", "main", "--expect", head),
+            "offer-in-a-workspace": inside("desolate offer"),
+            "fetch-in-a-workspace": inside("desolate fetch"),
+        }.items():
+            works(f"plain.{name}", code != 0 and "holds no key" in out and "goes home with the domain" in out, last(out))
+        code, out = inside("git fetch")
+        works("plain.git-fetch-has-the-mirror", code == 0 and "goes home with the domain" in out, last(out))
 
     with part("again"):
         code, out = desolate("stop", "acme/w1")
@@ -474,6 +522,49 @@ def step_guarantees():
                 control(f"root.{name}", r == "REACHED", detail)
             elif name.startswith(("host-", "metadata", "ipv6-host")):
                 held(f"root.{name}", r != "REACHED", f"{r} {detail}")
+        # What is private, beside this machine: a network of its own, routed through this one, with
+        # one thing in it that answers. And this machine's own address, a public one: 203.0.113.7.
+        run("""ip netns add beside; ip link add dslside type veth peer name eth0 netns beside
+            ip addr add 192.168.77.1/30 dev dslside; ip link set dslside up; ip addr add 203.0.113.7/32 dev lo
+            ip -n beside addr add 192.168.77.2/30 dev eth0; ip -n beside link set lo up; ip -n beside link set eth0 up; ip -n beside route add default via 192.168.77.1""")
+        answer = ["socat", "TCP-LISTEN:27020,fork,reuseaddr", "SYSTEM:echo made-up answer"]
+        there = [subprocess.Popen(x) for x in (answer, ["ip", "netns", "exec", "beside", *answer])]
+
+        def asks(who, addr, port=27020):
+            """Whether something answers, asked in the root VM, or as the base's unit's user in its network."""
+            ask = f"timeout 6 bash -c 'exec 3<>/dev/tcp/{addr}/{port} && head -c 14 <&3'"
+            if who == "root":
+                return "made-up answer" in in_vm(root, ask)[1]
+            return "made-up answer" in run(f"ip netns exec desolate-base setpriv --reuid=dsl-base --regid=dsl-base --clear-groups {ask}")[1]
+
+        def out_there():
+            return in_vm(root, "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com")[1].endswith("200")
+        side, own = "192.168.77.2", "203.0.113.7"
+        said = show("desolate-root.service", "IPAddressDeny")
+        works("beside.answers-this-machine", not said.get("IPAddressDeny") and "made-up answer" in run(f"timeout 6 bash -c 'exec 3<>/dev/tcp/{side}/27020 && head -c 14 <&3'")[1], said)
+        for who, unit_user in (("root", "dsl-root"), ("base", "dsl-base")):
+            net = f"ip netns exec desolate-{who}"
+            held(f"{who}.beside", not asks(who, side), said)
+            held(f"{who}.own-public-address", not asks(who, own))
+            code, out = run(f"{net} setpriv --reuid={unit_user} --regid={unit_user} --clear-groups nft flush ruleset")
+            held(f"{who}.its-user-changes-no-rule", code != 0 and "drop" in run(f"{net} nft list ruleset")[1], out)
+            run(f"{net} nft delete table inet desolate")
+            control(f"{who}.beside.without-its-table", asks(who, side))
+        control("root.way-out", out_there())
+        works("ready-puts-it-back", run("/usr/local/libexec/desolate/ready.sh")[0] == 0 and out_there())
+        # The machine's own firewall, reloaded: to_host and the way out go together.
+        run("nft flush ruleset")
+        rec("reload.way-out", "info", f"the root VM still reaches the public net: {out_there()}; tables here: {run('nft list tables')[1] or 'none'}")
+        for who in ("root", "base"):
+            held(f"reload.{who}.beside", not asks(who, side))
+            held(f"reload.{who}.own-public-address", not asks(who, own))
+        run("while ip rule del pref 4748; do :; done")
+        for who in ("root", "base"):
+            control(f"reload.{who}.own-public-address.without-the-rule", asks(who, own))
+        works("reload.ready-puts-it-back", run("/usr/local/libexec/desolate/ready.sh")[0] == 0 and out_there() and not asks("root", own))
+        for p in there:
+            p.kill()
+        run("ip netns del beside; ip addr del 203.0.113.7/32 dev lo")
         run("systemctl stop desolate-root.service", timeout=300)
         code, out = desolate("bootstrap")
         works("root-put-back", code == 0, last(out, 300))
