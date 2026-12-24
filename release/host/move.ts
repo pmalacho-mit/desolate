@@ -16,12 +16,12 @@ import * as path from "node:path";
 import { EXIT, refuse } from "../shared/exit.ts";
 import { readJson, writeJson } from "../shared/json.ts";
 import { formatBytes } from "../shared/limits.ts";
-import { withLock } from "../shared/lock.ts";
+import { machineHolder, withLock } from "../shared/lock.ts";
 import { isSlug, parseRepo } from "../shared/names.ts";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, started } from "../shared/run.ts";
 import { printable, printableLines } from "../shared/text.ts";
-import { quoted, sshTo } from "./boxes.ts";
+import { boxesReady, quoted, sshTo } from "./boxes.ts";
 import { because } from "./failures.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import {
@@ -34,7 +34,8 @@ import {
 } from "./stack.ts";
 import { runStreamed } from "./vm/stream.ts";
 import * as workspaces from "./workspaces.ts";
-import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { emptyHome, writeState } from "../.harness/home.ts";
 
 type Out = (line: string) => void;
 /** A program started at one end, its three pipes here. */
@@ -114,14 +115,6 @@ export const refuseAway = (domain: string, removing = false) => {
     EXIT.busy,
   );
 };
-/** Said beside a stopped workspace on the dashboard (daemon.ts). */
-export const awayNotes = (domain = "") => {
-  const { away } = isSlug(domain) ? movedOf(domain) : {};
-  return away
-    ? [`its domain is on ${away === HOME ? "the Mac it came from" : `the box ${away}`}`]
-    : [];
-};
-
 /** What goes with a domain from outside its repositories unless its person says otherwise: Claude
  *  Code's conversations and settings. Not its sign-in, nor what is of one machine: caches, and
  *  backups of a file that may hold a key. */
@@ -140,6 +133,58 @@ const CARRY = [
   ...["shell-snapshots", "statsig", "telemetry"].map((name) => `!~/.claude/${name}`),
 ];
 const carryOf = (domain: string) => movedOf(domain).carry ?? CARRY;
+
+/** What the dashboard is told of moves (daemon.ts tellRoot): the boxes, by name; `carry`, what
+ *  goes with a domain whose own list was never changed; and each domain that was ever sent, or is
+ *  being moved now, from here or a terminal: the box it is on, or on its way to or from. */
+type Whereabouts = { domain: string; moving: boolean; box?: string; stage?: string; at?: number };
+export type MoveFacts = {
+  boxes: string[];
+  carry: string[];
+  domains: (Whereabouts & { carry?: string[] | null })[];
+};
+/** Undefined for who has no box and never sent one. */
+export const moveFacts = (): MoveFacts | undefined => {
+  const boxes = boxesReady();
+  const files = fs.existsSync(FILES) ? fs.readdirSync(FILES) : [];
+  const names = new Set(files.map((file) => file.replace(/\.(json|lock)$/, "")).filter(isSlug));
+  const domains = [...names].sort().map((domain) => {
+    const { away, stage, at, carry } = movedOf(domain);
+    const moving = machineHolder(path.join(FILES, `${domain}.lock`)) !== null;
+    return { domain, box: away, stage, at, moving, carry };
+  });
+  return boxes.length || domains.length ? { boxes, carry: CARRY, domains } : undefined;
+};
+
+declare namespace moveFacts {
+  type State<Name extends string, Text extends string> = Invoke<
+    typeof writeState,
+    [name: Name, text: Text]
+  >;
+  /** nothing for who has no box; else each box that was set up, by its name alone, and where each
+   *  domain is */
+  export type Away = Given<
+    [Invoke<typeof emptyHome>],
+    [
+      Expect<Invoke<typeof moveFacts>, "=", undefined>,
+      Given<
+        [
+          State<
+            "boxes/den/box.json",
+            '{"host":"box.example","port":"22","target":"me@box.example"}'
+          >,
+          State<"boxes/half/key", "made up">,
+          State<"moved/acme.json", '{"away":"den","at":1766500000,"list":"x"}'>,
+        ],
+        Expect<
+          Invoke<typeof moveFacts>,
+          "matches",
+          { boxes: ["den"]; domains: [{ domain: "acme"; box: "den"; moving: false }] }
+        >
+      >,
+    ]
+  >;
+}
 
 /** What an entry of the list is: a path in each workspace's own home or container, a path in a
  *  repository that git ignores, or a secret. */
@@ -672,6 +717,8 @@ export const moveCommand = async (
   if (verb === "send" && !values.to)
     refuse("send it to which box?", `desolate domain ${domain} send --to <box>`, EXIT.usage);
   const work = () => {
+    // Begun by the dashboard, it outlives the daemon that reads its lines (a bootstrap ends that).
+    process.stdout.removeAllListeners("error").on("error", () => {});
     // (A mover is for the move alone: stopped by hand, it goes too.)
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
       process.once(signal, () => {
@@ -687,7 +734,7 @@ export const moveCommand = async (
   };
   await withLock(path.join(FILES, `${domain}.lock`), work, {
     wait: false,
-    busy: () => `the domain ${domain} is being moved`,
+    busy: () => refuse(`the domain ${domain} is being moved`, "wait for it to end", EXIT.busy),
   });
 };
 

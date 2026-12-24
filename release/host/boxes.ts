@@ -20,6 +20,8 @@ const DIR = path.join(paths.state, "boxes");
 const at = (name: string, file: string) => path.join(DIR, name, file);
 const names = () => (fs.existsSync(DIR) ? fs.readdirSync(DIR).sort() : []);
 const boxOf = (name: string) => readJson<Box | null>(at(name, "box.json"), null);
+/** Those a domain can be sent to, by name alone. */
+export const boxesReady = () => names().filter((name) => boxOf(name));
 
 /** ssh's arguments to a box: a person's ssh configuration, keys, agent and known hosts have no
  *  part in it. `shared`: the name of a connection that others of that name may use. */

@@ -69,7 +69,7 @@ import { statusDir } from "../shared/status.ts";
 import { lostIn } from "../shared/plan.ts";
 import { sleep } from "../shared/run.ts";
 import { sniffSocket } from "../shared/sniff.ts";
-import { awayNotes } from "./move.ts";
+import { moveFacts } from "./move.ts";
 import { INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { portHolder } from "./held-ports.ts";
 import { holderRefusal, judge, ownPorts, readRules, writeRules } from "./local-services.ts";
@@ -3002,9 +3002,7 @@ const serving = async () => {
               // refused. (What the VM left out is in its devcontainer line already.)
               ...((notes) => (notes.length > 0 ? { notes } : {}))(notesOf({ ...entry, more: 0 })),
             }
-          : vm.status === "stopped"
-            ? { notes: awayNotes(vm.labels.domain) }
-            : {}),
+          : {}),
       };
     }
     // This Mac's size, for a domain's workspaces to know where they run (desolate domain stats).
@@ -3022,11 +3020,15 @@ const serving = async () => {
         mac,
       },
       workspaces,
+      moves: moveFacts(),
     };
     // Agents are what a VM may make many of (a domain's agent spawns workspaces): left out
-    // when the facts would come near what the state service takes, so nothing else freezes.
-    if (JSON.stringify(facts).length > FACTS_MOST)
+    // when the facts would come near what the state service takes, so nothing else freezes. So
+    // are the lists of what goes along with a move, which a person may make as long as they like.
+    if (JSON.stringify(facts).length > FACTS_MOST) {
       for (const w of Object.values(workspaces) as { agents?: unknown }[]) delete w.agents;
+      for (const d of facts.moves?.domains ?? []) d.carry &&= null;
+    }
     const text = JSON.stringify(facts);
     // Said when it changes. (The service knows the host is there by its held questions, asked
     // again at least every 50 s.)
@@ -3179,6 +3181,8 @@ const serving = async () => {
   };
   /** Each request is run once, however many times the root hands it over (toRun). */
   let taken = new Set<string>();
+  /** Until the root has answered once: what it has as running, a daemon before this one ran. */
+  let first = true;
   const requestsSaid = failuresSaid(log, "dashboard requests");
   /** How long to wait before asking the root again after a failure: half a second for the
    *  first 3 s (the service started again is back within a second or two: its keeper starts
@@ -3190,7 +3194,8 @@ const serving = async () => {
       const asked = Date.now();
       try {
         // (Held by the service until there are some, and answered within 50 s regardless.)
-        const requests = await toState.ask("requests", {}, 70_000);
+        const requests = await toState.ask("requests", { first }, 70_000);
+        first = false;
         const next = toRun(taken, requests.kept);
         taken = next.taken;
         for (const action of next.run)
