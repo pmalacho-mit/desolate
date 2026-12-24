@@ -314,8 +314,8 @@ const client = async (way: Way, n: number) => {
     ...(job.packed ? [] : ["-z", "--zc=zstd", "--zl=1"]),
     ...(job.rules ? ["--from0", `--filter=merge ${job.rules}`] : []),
     // (Every name, on the way to a Mac, whose disk takes Foo and foo for one: with %i, which is 11
-    // characters, the names of what did not change too.)
-    ...(far ? ["-ii", "--out-format=%i %n"] : []),
+    // characters, the names of what did not change too; -8, as they are in any locale.)
+    ...(far ? ["-ii", "-8", "--out-format=%i %n"] : []),
     ...(job.only
       ? ["-R", "--ignore-missing-args", ...job.only.map((m) => side(far, `${ROOT}/./${m}`))]
       : [side(far, job.from)]),

@@ -36,7 +36,7 @@ const at = (end: string, argv: string[], root = false) => [
   "bash",
   "-c",
   `for d in workspaces desolate/cache tmp; do mount --bind /ends/$0/$d /$d; done; cd /workspaces
-   ${root ? "" : 'exec setpriv --reuid=desolate --regid=desolate --clear-groups env HOME=/tmp "$@"'}
+   ${root ? "" : 'exec setpriv --reuid=desolate --regid=desolate --clear-groups env HOME=/tmp LC_ALL=C "$@"'}
    exec "$@"`,
   end,
   ...argv,
