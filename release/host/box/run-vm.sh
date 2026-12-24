@@ -15,10 +15,10 @@ if [ ! -f /conf/lima.yaml ]; then
   exec touch /out/emptied
 fi
 umask 007
-socat UNIX-LISTEN:/out/ssh.sock,fork,unlink-early,mode=0660 TCP:127.0.0.1:22022 &
+socat UNIX-LISTEN:/out/ssh.sock,fork,backlog=128,unlink-early,mode=0660 TCP:127.0.0.1:22022 &
 # (The guest's 192.168.5.2 is this loopback. Asked for at each connection: desolate listens there
 # once the VM is up, and anew when its daemon starts again.)
-socat TCP-LISTEN:22023,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/link/proxy.sock &
+socat TCP-LISTEN:22023,bind=127.0.0.1,reuseaddr,fork,backlog=128 UNIX-CONNECT:/link/proxy.sock &
 umask 022
 PATH=/usr/local/lib/desolate/lima/bin:$PATH
 # Lima's copy follows desolate's file at each start: its size, its shares.

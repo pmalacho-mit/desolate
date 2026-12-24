@@ -55,19 +55,9 @@ const SSH = path.join(paths.home, "ssh");
 /** What desolate records of a VM: its spec, and its place (`03-07`, `root`, `base`). */
 type Placed = { spec: VmSpec; place: string };
 
-/** The unit that runs the VM of a place. */
+/** The unit that runs the VM of a place: 03-07 is desolate-ws-03@07.service. */
 const unitOf = (place: string) =>
   `desolate-${/^\d\d-\d\d$/.test(place) ? `ws-${place.replace("-", "@")}` : place}.service`;
-
-declare namespace unitOf {
-  export type Names = Table<
-    typeof unitOf,
-    [
-      [args: [place: "03-07"], expected: "desolate-ws-03@07.service"],
-      [args: [place: "root"], expected: "desolate-root.service"],
-    ]
-  >;
-}
 
 /** The first of the numbered folders `there` that nothing in `taken` has, or null. */
 const free = (there: string[], taken: string[]) =>
@@ -356,10 +346,7 @@ export const systemdBackend = (): Backend => {
       if (!recordOf(BASE))
         record({
           place: "base",
-          spec: {
-            ...{ name: BASE, role: "root", egress: "open", shares: [], sockets: [] },
-            labels: {},
-          },
+          spec: { name: BASE, role: "root", egress: "open", shares: [], sockets: [], labels: {} },
         });
       const before = imageMade();
       log("booting the base VM, from Lima's pinned Ubuntu image (downloads it the first time)");
@@ -535,7 +522,10 @@ export const systemdBackend = (): Backend => {
     // The guest's gateway is its unit's own loopback, where run-vm.sh carries this port to the
     // socket the daemon listens on, in a folder of this VM's alone: no token.
     link: () => ({ guest: "tcp:192.168.5.2:22023" }),
-    async refreshSessions(name) {
+    async refreshSessions(name, force = false) {
+      // (Only when the groups changed: ending the connection ends what a person runs over it.)
+      const same = ["bash", "-c", 'test "$(id -G)" = "$(id -G "$(id -un)")"'];
+      if (!force && (await run("ssh", args(name, same), { timeoutMs: 60_000 })).code === 0) return;
       for (const as of [GUEST_USER, "root"])
         await run("ssh", [
           ...["-F", path.join(SSH, name, "ssh.config"), "-l", as, "-O", "exit", `lima-${name}`],

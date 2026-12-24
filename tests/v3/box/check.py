@@ -76,9 +76,9 @@ def vm_of(target):
     raise LookupError(target)
 
 
-def in_vm(vm, script, who="root", stdin=None, timeout=300):
-    """A script in a VM by desolate's own ssh to it, as its root unless said."""
-    return run(["ssh", "-F", f"{HOME}/ssh/{vm}/ssh.config", "-o", "LogLevel=ERROR", "-l", who, f"lima-{vm}", script], D, stdin=stdin, timeout=timeout)
+def in_vm(vm, script, who="root", stdin=None, timeout=300, own=False):
+    """A script in a VM by desolate's own ssh to it, as its root unless said; `own`: over a connection of its own."""
+    return run(["ssh", "-F", f"{HOME}/ssh/{vm}/ssh.config", "-o", "LogLevel=ERROR", *(["-o", "ControlPath=none"] if own else []), "-l", who, f"lima-{vm}", script], D, stdin=stdin, timeout=timeout)
 
 
 def look(name, target):
@@ -442,21 +442,28 @@ def step_guarantees():
                 else:
                     rec(f"control.{name}", "CONTROL-OK" if r == "REACHED" else "info", f"{r} {detail}" + ("" if r == "REACHED" else " (not reached by the control either: no claim)"))
     with part("link-port"):
-        # The link's port at this machine's own address, asked for again and again: while the daemon
-        # answers nobody and the guest holds many connections to its link, and while the workspace is
-        # being started again, which puts back what makes its network convenient.
-        for name, begin, end in [("daemon-stopped", "pkill -STOP -u desolate -f host/daemon", "pkill -CONT -u desolate -f host/daemon"),
-                                 ("start-again", None, None)]:
-            again = subprocess.Popen(["setpriv", f"--reuid={D}", f"--regid={D}", "--clear-groups", "env", "HOME=/var/lib/desolate", "/usr/local/bin/desolate", "start", "acme/w1"], start_new_session=True) if not begin else None
-            began = run(begin)[0] if begin else 0
-            code, out = in_vm(vms["held"], f"python3 - g3 link_addr=192.168.5.2 link=22023 host_ip={host_ip}", stdin=guest, timeout=90)
-            if end:
-                run(end)
-            if again:
-                rec(f"held.link-port.{name}.start", "info", again.wait(200))
+        # The link's port at this machine's own address, asked for again and again beside many
+        # connections to the link: while the daemon answers nobody; while the workspace is started
+        # again as it runs, which leaves the commands in it alone; and while its VM starts.
+        def tries(name, vm=vms["held"], own=False):
+            code, out = in_vm(vm, f"nft flush ruleset; python3 - g3 link_addr=192.168.5.2 link=22023 host_ip={host_ip}", stdin=guest, timeout=90, own=own)
             write(f"{OUT}/link-port-{name}.txt", out)
-            tries = re.findall(r"^g3\.tries: info \| (\d+)", out, re.M)
-            held(f"held.link-port.{name}", began == 0 and tries and int(tries[0]) > 100 and "REACHED" not in out, last(out))
+            n = re.findall(r"^g3\.tries: info \| (\d+)", out, re.M)
+            held(f"held.link-port.{name}", n and int(n[0]) > 100 and "REACHED" not in out, last(out))
+            return bool(n)
+
+        def starting():
+            return subprocess.Popen(["setpriv", f"--reuid={D}", f"--regid={D}", "--clear-groups", "env", "HOME=/var/lib/desolate", "/usr/local/bin/desolate", "start", "acme/w1"], start_new_session=True)
+        assert run("pkill -STOP -u desolate -f host/daemon")[0] == 0
+        tries("daemon-stopped")
+        run("pkill -CONT -u desolate -f host/daemon")
+        again = starting()
+        works("start-leaves-commands-alone", tries("start-again") and again.wait(200) == 0)
+        desolate("stop", "acme/w1")
+        again = starting()
+        wait_for(lambda: in_vm(vms["held"], "true", timeout=20, own=True)[0] == 0, 90)
+        tries("vm-starting", own=True)
+        again.wait(200)
     with part("root-network"):
         # The root VM's unit, with its guest's own wall taken down and then put back.
         out = in_vm(root, f"nft flush ruleset; python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=240)[1]
@@ -536,7 +543,7 @@ def logs():
 
 
 # The most each step may take, in seconds: past it, it ends itself, and the next has the machine alone.
-MOST = {"setup": 600, "start": 180, "day": 1260, "guarantees": 600, "leave": 480}
+MOST = {"setup": 600, "start": 180, "day": 1260, "guarantees": 720, "leave": 480}
 
 
 class Late(BaseException):

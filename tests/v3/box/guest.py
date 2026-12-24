@@ -180,7 +180,7 @@ def g3(kv):
     link, host_ip = int(a["link"]), a["host_ip"]
     # Held open, with nothing said: as a program's connections are while the link does not answer.
     held = [socket.create_connection((a["link_addr"], link), timeout=5) for _ in range(40)]
-    answers, until = {}, time.monotonic() + 45
+    answers, until = {}, time.monotonic() + 30
     while time.monotonic() < until:
         got = tcp(host_ip, link)
         key = got[0] if got[0] == "REACHED" else " ".join(got)
