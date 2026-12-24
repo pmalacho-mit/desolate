@@ -649,7 +649,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       await page.click(`${CARD} [data-action="workspace.start"]`);
       await shows('[data-action="workspace.stop"]');
       assert.equal(onMac(`cat ${REPO}/page.txt`), "back\n");
-      ok(mac.quiet("rm", "other/o1", "--force"));
+      ok(mac.quiet("rm", "other/o1"));
     },
   );
 
