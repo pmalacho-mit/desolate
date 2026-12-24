@@ -3,17 +3,18 @@ name: linux-move
 # A domain sent from a Mac's side (the end-to-end tests' stack, in containers) to a real box on the
 # same runner, set up by `desolate box add`, and brought back (tests/v3/box/move.sh). `times` is
 # the same with 150,000 files, at no delay and at 40 ms each way; it claims nothing. `units` is the
-# box's own first two steps, for what this branch changes in them. Only a push to its own branch
-# runs it. Every value it uses is made up; it is given no secret, and a token that may only read.
+# box's own first two steps, for what this branch changes in them. Only a push to one of its
+# branches runs it. Every value it uses is made up; it is given no secret, and a token that may
+# only read.
 on:
   push:
-    branches: [mac/linux-move]
+    branches: [mac/linux-move, mac/linux-ui]
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-move
+  group: linux-move-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
