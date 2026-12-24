@@ -1413,10 +1413,14 @@ declare namespace pagesRoute {
 }
 
 /** Which workspace a port spoken without a name reaches: the one that had it, while it still
- *  listens there; else the first that listens now. {@link rawOwnerFor.Owner}
- *  {@link rawOwnerFor.Unasked} */
-const rawOwnerFor = (current: string | undefined, holders: { vm: string }[]) =>
-  !current || !holders.some((entry) => entry.vm === current) ? holders[0]!.vm : current;
+ *  listens there; else the first that listens now. One on a box has it only while none here
+ *  listens there, whichever was first. {@link rawOwnerFor.Owner} {@link rawOwnerFor.Unasked}
+ *  {@link rawOwnerFor.Here} */
+const rawOwnerFor = (current: string | undefined, holders: { vm: string; box?: string }[]) => {
+  const here = holders.filter((entry) => !entry.box);
+  const from = here.length > 0 ? here : holders;
+  return from.some((entry) => entry.vm === current) ? current! : from[0]!.vm;
+};
 
 declare namespace rawOwnerFor {
   /** the first to have it keeps it while it listens; then the next that does */
@@ -1426,6 +1430,17 @@ declare namespace rawOwnerFor {
       [args: [current: undefined, holders: [{ vm: "vm-a" }, { vm: "vm-b" }]], expected: "vm-a"],
       [args: [current: "vm-b", holders: [{ vm: "vm-a" }, { vm: "vm-b" }]], expected: "vm-b"],
       [args: [current: "vm-c", holders: [{ vm: "vm-a" }, { vm: "vm-b" }]], expected: "vm-a"],
+    ]
+  >;
+  /** one on a box that had it first gives it up to one here; the control: with none here it has it */
+  export type Here = Table<
+    typeof rawOwnerFor,
+    [
+      [
+        args: [current: "vm-b", holders: [{ vm: "vm-b"; box: "den" }, { vm: "vm-a"; box: "" }]],
+        expected: "vm-a",
+      ],
+      [args: [current: undefined, holders: [{ vm: "vm-b"; box: "den" }]], expected: "vm-b"],
     ]
   >;
   /** the one that had it could not be asked (unasked) and another workspace claims the port

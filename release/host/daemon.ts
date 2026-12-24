@@ -2627,7 +2627,9 @@ const serving = async () => {
     for (const entry of entries.values()) {
       // (On a box its own daemon says what is kept taken there.)
       if (entry.box) continue;
-      entry.reserved = reservedFor(entry, forwards.keys(), knownRaw, rawOwner);
+      // (Nor is a port kept taken here for one there.)
+      const kept = [...forwards.keys()].filter((port) => !entries.get(rawOwner.get(port)!)?.box);
+      entry.reserved = reservedFor(entry, kept, knownRaw, rawOwner);
       // On its watch, when it changed: the VM holds them within the second.
       const sent = reserveLine(entry);
       if (sent !== entry.watchSent) {
