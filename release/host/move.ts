@@ -538,13 +538,8 @@ const handOver = async (
   );
 };
 
-/** A name in the domain's folder. A workspace can shut what is in one of its shares, and the share
- *  itself, to all: such a folder has no other name, no copy and no end until it is opened. */
 const inDomain = (domain: string, name: string) => path.join(paths.domain(domain), name);
-const renamed = (from: string, to: string) => {
-  fs.chmodSync(from, fs.statSync(from).mode | 0o700);
-  fs.renameSync(from, to);
-};
+/** A workspace can leave a folder shut to all: it is not copied, nor removed, until it is opened. */
 const opened = (dir: string) => run("chmod", ["-R", "u+rwX", dir]);
 /** Copies no longer wanted: out of the way at once, and gone once nothing waits for it (so many
  *  files take a while), as well as can be. */
@@ -553,7 +548,7 @@ const aside = (domain: string, ...names: string[]) => {
   for (const name of names)
     if (fs.existsSync(inDomain(domain, name))) {
       fs.mkdirSync(old, { recursive: true });
-      renamed(inDomain(domain, name), path.join(old, randomUUID()));
+      fs.renameSync(inDomain(domain, name), path.join(old, randomUUID()));
     }
 };
 const cleared = async (domain: string) => {
@@ -584,7 +579,7 @@ const cloned = async (domain: string) => {
   }
   if (wrong)
     refuse(because("the domain's files were not copied", "move", wrong), "desolate doctor");
-  renamed(half, inDomain(domain, "repos.coming"));
+  fs.renameSync(half, inDomain(domain, "repos.coming"));
 };
 
 const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => {
@@ -597,9 +592,9 @@ const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => 
     if (!fs.existsSync(inDomain(domain, "repos.coming"))) return;
     if (fs.existsSync(inDomain(domain, "repos"))) {
       aside(domain, "repos.before");
-      renamed(inDomain(domain, "repos"), inDomain(domain, "repos.before"));
+      fs.renameSync(inDomain(domain, "repos"), inDomain(domain, "repos.before"));
     }
-    renamed(inDomain(domain, "repos.coming"), inDomain(domain, "repos"));
+    fs.renameSync(inDomain(domain, "repos.coming"), inDomain(domain, "repos"));
   };
   const here = (line: string) => {
     note(domain, { away: undefined, stage: undefined, came: undefined, list: undefined });

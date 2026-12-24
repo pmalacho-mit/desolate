@@ -272,7 +272,6 @@ reach
     // (What git ignores: rsync says so of the rest, by name.)
     const shut = `cd acme/web; mkdir -p data/in; echo mine > data/in/f; chmod 000 data/in; chmod 500 data`;
     const cache = `${MAC}/domains/acme/cache`;
-    const root = `${MAC}/domains/acme/repos`;
     ok(send());
     ok(bring());
     files(MAC, shut);
@@ -284,7 +283,7 @@ reach
       fs.chmodSync(`${cache}/${name}`, 0o000);
     }
     assert.throws(
-      () => fs.readdirSync(`${root}/acme/web/data/in`),
+      () => fs.readdirSync(`${MAC}/domains/acme/repos/acme/web/data/in`),
       /EACCES/,
       "control: it is shut",
     );
@@ -294,11 +293,6 @@ reach
     ok(send());
     ok(bring());
     assert.equal(files(MAC, "chmod -R u+rwX acme/web/data; cat acme/web/data/in/f"), "mine");
-    // The share itself: whoever starts the workspace again has to open it, but it is here.
-    ok(send());
-    fs.chmodSync(root, 0o500);
-    ok(bring());
-    assert.equal(whose(), "mac");
     assert.deepEqual(
       fs.readdirSync(`${MAC}/domains/acme`).sort(),
       ["cache", "repos", "repos.before"],

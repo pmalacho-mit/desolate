@@ -252,13 +252,16 @@ const kept = async (name: string) => {
   }
 };
 
-/** `only`: these alone, of /workspaces (`folders`: each without what is in it). `whole`: each file
- *  compared by all of it. `ignored`: what git ignores there at the end that receives. */
+/** `only`: these alone, of /workspaces (`folders`: each without what is in it). `top`: a folder the
+ *  host made, whose mode is each end's own (no guest of the Mac's hypervisor may change it).
+ *  `whole`: each file compared by all of it. `ignored`: what git ignores there at the end that
+ *  receives. */
 type Job = {
   from: string;
   rules?: string;
   only?: string[];
   folders?: true;
+  top?: true;
   packed?: true;
   whole?: boolean;
   ignored?: string[];
@@ -295,7 +298,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
       const whole = !last && !!there;
       return { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}`, whole, ignored: there?.ignored };
     }),
-    { from: `${ROOT}/`, rules: `${T}/rest` },
+    { from: `${ROOT}/`, rules: `${T}/rest`, top: true },
   ];
   for (const [name, file] of [...from.map((u, i) => [u.path, i]), ["", "rest"]])
     fs.writeFileSync(
@@ -306,7 +309,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
       "latin1",
     );
   if (last && marked.length) jobs.push({ from: ROOT, only: marked });
-  if (last) jobs.push({ from: `${CARRIED}/` });
+  if (last) jobs.push({ from: `${CARRIED}/`, top: true });
   writeJson(`${T}/jobs.json`, jobs);
   console.log(jobs.length);
 };
@@ -331,7 +334,7 @@ const client = async (way: Way, n: number) => {
   const args = [
     ...[
       "-s",
-      job.folders ? "-dlptO" : "-rlptO",
+      job.folders ? "-dlptO" : job.top ? "-rltOE" : "-rlptO",
       ...(job.only ? [] : ["--delete"]),
       "--mkpath",
       "--chmod=ug-s,o-t",

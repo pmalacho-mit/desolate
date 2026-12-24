@@ -180,6 +180,15 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     assert.equal(mac("cat acme/web/worktrees/lib/mine"), "mac\n");
   });
 
+  it("the mode of the folder all is in stays each end's own, and loose files keep theirs", async () => {
+    repo(`${commit} --allow-empty; cd ../..; echo x > run; chmod 700 run; chmod 700 .`);
+    assert.equal(await go("send"), "");
+    box("chmod 775 .; stat -c %a run; chmod 600 run; echo new > new; chmod 600 new");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("stat -c '%a %n' . new"), "700 .\n600 new\n");
+    assert.equal(mac("test ! -x run && echo not to be run"), "not to be run\n");
+  });
+
   it("a name with a pattern's characters is that name", async () => {
     repo(`echo '*.env' > .gitignore; ${commit}`);
     assert.equal(await go("send"), "");
