@@ -1,7 +1,8 @@
 #!/bin/bash
 # A Mac's side of a move against a real box, on one Linux machine: the box is this machine's
 # `desolate`, set up by `desolate box add` over its own ssh, and the Mac is the end-to-end tests'
-# stack in containers (tests/v3/t2/25-move.test.ts, with the variables given to this).
+# stack in containers (tests/v3/t2/25-move.test.ts, with the variables given to this). Then which files go and stay, with
+# no stack (26-move-files.test.ts).
 #
 # What it cannot show: the Mac's files are on this machine's disk, not on a share of Apple's
 # hypervisor, and are copied whole, not cloned.
@@ -16,5 +17,8 @@ cat ~/.ssh/id_ed25519.pub >>~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
 ssh-keyscan -t ed25519 localhost 2>/dev/null >>~/.ssh/known_hosts
+# What the box's own VMs said, if this fails: nothing else of theirs is kept.
+trap '[ $? = 0 ] || { systemctl list-units --all --no-pager "desolate*" "dsl*"; sudo journalctl --no-pager -n 300 -u "desolate*" -u "dsl*"; free -m; df -h /; uptime; }' EXIT
 docker build -q -t desolate/base:latest -f release/image/Dockerfile release
 MOVE_BOX="$(id -un)@localhost" tests/v3/run.sh t2 tests/v3/t2/25-move.test.ts
+[ -n "${MOVE_FILES:-}" ] || tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts

@@ -11,7 +11,7 @@
 // and in a workspace's own VM, for what is carried from outside the repositories:
 //   out <workspace> <entry>...     as root, its container stopped    in <workspace>
 //
-// The client is always the Mac's: that rsync ended with 0 is how the Mac knows that all came.
+// The client is always the Mac's. All came when it and the other end's rsync both ended with 0.
 import { execFile, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -22,6 +22,7 @@ import type { Expect, Invoke, Table, Throws } from "../../suede.nests/dsl.import
 
 const ROOT = "/workspaces";
 const CARRIED = "/desolate/cache/carried";
+const KEPT = "/desolate/cache/kept";
 const T = "/tmp/mover";
 
 /** A checkout, by its path under /workspaces; `ignored`, git's own list of what it ignores
@@ -157,49 +158,75 @@ const git = async (dir: string, ...args: string[]) => {
 };
 const at = (name: string) => Buffer.from(`${ROOT}/${name}`, "latin1").toString();
 
-/** This end's checkouts: the repositories where desolate and a person put them (two folders deep
- *  at most), and each one's worktrees and submodules, wherever they are. One in another place goes
- *  as plain files. A checkout git cannot list ends the move: what must be kept is not known. */
+/** This end's checkouts: every folder with a .git in it, wherever it is, with worktrees and
+ *  submodules. What is inside one is git's to name: it is asked once for what it ignores (a folder
+ *  it does not ignore itself, but all of whose files it does, by those files) and for the
+ *  repositories it holds. One git cannot list ends the move: what must be kept is not known. */
 const listed = async (): Promise<Unit[]> => {
   const found: Unit[] = [];
-  const add = async (name: string, worktree = false, loose = false): Promise<void> => {
+  const add = async (name: string): Promise<void> => {
     if (found.some((u) => u.path === name)) return;
-    const git_ = fs.lstatSync(at(`${name}/.git`), { throwIfNoEntry: false });
-    if (!git_) return;
-    const unit: Unit = { path: name, worktree, git: git_.isDirectory(), ignored: [] };
+    const dot = fs.lstatSync(at(`${name}/.git`), { throwIfNoEntry: false });
+    if (!dot) return;
+    // A worktree's is a file that names its folder in its repository's.
+    const to = dot.isFile()
+      ? path.resolve(
+          at(name),
+          fs.readFileSync(at(`${name}/.git`), "utf8").replace(/^gitdir: |\n$/g, ""),
+        )
+      : "";
+    const worktree = /\/worktrees\/[^/]+$/.test(to);
+    const unit: Unit = { path: name, worktree, git: dot.isDirectory(), ignored: [] };
     found.push(unit);
-    unit.ignored = await git(
-      name,
-      ...["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-    ).catch((error: Error) => (loose ? [] : Promise.reject(error)));
+    // One its repository no longer has is a worktree still, and is to go: it was removed at the
+    // other end, and .git came first.
+    if (worktree && !fs.existsSync(to)) return;
+    // (By size and time: the inodes in the index are another disk's, and every file would be read.)
+    const quick = ["-c", "core.checkStat=minimal", "-c", "core.trustctime=false"];
+    const all = ["--ignored=matching", "-uall", "--no-renames", "--ignore-submodules=all", "-z"];
+    for (const line of await git(name, ...quick, "status", "--porcelain", ...all))
+      if (line.startsWith("!! ")) unit.ignored.push(line.slice(3));
+      else if (/^\?\? [^]*\/$/.test(line)) await add(`${name}/${line.slice(3, -1)}`);
     if (unit.git)
       for (const line of await git(name, "worktree", "list", "--porcelain", "-z"))
-        if (line.startsWith(`worktree ${ROOT}/`))
-          await add(line.slice(`worktree ${ROOT}/`.length), true);
-    // One its repository no longer has is a worktree still: a move cut short after .git came
-    // leaves such a folder, which is to go.
+        if (line.startsWith(`worktree ${ROOT}/`)) await add(line.slice(`worktree ${ROOT}/`.length));
     if (unit.git && fs.existsSync(at(`${name}/.worktrees`)))
       for (const one of fs.readdirSync(at(`${name}/.worktrees`), "latin1"))
-        await add(`${name}/.worktrees/${one}`, true, true);
-    if (fs.existsSync(at(`${name}/.gitmodules`)))
-      for (const line of await git(name, "ls-files", "--stage", "-z"))
-        if (line.startsWith("160000 ")) await add(`${name}/${line.slice(line.indexOf("\t") + 1)}`);
+        await add(`${name}/.worktrees/${one}`);
+    for (const line of await git(name, "ls-files", "--stage", "-z"))
+      if (line.startsWith("160000 ")) await add(`${name}/${line.slice(line.indexOf("\t") + 1)}`);
   };
-  const top = spawnSync("find", [ROOT, "-mindepth", "2", "-maxdepth", "3", "-name", ".git"], {
-    encoding: "latin1",
-  });
-  const repos = top.stdout.split("\n").filter(Boolean).sort();
+  const repos: string[] = [];
+  const walk = (dir: string) => {
+    const options = { withFileTypes: true, encoding: "latin1" } as const;
+    for (const entry of fs.readdirSync(Buffer.from(`${ROOT}/${dir}`, "latin1"), options)) {
+      const name = `${dir}${entry.name}`;
+      if (!entry.isDirectory()) continue;
+      if (fs.existsSync(at(`${name}/.git`))) repos.push(name);
+      else walk(`${name}/`);
+    }
+  };
+  walk("");
+  repos.sort();
   // Two at once: each is a walk of the whole checkout, over the share.
   const next = async () => {
-    for (let r = repos.shift(); r; r = repos.shift())
-      await add(r.slice(ROOT.length + 1, -"/.git".length));
+    for (let name = repos.shift(); name; name = repos.shift()) await add(name);
   };
   await Promise.all([next(), next()]);
   return found;
 };
 
-/** `only`: these alone, of /workspaces (`folders`: each without what is in it). */
-type Job = { from: string; rules?: string; only?: string[]; folders?: true; packed?: true };
+/** `only`: these alone, of /workspaces (`folders`: each without what is in it). `whole`: each file
+ *  compared by all of it. `ignored`: what git ignores there at the end that receives. */
+type Job = {
+  from: string;
+  rules?: string;
+  only?: string[];
+  folders?: true;
+  packed?: true;
+  whole?: boolean;
+  ignored?: string[];
+};
 type Way = "send" | "bring";
 
 const plan = async (way: Way, last: boolean, marked: string[]) => {
@@ -214,18 +241,26 @@ const plan = async (way: Way, last: boolean, marked: string[]) => {
     return size ? units(Buffer.concat(parts).toString("latin1")) : null;
   };
   // What the receiving end ignores is asked once, before the first job: a .gitignore that came
-  // with it must not make a file there one that may go.
-  const kept = readJson<Unit[] | null>(`${T}/kept.json`, null);
+  // with it must not make a file there one that may go. It is kept past this VM, for a move cut
+  // short and run again, until the move ends (host/move.ts).
+  const file = `${KEPT}-${way}.json`;
+  const kept = readJson<Unit[] | null>(file, null);
   const [mine, other] = await Promise.all([way === "bring" && kept ? kept : listed(), theirs()]);
   const [from, to] = way === "send" ? [mine, kept ?? other] : [other, mine];
   if (!from || !to) throw new Error("the other end sent no list");
-  writeJson(`${T}/kept.json`, to);
+  if (!kept) writeJson(file, to);
   const gits = from.filter((u) => u.git).map((u) => `${u.path}/.git`);
   const jobs: Job[] = [
     // First, and alone: jobs side by side that each make a folder's parents trip on each other.
     { from: ROOT, only: [...from.map((u) => u.path), ...gits], folders: true },
     ...gits.map((git) => ({ from: `${ROOT}/${git}/`, packed: true as const })),
-    ...from.map((u, i) => ({ from: `${ROOT}/${u.path}/`, rules: `${T}/${i}` })),
+    // Size and time do not tell a file from another that was unpacked with a fixed date: the first
+    // pass, beside which the workspaces run, reads them.
+    ...from.map((u, i) => {
+      const there = to.find((t) => t.path === u.path);
+      const whole = !last && !!there;
+      return { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}`, whole, ignored: there?.ignored };
+    }),
     { from: `${ROOT}/`, rules: `${T}/rest` },
   ];
   for (const [name, file] of [...from.map((u, i) => [u.path, i]), ["", "rest"]])
@@ -255,7 +290,9 @@ const client = async (way: Way, n: number) => {
   const job = readJson<Job[]>(`${T}/jobs.json`, [])[n];
   if (!job) throw new Error(`there is no job ${n}`);
   fs.writeFileSync(`${T}/reach.${n}`, REACH, { mode: 0o755 });
-  const side = (far: boolean, name: string) => Buffer.from(far ? `box:${name}` : name, "latin1");
+  // (The far end reads a name it is given as a pattern.)
+  const side = (far: boolean, name: string) =>
+    Buffer.from(far ? `box:${literal(name)}` : name, "latin1");
   const far = way === "bring";
   const args = [
     ...[
@@ -271,6 +308,7 @@ const client = async (way: Way, n: number) => {
     "--blocking-io",
     // To the nanosecond: git writes a branch's file again within a second, at the same size.
     "--modify-window=-1",
+    ...(job.whole ? ["--checksum"] : []),
     ...(job.packed ? [] : ["-z", "--zc=zstd", "--zl=1"]),
     ...(job.rules ? ["--from0", `--filter=merge ${job.rules}`] : []),
     // (Every name, on the way to a Mac, whose disk takes Foo and foo for one.)
@@ -282,17 +320,20 @@ const client = async (way: Way, n: number) => {
   ];
   if (job.from === `${CARRIED}/`) fs.mkdirSync(CARRIED, { recursive: true });
   const child = spawn("rsync", args as string[], { stdio: ["ignore", far ? "pipe" : 2, 2, 0, 1] });
-  const seen = new Map<string, string>();
+  const alike = (name: string) => name.normalize("NFC").toLowerCase();
+  const seen = new Map((job.ignored ?? []).map((name) => [alike(name), name]));
   if (child.stdout)
     for await (const line of (await import("node:readline")).createInterface(child.stdout)) {
-      const key = line.normalize("NFC").toLowerCase();
-      const same = seen.get(key);
+      const same = seen.get(alike(line));
       if (same && same !== line) console.error(`one file on a Mac: ${same} and ${line}`);
-      seen.set(key, line);
+      seen.set(alike(line), line);
     }
-  process.exitCode = await new Promise((done) =>
+  const code: number = await new Promise((done) =>
     child.exitCode === null ? child.on("close", (code) => done(code ?? 1)) : done(child.exitCode),
   );
+  // (Where the names are that either end's rsync speaks of, if this one is shown.)
+  console.error(`in ${job.from}`);
+  process.exitCode = code;
 };
 
 /** The project's container in this workspace, its user and that user's home; null: the VM itself. */
@@ -341,11 +382,14 @@ const out = (workspace: string, entries: string[]) => {
   // Its owners stay behind (a share has one), and what was deleted since goes from the copy too;
   // unless what came is not in this workspace yet, as it has not started since: the newer stays.
   const waits = fs.existsSync(`${to}/arrived`);
-  const without = entries.filter((e) => e.startsWith("!"));
+  const without = entries.filter((e) => e.startsWith("!")).map((e) => placed(e.slice(1)));
+  for (const left of without) fs.rmSync(`${to}/${left}`, { recursive: true, force: true });
   const wrong = sh(
-    'mkdir -p "$2" && rsync -rlpt --chmod=ug-s,o-t,u+rwX "${@:3}" "$1/" "$2/"',
+    // (Written by root, which may write over whatever is there; then given to who reads it, on a
+    // share that has owners.)
+    `mkdir -p "$2" && rsync -rlpt --chmod=ug-s,o-t,u+rwX "\${@:3}" "$1/" "$2/" && { chown -R ${GUEST_USER} "$2" 2>/dev/null || :; }`,
     ...[temp, to, waits ? "--update" : "--delete"],
-    ...without.map((e) => `--exclude=/${literal(placed(e.slice(1)))}`),
+    ...without.map((left) => `--exclude=/${literal(left)}`),
   );
   fs.rmSync(temp, { recursive: true, force: true });
   if (wrong) throw new Error(wrong);
@@ -354,6 +398,10 @@ const out = (workspace: string, entries: string[]) => {
 /** What was carried here, put into the workspace as its user: added and replaced, none deleted. */
 const taken = (workspace: string) => {
   const from = `${CARRIED}/${workspace}`;
+  if (!fs.existsSync(`${from}/arrived`)) return;
+  // (devcontainer.ts's word. Put in the VM's own home, it would be where nothing looks for it.)
+  if (readJson("/run/desolate/devcontainer.json", { state: "" }).state === "failed")
+    throw new Error("it waits for the devcontainer to come up: start the workspace again then");
   const { id, user, home } = inhabited();
   const as = id ? 'docker exec -i -u "$3" "$4"' : 'runuser -u "$3" --';
   for (const [part, to] of [

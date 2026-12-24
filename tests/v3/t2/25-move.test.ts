@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { workspaceVmName } from "../../../release/shared/names.ts";
 import { bootstrap, git, newStack } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
@@ -147,8 +148,15 @@ describe("T2 a domain goes to a box and comes back", () => {
     });
     ok(bootstrap(mac));
     standIn();
-    if (REAL) ok(mac.quiet("box", "add", "den", REAL));
-    else {
+    if (REAL) {
+      // (Longer than a command here is given: it makes the box's base VM.)
+      const began = Date.now();
+      const added = spawnSync(CLI, ["box", "add", "den", REAL], {
+        ...{ env: mac.env, encoding: "utf8", timeout: 25 * 60_000, maxBuffer: 1 << 26 },
+      });
+      assert.equal(added.status, 0, added.stdout + added.stderr);
+      console.log(`# TIME box add | ${Math.round((Date.now() - began) / 1000)} s`);
+    } else {
       const at = path.join(mac.home, "state/boxes/den");
       fs.mkdirSync(at, { recursive: true });
       fs.writeFileSync(
@@ -352,24 +360,39 @@ describe("T2 a domain goes to a box and comes back", () => {
 
   claim("killed anywhere on the way there, both ends never hold it, and send goes on", () => {
     onMac(`echo third >> ~/.claude/projects/talk.jsonl; echo late > ${REPO}/late.txt`);
-    for (const [what, op, script] of [
-      ["the first pass", "server", DIE],
-      ["before the box takes it", "rules", DIE],
-      ["the box has it, the Mac was not told", "rules", `reach "$@"; ${DIE}`],
+    const once = path.join(ssh, "once");
+    for (const [what, op, script, gone] of [
+      ["the first pass", "server", DIE, false],
+      [
+        "its workspaces stopped",
+        "mirrors",
+        `[ ! -e '${once}' ] || { ${DIE}; }; touch '${once}'`,
+        true,
+      ],
+      ["before the box takes it", "rules", DIE, true],
+      ["the box has it, the Mac was not told", "rules", `reach "$@"; ${DIE}`, true],
     ] as const) {
       meddle(op, script);
       const killed = send();
       meddle(op, null);
+      fs.rmSync(once, { force: true });
       died(killed, what);
       const use = ["exec", "dev/w1", "--vm", "--", "true"];
       const here = mac.quiet(...use).stderr;
       const there = mac.quiet("box", "run", "den", "--", ...use).stderr;
-      const away = [here, there].map((said) => /the domain dev (is on|was being)/.test(said));
+      const away = [here, there].map((said) =>
+        /the domain dev (is on|is on its way|was being)/.test(said),
+      );
       assert.ok(away[0] || away[1], `${what}: ${here}${there}`);
-      assert.equal(away[0], op === "rules", what);
+      assert.equal(away[0], gone, what);
       if (away[0])
         for (const said of [here, bring().stderr])
-          assert.match(said, /fix: desolate domain dev send --to den/, what);
+          assert.match(said, /fix: .*desolate domain dev send --to den/, what);
+      if (op === "mirrors") {
+        assert.match(here, /or go on here: desolate domain dev bring --without-box/);
+        assert.match(ok(mac.quiet("domain", "dev", "bring", "--without-box")), /it had not left/);
+        ok(mac.quiet("start", "dev/w1"));
+      }
     }
     ok(send());
     assert.equal(onBox(`cat ${REPO}/late.txt`, true), "late\n");
@@ -382,6 +405,55 @@ describe("T2 a domain goes to a box and comes back", () => {
     ok(bring());
     ok(mac.quiet("start", "dev/w1"));
     assert.match(onMac(`cat ~/.claude/projects/talk.jsonl`), /third\nfourth\n$/);
+  });
+
+  claim("what would start beside the last pass is refused, or ends the move, at either end", () => {
+    const [once, said] = [path.join(ssh, "once"), path.join(ssh, "said")];
+    /** The Mac's next send or bring, with a command run beside its last pass, and beside its first. */
+    const beside = (op: string, words: string) => {
+      const run = `'${CLI}' ${words} >>'${said}' 2>&1; echo "code $?" >>'${said}'`;
+      meddle(op, `[ -e '${once}' ] && { ${run}; }; touch '${once}'; reach "$@"; exit`);
+      return () => {
+        meddle(op, null);
+        const text = fs.existsSync(said) ? fs.readFileSync(said, "utf8") : "";
+        for (const file of [once, said]) fs.rmSync(file, { force: true });
+        return text;
+      };
+    };
+    let heard = beside("mirrors", "start dev/w1");
+    ok(send());
+    assert.match(heard(), /the domain dev is on its way to the box den[^]*code 75/);
+    onBox("true", true);
+    // The box's `leave` stops what runs there: from then on, the same.
+    meddle(
+      "leave",
+      `reach "$@"; code=$?; '${CLI}' box run den -- start dev/w1 >'${said}' 2>&1; exit $code`,
+    );
+    ok(bring());
+    meddle("leave", null);
+    assert.match(fs.readFileSync(said, "utf8"), /dev is on its way to the Mac it came from/);
+    fs.rmSync(said);
+    ok(mac.quiet("start", "dev/w1"));
+    // One whose start was let through just before: its VM runs, whatever the note says.
+    const b = path.resolve(import.meta.dirname, "../../../release/host/stack.ts");
+    const vm = workspaceVmName(mac.instance, "dev", "w1");
+    const code = `const { backend } = await import("${b}"); await backend().start("${vm}");`;
+    meddle(
+      "mirrors",
+      `[ -e '${once}' ] && node --disable-warning=ExperimentalWarning --input-type=module -e '${code}' >&2; touch '${once}'; reach "$@"; exit`,
+    );
+    const met = send();
+    meddle("mirrors", null);
+    fs.rmSync(once, { force: true });
+    assert.notEqual(met.code, 0);
+    assert.match(met.stderr, /dev\/w1 was started meanwhile/);
+    // Refused, it is here, and is used here.
+    ok(mac.quiet("start", "dev/w1"));
+    heard = beside("open", "true");
+    ok(send());
+    assert.equal(heard(), "", "control: undisturbed, it goes");
+    ok(bring());
+    ok(mac.quiet("start", "dev/w1"));
   });
 
   claim("a ref written again in the same second, at the same size, goes", () => {

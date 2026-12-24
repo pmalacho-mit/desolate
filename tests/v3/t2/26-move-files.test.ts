@@ -1,0 +1,225 @@
+// T2, but for no stack: which files a move takes, keeps and removes (release/workspace/mover.ts),
+// with the host's own `pass` (host/move.ts) between two ends. Each end is a mount view of one
+// container: its own /workspaces, /desolate/cache and /tmp, as in a mover VM.
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { beforeEach, describe, it } from "node:test";
+
+const INSIDE = process.env.MOVE_ENDS === "1";
+const MOVER = [
+  "node",
+  "--disable-warning=ExperimentalWarning",
+  "/desolate/release/workspace/mover.ts",
+];
+
+if (!INSIDE)
+  it("T2 a move's files, between two ends in a container", () => {
+    const release = path.resolve(import.meta.dirname, "../../../release");
+    const mounts = ["-v", `${release}:/desolate/release:ro`, "-v", `${import.meta.dirname}:/h:ro`];
+    const node = ["node", "--disable-warning=ExperimentalWarning", "--test"];
+    const did = spawnSync(
+      "docker",
+      [
+        ...["run", "--rm", "--privileged", "--network", "none", "--user", "0", ...mounts],
+        ...["-e", "MOVE_ENDS=1", "desolate/base:latest", ...node, "/h/26-move-files.test.ts"],
+      ],
+      { encoding: "utf8", maxBuffer: 1 << 26 },
+    );
+    assert.equal(did.status, 0, did.stdout + did.stderr);
+  });
+
+/** A command at one end, as the user the shares are. */
+const at = (end: string, argv: string[], root = false) => [
+  "-m",
+  "bash",
+  "-c",
+  `for d in workspaces desolate/cache tmp; do mount --bind /ends/$0/$d /$d; done; cd /workspaces
+   ${root ? "" : 'exec setpriv --reuid=desolate --regid=desolate --clear-groups env HOME=/tmp "$@"'}
+   exec "$@"`,
+  end,
+  ...argv,
+];
+const sh = (end: string, script: string) =>
+  execFileSync("unshare", at(end, ["bash", "-ec", script]), { encoding: "utf8" });
+const mac = (script: string) => sh("mac", script);
+const box = (script: string) => sh("box", script);
+const repo = (script: string) => mac(`mkdir -p acme/web; cd acme/web; git init -q; ${script}`);
+const commit = "git add -A; git commit -qm x";
+
+/** Both passes, in movers of their own; `first`: cut after the first. What was said, if refused. */
+const go = async (way: "send" | "bring", first = false, marked: string[] = []) => {
+  const { pass } = await import("/desolate/release/host/move.ts" as string);
+  const end = (name: string) => (argv: string[]) => spawn("unshare", at(name, argv));
+  for (const name of ["mac", "box"]) execFileSync("bash", ["-c", `rm -rf /ends/${name}/tmp/mover`]);
+  try {
+    for (const last of first ? [false] : [false, true])
+      await pass(end("mac"), end("box"), way, last, marked, () => {});
+  } catch (error) {
+    return `${(error as Error).message}\n${(error as { fix?: string }).fix}`;
+  }
+  // (As move.ts does once a move has ended.)
+  if (!first) execFileSync("bash", ["-c", "rm -f /ends/mac/desolate/cache/kept-*"]);
+  return "";
+};
+
+describe("T2 a move's files", { skip: !INSIDE }, () => {
+  beforeEach(() => {
+    const git = "git config --system";
+    execFileSync("bash", [
+      "-ec",
+      `mkdir -p /workspaces /desolate/cache; umount -l /ends/box/workspaces 2>/dev/null || true; rm -rf /ends
+       mkdir -p /ends/{mac,box}/{workspaces,desolate/cache/carried,tmp}; chown -R desolate /ends
+       ${git} safe.directory '*'; ${git} user.name t; ${git} user.email t@example.invalid`,
+    ]);
+  });
+
+  it("is whole only if both ends say so: a box with no room left", async () => {
+    repo(`${commit} --allow-empty; mkdir many; for i in $(seq 300); do echo $i > many/$i; done`);
+    execFileSync("mount", [
+      "-t",
+      "tmpfs",
+      "-o",
+      "nr_inodes=200,mode=777",
+      "x",
+      "/ends/box/workspaces",
+    ]);
+    execFileSync("chown", ["desolate", "/ends/box/workspaces"]);
+    assert.match(await go("send"), /No space left on device/);
+    execFileSync("umount", ["-l", "/ends/box/workspaces"]);
+    assert.equal(await go("send"), "", "control: with room, it goes");
+    assert.equal(box("ls acme/web/many | wc -l").trim(), "300");
+  });
+
+  it("cut and run again, it keeps what was ignored when it began, at either end", async () => {
+    repo(`echo mine > .gitignore; ${commit}; echo mac > mine`);
+    assert.equal(await go("send"), "");
+    // The new .gitignore comes first; what it no longer names is still the Mac's own.
+    box("cd acme/web; echo none > .gitignore; git commit -qam y");
+    assert.equal(await go("bring", true), "");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("cat acme/web/mine; cat acme/web/.gitignore"), "mac\nnone\n");
+    // And the same at the box: it ignores a file of its own that the Mac has not.
+    mac("cd acme/web; rm mine; echo mine > .gitignore; git commit -qam z");
+    assert.equal(await go("send"), "");
+    box("echo box > acme/web/mine");
+    mac("cd acme/web; echo none > .gitignore; git commit -qam w");
+    assert.equal(await go("send", true), "");
+    assert.equal(await go("send"), "");
+    assert.equal(box("cat acme/web/mine; cat acme/web/.gitignore"), "box\nnone\n");
+  });
+
+  it("a worktree beside its repository goes when it was removed there, and nothing is stuck", async () => {
+    repo(`${commit} --allow-empty; git worktree add -q ../side -b s; echo wip > ../side/wip`);
+    assert.equal(await go("send"), "");
+    assert.equal(box("cat acme/side/wip"), "wip\n");
+    box("git -C acme/web worktree remove --force ../side");
+    assert.equal(await go("bring", true), "");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("ls acme"), "web\n");
+    assert.equal(await go("send"), "");
+  });
+
+  it("another file with the same size and date goes", async () => {
+    const pack = (v: string) => `echo ${v} > pack; touch -d 1985-10-26T08:15:00Z pack`;
+    repo(`${pack("v1")}; ${commit}`);
+    assert.equal(await go("send"), "");
+    box(`cd acme/web; ${pack("v2")}`);
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("cat acme/web/pack; stat -c %Y acme/web/pack"), "v2\n499162500\n");
+  });
+
+  it("repositories in repositories, and at any depth, keep what they ignore", async () => {
+    const one = `git init -q; echo mine > .gitignore; echo mac > mine; ${commit}`;
+    repo(`${commit} --allow-empty; mkdir -p packages/in; cd packages/in; ${one}`);
+    mac(`mkdir -p acme/a/b/deep; cd acme/a/b/deep; ${one}`);
+    const both = "cat acme/web/packages/in/mine acme/a/b/deep/mine 2>/dev/null || true";
+    assert.equal(await go("send"), "");
+    assert.equal(box(both), "", "neither went");
+    box(
+      "for d in acme/web/packages/in acme/a/b/deep; do echo box > $d/mine; echo new > $d/new; done",
+    );
+    assert.equal(await go("bring"), "");
+    assert.equal(
+      mac(`${both}; cat acme/web/packages/in/new acme/a/b/deep/new`),
+      "mac\nmac\nnew\nnew\n",
+    );
+  });
+
+  it("a name with a pattern's characters is that name", async () => {
+    repo(`echo '*.env' > .gitignore; ${commit}`);
+    assert.equal(await go("send"), "");
+    box(`cd acme/web; echo right > 'a[1].env'; echo wrong > a1.env
+      for i in 'fix[1]' fix1 'b\\c'; do git worktree add -q ".worktrees/$i" -b f$RANDOM; echo "$i" > ".worktrees/$i/wip"; done`);
+    assert.equal(await go("bring", false, ["acme/web/a[1].env"]), "");
+    assert.equal(mac("cd acme/web; ls *.env; cat *.env"), "a[1].env\nright\n");
+    assert.equal(
+      mac(`cd acme/web/.worktrees; cat 'fix[1]/wip' fix1/wip 'b\\c/wip'`),
+      "fix[1]\nfix1\nb\\c\n",
+    );
+  });
+
+  it("a deleted file does not come back because ignored ones lie beside it", async () => {
+    repo(`mkdir -p old; echo code > old/index.js; echo node_modules/ > .gitignore; ${commit}`);
+    assert.equal(await go("send"), "");
+    box(
+      "cd acme/web; git rm -rq old; git commit -qm y; mkdir -p old/node_modules; echo m > old/node_modules/m",
+    );
+    mac("cd acme/web; mkdir old/node_modules; echo mac > old/node_modules/m");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("cd acme/web; find old -type f; git status --short"), "old/node_modules/m\n");
+  });
+
+  it("a folder at one end and a link at the other: said, with its path", async () => {
+    repo(`echo node_modules/ > .gitignore; ${commit}; mkdir node_modules; echo m > node_modules/m`);
+    assert.equal(await go("send"), "");
+    box("ln -s elsewhere acme/web/node_modules");
+    const said = await go("bring");
+    assert.match(said, /\/workspaces\/acme\/web\/node_modules is a folder at one end.*remove one/);
+    assert.equal(mac("cat acme/web/node_modules/m"), "m\n");
+  });
+
+  it("what is carried: nothing left out stays in the copy, nor goes where it would be lost", () => {
+    const home = execFileSync("bash", ["-c", "getent passwd desolate | cut -d: -f6"], {
+      encoding: "utf8",
+    }).trim();
+    const as = (argv: string[]) =>
+      spawnSync("unshare", at("mac", argv, true), { encoding: "utf8" });
+    fs.mkdirSync("/run/desolate", { recursive: true });
+    const user = (script: string) =>
+      execFileSync("runuser", ["-u", "desolate", "--", "bash", "-ec", script], {
+        encoding: "utf8",
+      });
+    const carried = "/ends/mac/desolate/cache/carried/w1";
+    user(
+      `mkdir -p ${home}/.move-notes; echo one > ${home}/.move-notes/a; echo key > ${home}/.move-notes/key`,
+    );
+    assert.equal(as([...MOVER, "out", "w1", "~/.move-notes"]).status, 0);
+    assert.ok(
+      fs.existsSync(`${carried}/home/.move-notes/key`),
+      "control: it went while it was marked",
+    );
+    const without = as([...MOVER, "out", "w1", "~/.move-notes", "!~/.move-notes/key"]);
+    assert.equal(without.status, 0, without.stderr);
+    assert.deepEqual(fs.readdirSync(`${carried}/home/.move-notes`), ["a"]);
+    assert.equal(
+      mac("cat /desolate/cache/carried/w1/home/.move-notes/a"),
+      "one\n",
+      "as who sends it",
+    );
+    // Its devcontainer failed: it waits, and says so.
+    fs.writeFileSync(`${carried}/arrived`, "");
+    user(`rm -r ${home}/.move-notes`);
+    fs.writeFileSync("/run/desolate/devcontainer.json", '{"state":"failed"}');
+    const failed = as([...MOVER, "in", "w1"]);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /it waits for the devcontainer/);
+    assert.ok(fs.existsSync(`${carried}/arrived`) && !fs.existsSync(`${home}/.move-notes`));
+    fs.writeFileSync("/run/desolate/devcontainer.json", '{"state":"none"}');
+    const taken = as([...MOVER, "in", "w1"]);
+    assert.equal(taken.status, 0, taken.stderr);
+    assert.equal(user(`cat ${home}/.move-notes/a`), "one\n");
+    assert.ok(!fs.existsSync(`${carried}/arrived`));
+  });
+});

@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { EXIT, meant, refuse } from "../shared/exit.ts";
 import { readJson, writeJson } from "../shared/json.ts";
 import { isSlug } from "../shared/names.ts";
+import { printableLines } from "../shared/text.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
 import { attachFiltered } from "./vm/attach.ts";
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -21,8 +22,8 @@ const names = () => (fs.existsSync(DIR) ? fs.readdirSync(DIR).sort() : []);
 const boxOf = (name: string) => readJson<Box | null>(at(name, "box.json"), null);
 
 /** ssh's arguments to a box: a person's ssh configuration, keys, agent and known hosts have no
- *  part in it. */
-export const sshTo = (name: string, box = boxOf(name)): string[] => {
+ *  part in it. `shared`: the name of a connection that others of that name may use. */
+export const sshTo = (name: string, box = boxOf(name), shared = ""): string[] => {
   if (!box)
     refuse(
       `there is no box '${name}'${meant(name, names())}`,
@@ -33,8 +34,7 @@ export const sshTo = (name: string, box = boxOf(name)): string[] => {
     ...{ IdentityFile: at(name, "key"), IdentitiesOnly: "yes", IdentityAgent: "none" },
     ...{ UserKnownHostsFile: at(name, "host"), GlobalKnownHostsFile: "/dev/null" },
     ...{ StrictHostKeyChecking: "yes", HostKeyAlias: "box", BatchMode: "yes" },
-    // One connection for all of a move's commands: another costs four trips there and back.
-    ControlPath: at(name, "c"),
+    ...(shared ? { ControlPath: at(name, shared) } : {}),
     // A line that has gone is known in half a minute, and what waits on it ends.
     ...{ ConnectTimeout: "20", ServerAliveInterval: "10", ServerAliveCountMax: "3" },
   };
@@ -57,6 +57,8 @@ declare namespace quoted {
   >;
 }
 
+/** The person's own ssh, but with none of their agent or display to use from there. */
+const ALONE = ["-a", "-x"];
 const add = async (name: string, target: string, out: Out) => {
   if (!isSlug(name) || !/^[A-Za-z0-9_][\w.-]*@[A-Za-z0-9][\w.:-]*$/.test(target))
     refuse("which box, and where?", "desolate box add den you@192.168.1.20", EXIT.usage);
@@ -64,23 +66,25 @@ const add = async (name: string, target: string, out: Out) => {
   const key = at(name, "key");
   if (!fs.existsSync(key))
     spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "desolate", "-f", key]);
-  const mine = (args: string[], input?: number) =>
-    spawnSync("ssh", args, {
-      stdio: [input ?? "inherit", input === undefined ? "inherit" : "pipe", "inherit"],
-      encoding: "utf8",
-      maxBuffer: 64 * 1024,
-    });
   const failed = () => refuse(`${target} was not set up`, `desolate box add ${name} ${target}`);
   out(`sending desolate to ${target}, as you`);
   const archive = at(name, "release.tar.gz");
-  const packed = spawnSync("tar", ["-czf", archive, "-C", RELEASE_DIR, "."], {
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
-  });
+  const packed = spawnSync(
+    "tar",
+    ["-czf", archive, "--exclude", "./.git", "-C", RELEASE_DIR, "."],
+    {
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+    },
+  );
   if (packed.status !== 0) failed();
   const file = fs.openSync(archive, "r");
   const unpack =
     "rm -rf ~/desolate-setup && mkdir ~/desolate-setup && tar -xz -C ~/desolate-setup && cat /etc/ssh/ssh_host_ed25519_key.pub";
-  const hostKey = /^ssh-ed25519 [A-Za-z0-9+/=]+/.exec(mine([target, unpack], file).stdout ?? "");
+  const did = spawnSync("ssh", [...ALONE, target, unpack], {
+    ...{ stdio: [file, "pipe", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024 },
+  });
+  if (did.stderr) out(printableLines(did.stderr.trim()));
+  const hostKey = /^ssh-ed25519 [A-Za-z0-9+/=]+/.exec(did.stdout ?? "");
   fs.closeSync(file);
   fs.rmSync(archive);
   if (!hostKey) failed();
@@ -92,7 +96,7 @@ const add = async (name: string, target: string, out: Out) => {
     "sudo -u desolate mkdir -p -m 700 /var/lib/desolate/.ssh",
     `echo 'restrict,pty ${pub}' | sudo -u desolate tee /var/lib/desolate/.ssh/authorized_keys >/dev/null`,
   ].join(" && ");
-  if (mine(["-t", target, setup]).status !== 0) failed();
+  if ((await attachFiltered("ssh", [...ALONE, "-t", target, setup])) !== 0) failed();
   const real = spawnSync("ssh", ["-G", target], { encoding: "utf8" }).stdout;
   const told = (word: string) => new RegExp(`^${word} (.+)$`, "m").exec(real)![1]!;
   fs.writeFileSync(at(name, "host"), `box ${hostKey![0]}\n`);

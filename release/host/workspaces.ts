@@ -951,6 +951,9 @@ export const up = async (
   const mine = (key: string) =>
     spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
   const author = { name: mine("user.name"), email: mine("user.email") };
+  // (Asked again where it takes its checkouts, and where its VM starts: a template took minutes,
+  // and the domain may have begun to leave.)
+  refuseAway(domain!);
   // Checked to name this workspace's own VM, in this domain (replies.ts).
   const plan = await rootctl(
     "workspace.plan",
@@ -989,6 +992,7 @@ export const up = async (
     if (template) await b.clone(template, specOf(plan, view.repos));
     else await b.create(specOf(plan, view.repos));
     made = true;
+    refuseAway(domain!);
     await b.start(plan.vm);
     phase("VM booted");
     ({ editorDown, editorStarting, devcontainer } = await startServices(plan));
@@ -1521,14 +1525,15 @@ export const resize = async (target: string | undefined, given: Partial<Size>, o
   out(`next: desolate start ${name}`);
 };
 
-const find = async (target: string | undefined, removing = false) => {
+/** `check`, false: for what may be done to a workspace whose domain is away. */
+const find = async (target: string | undefined, check = true) => {
   const { domain, workspace } = splitTarget(target);
-  refuseAway(domain, removing);
+  if (check) refuseAway(domain);
   return rootctl("workspace.get", { domain, name: workspace }, { quiet: true });
 };
 
 export const stop = async (target: string | undefined, out: Out) => {
-  const w = await find(target);
+  const w = await find(target, false);
   const b = backend();
   // The VM first: its link's port is let go only once nothing in a VM can still dial it (a
   // freed port is anyone's on this machine to take; shared/link.ts).
@@ -1636,6 +1641,7 @@ export const start = async (target: string | undefined, out: Out) => {
     // Its link's connections from its last run end before the start makes its link token
     // new (lima.ts): one proved with the old token carries nothing past it.
     await disconnectWorkspace(w.vm);
+    refuseAway(w.domain);
     await b.start(w.vm);
   }
   const { devcontainer, editorDown, editorStarting } = await startServices(
@@ -2102,7 +2108,8 @@ export const remove = async (
       `desolate rm ${target}`,
       EXIT.usage,
     );
-  const w = await find(target, true);
+  refuseAway(splitTarget(target).domain, true);
+  const w = await find(target, false);
   // What was last seen of its checkouts, kept for its domain past it (keepLooks): as it
   // stopped, or by --if-clean just below.
   const running = (await backend().info(w.vm)).status === "running";

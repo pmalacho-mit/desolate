@@ -21,12 +21,14 @@ then stops them, copies what changed since, and starts them there. Later trips t
 changed. A devcontainer is built anew on the box, which takes its minutes the first time.
 
 **If it stops halfway** (the line went, the lid closed), your Mac's copy is as it was. Run the
-same command again: it goes on from there. At no moment do both ends take the domain for theirs:
-stopped at the very end of a `send`, neither does until you run it again. While the domain is away the Mac keeps its files, and
-every command that would use them says which box has it. What comes back is put together beside
-them and takes their place once whole; the copy it replaced stays in `repos.before` until the
-next `send`. What is left on the box can go, to free its disk: `desolate rm acme/w1`, then
-`desolate rm acme --discard`, there.
+same command again: it goes on from there. At no moment do both ends take the domain for theirs.
+From when its workspaces are stopped until the other end has all of it, neither does; if `send`
+itself was killed then, run it again, or stay with `desolate domain acme bring --without-box`.
+
+While the domain is away the Mac keeps its files, and every command that would use them says which
+box has it. What comes back is put together beside them and takes their place once whole; the copy
+it replaced stays in `repos.before` until the next `send`. What is left on the box can go, to free
+its disk: `desolate rm acme/w1`, then `desolate rm acme --discard`, there.
 
 **If the box is lost**, `desolate domain acme bring --without-box` gives you this Mac's copy again
 as it was when you sent it; it says when that was. What was done on the box since is not in it. If
@@ -39,7 +41,7 @@ removed it: nothing puts the two together for you.
   domain's network rules; the name and email you commit with.
 - **Stays, at both ends:** what git ignores. `node_modules` built on an arm64 Mac is no use on
   x64, and the Mac's own is still there when the domain comes home. (One exception, as in a git
-  checkout: a file that the other end has in git takes the place of one ignored here.)
+  checkout: a file that the other end has and does not ignore takes the place of one ignored here.)
 - **Secrets stay** unless you mark them. `send` names those that stayed.
 - Programs that run in a workspace end when it stops (`send` names the agents at work first).
   Workspaces you make on the box stay there; the branches and worktrees of theirs come.
@@ -58,7 +60,7 @@ desolate domain acme carry remove '~/.claude'
 The list begins with `~/.claude`, where Claude Code keeps its conversations and settings, so
 `claude --continue` in the same checkout goes on where the other machine stopped. Its sign-in
 (`.credentials.json`) and its caches are left out (`!` before a path leaves it out), and so is
-`~/.claude.json`, which may hold an API key: on a new machine Claude Code asks its first
+`.claude.json`, which may hold an API key: on a new machine Claude Code asks its first
 questions again, and signs in there with a token you give that domain.
 
 They are copied out of a workspace once it has stopped, and into it by its container's own user
