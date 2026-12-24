@@ -60,7 +60,8 @@ install -d /etc/sysusers.d /etc/polkit-1/rules.d
 systemd-sysusers /etc/sysusers.d/desolate.conf
 install -d -o desolate -g desolate -m 0700 /var/lib/desolate
 
-# Folders. files/ is open to nobody but root: each reader has a view of it (ready.sh).
+# Folders. files/ is open to nobody but root: each reader has a view of it (ready.sh). Disk has no
+# limit, as memory has (desolate.slice): VMs and shared files grow as far as this machine has room.
 install -d -m 0755 $S $S/vm $S/files/domains
 chmod 0700 $S/files
 install -d -o desolate -g desolate -m 0755 $S/release
@@ -107,7 +108,7 @@ echo '$nrconf{override_rc}{qr(^desolate-)} = 0;' >/etc/needrestart/conf.d/desola
 install -d $ETC/desolate-.service.d
 put() { install -m 0644 "$HERE/$1" "$2.new" && mv "$2.new" "$2"; }
 put hold.conf $ETC/desolate-.service.d/10-hold.conf
-for u in desolate-root desolate-base dsl-ready; do put $u.service $ETC/$u.service; done
+for u in desolate-root.service desolate-base.service dsl-ready.service desolate.slice; do put $u $ETC/$u; done
 for d in $(nn "$D"); do put desolate-ws@.service "$ETC/desolate-ws-$d@.service"; done
 systemctl daemon-reload
 # (Not restarted: the VMs' units require it, and would be stopped.)

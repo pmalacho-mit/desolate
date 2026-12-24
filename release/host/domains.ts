@@ -230,6 +230,8 @@ export const removeRepo = async (domain: string, repo: string, discard: boolean,
       );
   }
   const done = await rootctl("domain.remove-repo", { slug: domain, repo }, { quiet: true });
+  const { places } = backend();
+  await places?.drop(domain, parseRepo(repo)!);
   workspaces.forgetLooks(domain, done.repo);
   await (await import("./templates.ts")).removeAll(domain);
   if (!done.removed)
@@ -242,7 +244,7 @@ export const removeRepo = async (domain: string, repo: string, discard: boolean,
       `note: it was the domain's environment; new workspaces run the devcontainer.json of the first checkout that has one (to choose: desolate domain ${domain} env --from <owner>/<repo>).`,
     );
   out(
-    `kept: the repository itself, its mirror and its keys (${done.others === 0 ? "no other domain lists it" : `${done.others} other domain(s) list it`}). A stopped workspace of ${domain} drops it at its next start.`,
+    `${places ? "its mirror went too: another domain may bring it" : `kept: the repository itself, its mirror and its keys (${done.others === 0 ? "no other domain lists it" : `${done.others} other domain(s) list it`})`}. A stopped workspace of ${domain} drops it at its next start.`,
   );
 };
 

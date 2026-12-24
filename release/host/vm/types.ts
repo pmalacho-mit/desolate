@@ -134,12 +134,14 @@ export interface Backend {
    *  user of its own sees its shares as that user's (systemd.ts). */
   guestUid?(name: string): number;
   /** Where a domain's folder is one of a fixed number of places (systemd.ts): one given to a
-   *  domain before the root makes it, a repository's mirror in it shown to the root, and the
-   *  place emptied and taken back once the root removed the domain. A machine with these holds
-   *  no key and asks no forge: a repository comes to it as a mirror. */
+   *  domain before the root makes it, a repository's mirror in it shown to the root, that
+   *  mirror removed once the repository left the domain, and the place emptied and taken back
+   *  once the root removed the domain. A machine with these holds no key and asks no forge: a
+   *  repository comes to it as a mirror. */
   places?: {
     give(domain: string): Promise<void>;
     repo(domain: string, repo: Repo): Promise<void>;
+    drop(domain: string, repo: Repo): Promise<void>;
     take(domain: string): Promise<void>;
   };
 }
