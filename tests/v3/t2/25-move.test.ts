@@ -675,7 +675,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       );
       assert.match(
         await words("[data-move-failed]"),
-        /desolate: the box den:\s+\| no\s+\| desolate: do this\s+\| fix: curl box.invalid\s+fix: the same again/,
+        /desolate: the box den:\s+\| no\s+\| desolate: do this\s+\|\s+fix: curl box.invalid\s+fix: the same again/,
       );
       meddle("open", null);
       // One that hangs is ended by the command the card has.

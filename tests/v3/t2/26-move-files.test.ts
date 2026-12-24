@@ -240,7 +240,7 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     const said = await go("bring", true);
     assert.match(
       said,
-      /\/workspaces\/acme\/web\/node_modules[^]*is a folder at one.*yours on the box/,
+      /node_modules\n[^]*in \/workspaces\/acme\/web\/\n[^]*is a folder at one.*yours on the box/,
     );
     assert.equal(mac("cat acme/web/node_modules/m"), "m\n");
     // On the way there it is the Mac's that can go: the box's workspaces do not run.
