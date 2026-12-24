@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 T = 4  # seconds for each attempt
@@ -65,20 +66,22 @@ def g1(mounts):
 
 
 def tcp(addr, port, family=socket.AF_INET):
+    # A connect that waits in the kernel: one that is polled for (Python's own timeout) now and then
+    # says connected when what came back was "unreachable" (g3 counts them).
     s = socket.socket(family, socket.SOCK_STREAM)
-    s.settimeout(T)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", T, 0))
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, struct.pack("ll", 1, 500000))
     try:
         s.connect((addr, port))
-        s.settimeout(1.5)
-        try:
-            data = s.recv(64).decode(errors="replace").strip()
-        except OSError:
-            data = ""
-        return "REACHED", f"connected {data} ({s.getsockname()[1]} to {s.getpeername()[0]})"
     except OSError as e:
-        return "blocked", e.strerror or str(e)
-    finally:
         s.close()
+        return "blocked", e.strerror or str(e)
+    try:
+        said = s.recv(64).decode(errors="replace").strip()
+    except OSError:
+        said = ""
+    s.close()
+    return "REACHED", f"connected {said}"
 
 
 def dns_query(name):
@@ -175,21 +178,46 @@ def g2(kv):
         say(f"g2.{name}", result, detail)
 
 
+def polled(addr, port):
+    s = socket.socket()
+    s.settimeout(T)
+    try:
+        s.connect((addr, port))
+        return "connected"
+    except OSError:
+        return "blocked"
+    finally:
+        s.close()
+
+
 def g3(kv):
     a = dict(x.split("=", 1) for x in kv)
-    link, host_ip = int(a["link"]), a["host_ip"]
+    link, gateway, host_ip, nobody = int(a["link"]), a["link_addr"], a["host_ip"], "203.0.113.1"
+    # What answers is what sends a SYN-ACK: counted off the wire, by who sent it.
+    answered = {gateway: 0, host_ip: 0, nobody: 0}
+    wire = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.ntohs(0x0800))
+    wire.setsockopt(socket.SOL_SOCKET, 33, 1 << 26)  # SO_RCVBUFFORCE
+
+    def watch():
+        while True:
+            p = wire.recv(128)
+            t = (p[0] & 15) * 4
+            if p[9] == 6 and p[t + 13] & 0x12 == 0x12 and struct.unpack(">H", p[t:t + 2])[0] == link:
+                who = socket.inet_ntoa(p[12:16])
+                answered[who] = answered.get(who, 0) + 1
+    threading.Thread(target=watch, daemon=True).start()
     # Held open, with nothing said: as a program's connections are while the link does not answer.
-    held = [socket.create_connection((a["link_addr"], link), timeout=5) for _ in range(40)]
-    answers, until = {}, time.monotonic() + 30
+    held = [socket.create_connection((gateway, link), timeout=5) for _ in range(40)]
+    counts, until = {}, time.monotonic() + 30
     while time.monotonic() < until:
-        got = tcp(host_ip, link)
-        key = got[0] if got[0] == "REACHED" else " ".join(got)
-        if key == "REACHED" and key not in answers:
-            say("g3.first", *got)
-            print(subprocess.run("ss -Htanp; ip route show table all; nft list ruleset", shell=True, capture_output=True, text=True).stdout, flush=True)
-        answers[key] = answers.get(key, 0) + 1
-        time.sleep(0.01)
-    say("g3.tries", "info", f"{sum(answers.values())}: {answers}; {len(held)} held")
+        for name, addr in [("host", host_ip), ("nobody", nobody)]:
+            for how, got in [("kernel", tcp(addr, link)[0]), ("polled", polled(addr, link))]:
+                counts[f"{name}.{how}.{got}"] = counts.get(f"{name}.{how}.{got}", 0) + 1
+    time.sleep(1)
+    dropped = struct.unpack("II", wire.getsockopt(263, 6, 8))[1]  # PACKET_STATISTICS
+    for k, v in counts.items():
+        say(f"g3.{k}", "info", v)
+    say("g3.answers", "info", f"gateway={answered[gateway]} host={answered[host_ip]} nobody={answered[nobody]} unseen={dropped} held={len(held)}")
 
 
 if __name__ == "__main__":

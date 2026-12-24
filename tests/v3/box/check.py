@@ -448,8 +448,10 @@ def step_guarantees():
         def tries(name, vm=vms["held"], own=False):
             code, out = in_vm(vm, f"nft flush ruleset; python3 - g3 link_addr=192.168.5.2 link=22023 host_ip={host_ip}", stdin=guest, timeout=90, own=own)
             write(f"{OUT}/link-port-{name}.txt", out)
-            n = re.findall(r"^g3\.tries: info \| (\d+)", out, re.M)
-            held(f"held.link-port.{name}", n and int(n[0]) > 100 and "REACHED" not in out, last(out))
+            n = {k: int(v) for k, v in re.findall(r"^g3\.(\S+): info \| (\d+)$", out, re.M)}
+            seen = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", out)}
+            control(f"held.link-port.{name}.its-own-link-answers", seen.get("gateway", 0) >= 40 and seen.get("unseen") == 0, out[-90:])
+            held(f"held.link-port.{name}", n.get("host.kernel.blocked", 0) > 100 and "host.kernel.REACHED" not in n and seen.get("host") == 0, n)
             return bool(n)
 
         def starting():
