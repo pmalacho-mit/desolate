@@ -1,0 +1,69 @@
+# A domain on another machine: `desolate box`
+
+A domain can work on a Linux machine of yours (a "box") for a while and come back: its
+repositories with the work no commit holds, and its conversations with an agent. It is on one
+machine at a time. Pushing, approving and the keys stay on your Mac: a box holds none, so an
+offer made there is made again here, once the domain is home.
+
+```bash
+desolate box add den you@192.168.1.20            # once: sets the machine up, over your own ssh
+desolate domain acme send --to den --stop        # its workspaces are stopped here, and start there
+desolate box run den -- exec acme/w1 -- claude --continue   # the box's own desolate, on this terminal
+desolate domain acme bring --stop                # back, with what was done there
+```
+
+`box add` needs Ubuntu 24.04 or newer on x86_64, with KVM, and your sudo there (it asks for
+your password in your own terminal). After that the Mac reaches the box with a key of its own.
+Run it again after you update desolate on the Mac: both ends must be of one version.
+
+**You can go on working while it goes.** `send` first copies everything as your workspaces run,
+then stops them, copies what changed since, and starts them there. Later trips take only what
+changed. A devcontainer is built anew on the box, which takes its minutes the first time.
+
+**If it stops halfway** (the line went, the lid closed), your Mac's copy is as it was. Run the
+same command again: it goes on from there. While the domain is away the Mac keeps its files, and
+every command that would use them says which box has it. What comes back is put together beside
+them and takes their place once whole; the copy it replaced stays in `repos.before` until the
+next `send`.
+
+## What goes, and what stays
+
+- **Goes:** every file git does not ignore, committed or not, stashes, branches, worktrees; the
+  domain's network rules; the name and email you commit with.
+- **Stays, at both ends:** what git ignores. `node_modules` built on an arm64 Mac is no use on
+  x64, and the Mac's own is still there when the domain comes home. (One exception, as in a git
+  checkout: a file that the other end has in git takes the place of one ignored here.)
+- **Secrets stay** unless you mark them. `send` names those that stayed.
+- Programs that run in a workspace end when it stops (`send` names the agents at work first).
+  Workspaces you make on the box stay there; the branches and worktrees of theirs come.
+- On a Mac's disk `Foo` and `foo` are one file. Two such files from a box are named at the end.
+
+## Conversations, and other files outside the repositories
+
+```bash
+desolate domain acme carry                              # the list, and what stayed the last time
+desolate domain acme carry add '~/notes'                # a path in each workspace
+desolate domain acme carry add acme/web/.env            # a file git ignores
+desolate domain acme carry add secret:ACME-API-KEY      # a secret's value
+desolate domain acme carry remove '~/.claude'
+```
+
+The list begins with `~/.claude`, where Claude Code keeps its conversations and settings, so
+`claude --continue` in the same checkout goes on where the other machine stopped. Its sign-in
+(`.credentials.json`) and its caches are left out (`!` before a path leaves it out), and so is
+`~/.claude.json`, which may hold an API key: on a new machine Claude Code asks its first
+questions again, and signs in there with a token you give that domain.
+
+They are copied out of a workspace once it has stopped, and into it by its container's own user
+when it starts at the other end: added and replaced, never deleted. Between the two they are in
+the domain's cache folder, which every workspace of the domain can read.
+
+## What a box is trusted with
+
+The box holds the domain's files, and the secrets you marked: whoever has root there has them.
+Your Mac takes nothing from it on trust. What comes back is unpacked in a VM of that domain, so
+a box that lies can do what a workspace of the domain can do, and no more; look at what comes
+home as you would at any offer.
+
+Not yet: the editor and dev servers of a box from the Mac's browser, one box for two Macs, and
+arm64 boxes.

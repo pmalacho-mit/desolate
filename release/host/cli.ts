@@ -73,6 +73,11 @@ declare namespace askedForHelp {
 
 const main = async (argv: string[]): Promise<number> => {
   const [first, ...rest] = argv;
+  // What a Mac asks of a box as it moves a domain: a program's words, and no command of a person's.
+  if (first === "box-end") {
+    await (await import("./move.ts")).boxEnd(rest, out);
+    return Number(process.exitCode ?? EXIT.ok);
+  }
   const verb = first === "--version" ? "version" : first;
   // The command line, read by the verb's commands (shared/commands.ts).
   const read = () => parse([verb ?? "", ...rest]);
@@ -127,10 +132,6 @@ const main = async (argv: string[]): Promise<number> => {
       "desolate is not set up on this Mac yet: it was never bootstrapped here",
       "desolate bootstrap   (5 to 10 minutes the first time)",
     );
-  if (verb === "box" && rest[0] === "end") {
-    await (await import("./move.ts")).boxEnd(rest.slice(1), out);
-    return Number(process.exitCode ?? EXIT.ok);
-  }
   if (verb === "box") {
     const { positionals, rest: command } = read();
     return (await import("./boxes.ts")).boxCommand(positionals, command, out);

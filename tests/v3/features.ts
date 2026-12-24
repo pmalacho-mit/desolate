@@ -394,6 +394,15 @@ export const FEATURES: Feature[] = [
     boundary: true,
   },
   {
+    id: "move",
+    what: "a domain sent to a Linux box and brought back, with its uncommitted work and conversations",
+    code: ["release/host/move.ts", "release/host/boxes.ts", "release/workspace/mover.ts"],
+    tests: ["t2/25-move"],
+    docs: ["release/docs/boxes.md"],
+    shots: [],
+    boundary: true,
+  },
+  {
     id: "docs",
     what: "the docs themselves, and what is said to agents",
     code: ["release/docs/", "release/README.md", "release/AGENTS.md"],

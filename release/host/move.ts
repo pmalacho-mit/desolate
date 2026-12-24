@@ -137,7 +137,7 @@ const moverVm = (domain: string) =>
 /** Every few seconds, for as long as the mover lives, its kernel lets go of the files it has read.
  *  A share's file that a guest remembers is one the Mac holds open, of the 263,168 it can: a
  *  domain of so many files would stop every program on it. */
-const FORGET = `setsid sh -c 'while echo 2 >/proc/sys/vm/drop_caches; do sleep 3; done' >/dev/null 2>&1 </dev/null &`;
+const FORGET = `setsid sh -c 'while echo 2 >/proc/sys/vm/drop_caches; do sleep 1; done' >/dev/null 2>&1 </dev/null &`;
 
 const openMover = async (domain: string, files = paths.domainRepos(domain)): Promise<Start> => {
   const b = backend();
@@ -286,7 +286,7 @@ const reach = (box: string, out: Out) => {
   const ssh = sshTo(box);
   // In the background, with none of our pipes: it would hold them open after us.
   spawnSync("ssh", ["-MNf", ...ssh], { stdio: "ignore" });
-  const line = (op: string, domain: string) => `desolate box end ${quoted([op, domain, VERSION])}`;
+  const line = (op: string, domain: string) => `desolate box-end ${quoted([op, domain, VERSION])}`;
   return {
     start: (op: string, domain: string) => started("ssh", [...ssh, line(op, domain)], {}),
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
@@ -373,7 +373,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     for (const old of ["repos.before", "repos.coming"])
       fs.rmSync(path.join(paths.domain(domain), old), { recursive: true, force: true });
     out(
-      `${domain} is on ${to}; nothing could be used for ${Math.round((Date.now() - paused) / 1000)} s. Making its workspaces there.`,
+      `${domain} is on ${to}; nothing could be used for ${Math.round((Date.now() - paused) / 1000)} s. Making its workspaces there (a devcontainer is built anew: minutes, the first time).`,
     );
     const kept = listed.filter((s) => !entries.includes(`secret:${s.name}`)).map((s) => s.name);
     if (kept.length)
