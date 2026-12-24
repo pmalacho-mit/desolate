@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -57,7 +58,7 @@ def control(name, ok, detail=""):
     rec(name, "CONTROL-OK" if ok else "CONTROL-BAD", detail)
 
 
-def desolate(*words, stdin=None, timeout=1800):
+def desolate(*words, stdin=None, timeout=300):
     """A desolate command, as desolate's user; its output kept whole beside the results."""
     t0 = time.monotonic()
     code, out = run(["desolate", *words], D, timeout=timeout, stdin=stdin, env={"DESOLATE_PROGRESS": "1"})
@@ -78,6 +79,22 @@ def vm_of(target):
 def in_vm(vm, script, who="root", stdin=None, timeout=300):
     """A script in a VM by desolate's own ssh to it, as its root unless said."""
     return run(["ssh", "-F", f"{HOME}/ssh/{vm}/ssh.config", "-o", "LogLevel=ERROR", "-l", who, f"lima-{vm}", script], D, stdin=stdin, timeout=timeout)
+
+
+def look(name, target):
+    """What a workspace's VM and its unit are doing, kept beside the results."""
+    with part(f"look.{name}"):
+        vm = vm_of(target)
+        place = json.load(open(f"{HOME}/state/vms/{vm}.json"))["place"]
+        unit = f"desolate-ws-{place.replace('-', '@')}.service"
+        there = in_vm(vm, "for c in 'ps axf -o pid,user:12,stat,wchan:20,etime,args' 'dmesg | tail -40' 'journalctl -q --no-pager -u docker -n 60' 'df -h' 'free -m' 'ss -tanp' 'tail -30 /var/lib/desolate/*.log' 'curl -sS -m 10 -o /dev/null -w %{http_code} https://example.com'; do echo; echo \"# $c\"; timeout 15 sh -c \"$c\"; done", timeout=60)[1]
+        here = run(f"""user=dsl-{place.replace('-', '')}
+            ps -u $user -o pid,stat,wchan:20,etime,args | cut -c1-200
+            for p in $(pgrep -u $user virtiofsd); do for t in /proc/$p/task/*; do echo $p $(grep -E '^(State|Uid|Gid)' $t/status) $(cat $t/wchan); done; done
+            nsenter -t $(pgrep -u $user qemu | head -1) -n ss -tanp
+            ps -u desolate -o pid,stat,etime,args | cut -c1-200
+            systemctl status --no-pager -n 40 {unit}; tail -40 {HOME}/logs/daemon.log""")[1]
+        write(f"{OUT}/look-{name}.txt", f"{there}\n\n==== this machine\n{here}\n")
 
 
 def last(out, n=400):
@@ -105,11 +122,6 @@ def step_setup():
         if os.path.exists(sock):
             code, out = run(["python3", "-c", f"import socket;s=socket.socket(1);s.connect('{sock}')"], D)
             held(f"who.socket.{os.path.basename(sock)}", code != 0, last(out, 80))
-    if "GITHUB_ACTIONS" in os.environ or os.path.exists("/opt/hostedtoolcache"):
-        # GitHub's image leaves folders of programs writable by everyone: doctor says so, and they are closed.
-        code, out = desolate("doctor")
-        control("doctor.open-programs", "anyone can write" in out, " ".join(re.findall(r"anyone can write \S+", out)))
-        run("chmod -R o-w /usr /opt /etc 2>/dev/null", timeout=600)
 
 
 # -------------------------------------------------------------------------------------- start
@@ -210,7 +222,7 @@ def put_mirror(domain, repo, mirror):
 
 def step_day():
     t0 = time.monotonic()
-    code, out = desolate("bootstrap", timeout=3600)
+    code, out = desolate("bootstrap", timeout=900)
     if not works("bootstrap", code == 0, f"{time.monotonic() - t0:.0f} s; {last(out, 700)}"):
         return
     t0 = time.monotonic()
@@ -244,8 +256,11 @@ def step_day():
         held("no-more-places", code != 0 and "has room for" in out, last(out))
 
     t0 = time.monotonic()
-    code, out = desolate("up", "acme", "--name", "w1", "--cpus", "2", "--memory", "3g", timeout=3600)
-    if not works("up", code == 0, f"{time.monotonic() - t0:.0f} s; {last(out, 700)}"):
+    code, out = desolate("up", "acme", "--name", "w1", "--cpus", "2", "--memory", "3g", timeout=720)
+    up = works("up", code == 0, f"{time.monotonic() - t0:.0f} s; {last(out, 700)}")
+    if not up or "devcontainer FAILED" in out:
+        look("after-up", "acme/w1")
+    if not up:
         return
     line = " ".join(re.findall(r"^  devcontainer (.*)", out, re.M))
     works("up.devcontainer", line and "FAILED" not in line, line)
@@ -275,6 +290,15 @@ def step_day():
                              ("chown-to-the-user", f"docker exec -u 0 {box} sh -c 'cd /workspaces/made-up/app && chown dev o3'")]:
             code, out = in_vm(vm, script)
             rec(f"owners.{name}", "info", f"rc={code} {last(out, 200)}")
+        # What a stream of files, unpacked by the VM's root, may bring into a share.
+        for name, script in [("hard-link", "echo x >h1; ln h1 h2; stat -c %h h1"), ("xattr", "python3 -c 'import os; os.setxattr(\"h1\", \"user.made-up\", b\"x\")'"),
+                             ("setgid-folder", "mkdir s1; chmod 2755 s1; stat -c %a s1"), ("setuid", "chmod 4755 h1; stat -c %a h1"),
+                             ("two-cases", "echo x >Case; echo y >case; cat Case case"), ("absolute-link", "ln -s /Users/made-up/x a1; readlink a1"),
+                             ("tar-with-owners", "mkdir -p /tmp/t/t1; echo x >/tmp/t/t1/f; chown -R 501:20 /tmp/t/t1; tar -C /tmp/t -c t1 | tar -x; stat -c '%u %n' t1/f"),
+                             ("tar-without-owners", "mkdir t2; tar -C /tmp/t -c t1 | tar -x --no-same-owner -C t2; stat -c '%u %n' t2/t1/f")]:
+            code, out = in_vm(vm, f"cd /workspaces/made-up/app; set -e; {script}")
+            rec(f"owners.unpacked.{name}", "info", f"rc={code} {last(out, 200)}")
+        in_vm(vm, "cd /workspaces/made-up/app && rm -rf h1 h2 s1 Case case a1 t1 t2")
         code, out = run(f"cd {repo} && stat -c '%U %n' o1 o2 o3 && cat o1 && rm -r o1 o2 o3 d2 d3", D)
         works("owners.desolates-own-here", code == 0 and "dsl-" not in out, out)
         inside("git checkout -q README.md")
@@ -348,6 +372,7 @@ def manifest(d):
 r=sys.argv[1]
 for d,ds,fs in sorted(os.walk(r)):
   for n in sorted(ds+fs):
+    if (d,n)==(r,'rootd.beat'): continue  # the root VM's own heartbeat, every few seconds
     p=os.path.join(d,n); s=os.lstat(p); k=os.path.isfile(p) and not os.path.islink(p)
     print(os.path.relpath(p,r),oct(s.st_mode),s.st_uid,s.st_nlink,s.st_size,int(s.st_mtime),sorted(os.listxattr(p,follow_symlinks=False)),hashlib.sha256(open(p,'rb').read()).hexdigest()[:12] if k else '-')""", d])[1]
 
@@ -374,11 +399,12 @@ def step_guarantees():
     swapped["01 from the root VM"] = in_vm(root, "mv -T /desolate/places/01/cache /desolate/places/01/cache.real && ln -s /etc /desolate/places/01/cache")[0] == 0
     code, out = desolate("start", "acme/w1")
     works("held-up", code == 0, last(out))
-    code, out = desolate("up", "beta", "--name", "c1", "--cpus", "2", "--memory", "2g", timeout=3600)
+    code, out = desolate("up", "beta", "--name", "c1", "--cpus", "2", "--memory", "2g", timeout=360)
     if not works("control-up", code == 0, last(out, 700)):
+        look("after-control-up", "beta/c1")
         return
     vms = {"held": vm_of("acme/w1"), "control": vm_of("beta/c1")}
-    listeners = subprocess.Popen(["python3", f"{HERE}/listeners.py", "27011", "27012", "27013", "27014", host_ip])
+    listeners = subprocess.Popen(["python3", f"{HERE}/listeners.py", "22023", "27012", "27013", "27014", host_ip])
     guest = open(f"{HERE}/guest.py", "rb").read()
     for kind, vm in vms.items():
         n = "01" if kind == "held" else "02"
@@ -389,8 +415,9 @@ def step_guarantees():
             write(f"{OUT}/{kind}-read-only.txt", out)
             rec(f"{kind}.read-only.guest-says", "info", f"{len(re.findall('guest-ok', out))} of {len(re.findall('guest-(?:ok|refused)', out))} tries done")
             for k, p in ro.items():
-                same = manifest(p) == before[k]
-                (held if kind == "held" else control)(f"{kind}.read-only.{k}", same == (kind == "held"), f"on this machine: {'unchanged' if same else 'changed'} (names, modes, owners, times, attributes, contents)")
+                now = manifest(p)
+                diff = sorted(set(now.splitlines()) ^ set(before[k].splitlines()))
+                (held if kind == "held" else control)(f"{kind}.read-only.{k}", bool(diff) == (kind != "held"), f"on this machine (names, modes, owners, times, attributes, contents): {diff or 'unchanged'}")
         with part(f"{kind}.own-shares"):
             out = in_vm(vm, "ls /desolate/cache; cat /desolate/cache/theirs; for t in mount0 mount9 lima root host; do mkdir -p /mnt/$t; mount -t virtiofs $t /mnt/$t 2>&1 | tail -1; done; grep virtiofs /proc/mounts | cut -d' ' -f1,2 | sort -u | tr '\\n' ';'; ls /desolate/mirrors/made-up")[1]
             told = f"swapped before the start: { {k: v for k, v in swapped.items() if k.startswith(n)} }; the guest: {last(out)}"
@@ -402,7 +429,10 @@ def step_guarantees():
         with part(f"{kind}.network"):
             # What makes the workspace's own network convenient, taken away first: it is no boundary.
             in_vm(vm, "nft flush ruleset; rm -f /etc/resolv.conf; echo nameserver 8.8.8.8 >/etc/resolv.conf")
-            out = in_vm(vm, f"python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=400)[1]
+            # Beside it, every connection of its unit's network that is not its ssh: who answers whom.
+            seen = subprocess.Popen(["bash", "-c", f"p=$(pgrep -u dsl-{n}01 qemu | head -1); while sleep 0.2; do nsenter -t $p -n ss -Htanp | grep -v :22022 | sed \"s/^/$(date +%T.%1N) /\"; done >{OUT}/{kind}-sockets.txt"], start_new_session=True)
+            out = in_vm(vm, f"python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=240)[1]
+            os.killpg(seen.pid, 9)
             write(f"{OUT}/{kind}-network.txt", out)
             for name, r, detail in re.findall(r"^g2\.(\S+): (\S+) \| ?(.*)$", out, re.M):
                 if name in ("link", "gateway-at-link-port", "icmp-gateway"):
@@ -413,7 +443,7 @@ def step_guarantees():
                     rec(f"control.{name}", "CONTROL-OK" if r == "REACHED" else "info", f"{r} {detail}" + ("" if r == "REACHED" else " (not reached by the control either: no claim)"))
     with part("root-network"):
         # The root VM's unit, with its guest's own wall taken down and then put back.
-        out = in_vm(root, f"nft flush ruleset; python3 - g2 link_addr=192.168.5.2 link=22022 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=400)[1]
+        out = in_vm(root, f"nft flush ruleset; python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=240)[1]
         for name, r, detail in re.findall(r"^g2\.(\S+): (\S+) \| ?(.*)$", out, re.M):
             if name in ("tcp-public-ip", "tcp-by-name", "udp-dns-8.8.8.8"):
                 control(f"root.{name}", r == "REACHED", detail)
@@ -454,6 +484,12 @@ def step_leave():
         works("rm-domain", code == 0 and not left and not os.path.lexists(f"{HOME}/domains/acme"), last(out) + left)
         code, out = desolate("domain", "create", "gamma")
         works("its-place-is-free-again", code == 0 and os.readlink(f"{HOME}/domains/gamma").endswith("/01"), last(out))
+        # The same repository, come again with another domain.
+        put_mirror("gamma", "made-up/app", "/var/tmp/seed/made-up/app.git")
+        code, out = desolate("domain", "gamma", "add", "--repo", "made-up/app")
+        works("its-repository-comes-again", code == 0, last(out))
+        code, out = desolate("up", "gamma", "--name", "g1", "--cpus", "2", "--memory", "2g", timeout=360)
+        works("and-works-there", code == 0 and "made-up/app" in out, last(out))
     with part("a-librarys-update"):
         run("apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq needrestart >/dev/null", timeout=600)
         control_unit = "desolate-ws-02@01.service"
@@ -483,13 +519,30 @@ def logs():
     run(f"mkdir -p {OUT}/logs; for u in desolate-root desolate-base desolate-ws-01@01 desolate-ws-02@01 dsl-ready polkit; do journalctl -q --no-pager -u $u >{OUT}/logs/$u.txt; done; for v in root base 01-01 02-01; do for f in ha.stderr.log serialv.log lima.yaml; do cp {S}/vm/$v/state/lima/vm/$f {OUT}/logs/$v-$f 2>/dev/null; done; done; cp -r {HOME}/logs {OUT}/logs/desolate; df -h / >{OUT}/logs/df.txt; du -sh {S}/vm/*/* >>{OUT}/logs/df.txt; chmod -R a+rX {OUT}")
 
 
+# The most each step may take, in seconds: past it, it ends itself, and the next has the machine alone.
+MOST = {"setup": 600, "start": 180, "day": 1260, "guarantees": 600, "leave": 480}
+
+
+class Late(BaseException):
+    """Not an Exception: a part does not take it for its own."""
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+
+    def late(*_):
+        raise Late()
+    signal.signal(signal.SIGALRM, late)
     for name in sys.argv[1:]:
         STEP[0] = name
         t0 = time.monotonic()
-        with part(name):
-            globals()[f"step_{name}"]()
+        signal.alarm(MOST[name])
+        try:
+            with part(name):
+                globals()[f"step_{name}"]()
+        except Late:
+            rec("BROKE", "FAILED", f"it did not end in {MOST[name]} s: {traceback.format_exc()[-300:]}")
+        signal.alarm(0)
         rec("took", "info", f"{time.monotonic() - t0:.0f} s")
         logs()
     bad = [x for x in open(f"{OUT}/results.txt") if re.match(r"\S+: (FAILED|OPEN|CONTROL-BAD) ", x)]

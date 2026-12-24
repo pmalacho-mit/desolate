@@ -8,6 +8,7 @@
 # VM is left alone. Every folder a unit is given has only root's folders above it, so nothing but
 # root can put a link in the place of one: systemd follows links there, as root.
 set -euo pipefail
+export LC_ALL=C
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=/usr/local/libexec/desolate TOOLS=/usr/local/lib/desolate SHARE=/usr/local/share/desolate
 S=/srv/desolate ETC=/etc/systemd/system
@@ -15,7 +16,7 @@ refuse() { printf 'setup.sh: %s\n  fix: %s\n' "$1" "$2" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || refuse "it is not run as root" "sudo $0"
 [ "$(uname -m)" = x86_64 ] || refuse "only x86_64 has been tried, and this machine is $(uname -m)" "use an x86_64 machine"
 [ "$(systemctl --version | awk 'NR == 1 { print $2 }')" -ge 255 ] || refuse "systemd here is older than 255" "use Ubuntu 24.04 or newer"
-if [ $# = 0 ] && [ -f $SHARE/places ]; then read -r D V <$SHARE/places; else D=${1:-8} V=${2:-8}; fi
+if [ $# = 0 ] && [ -f $SHARE/setup ]; then read -r D V _ <$SHARE/setup; else D=${1:-8} V=${2:-8}; fi
 [[ $D =~ ^[1-9][0-9]?$ && $V =~ ^[1-9][0-9]?$ ]] || refuse "how many places: two numbers from 1 to 99" "sudo $0 8 8"
 nn() { seq -f %02g 1 "$1"; }
 
@@ -116,5 +117,6 @@ systemctl enable --quiet --now dsl-ready.service
 # The permission, last: the names above, to start and to stop.
 names() { nn "$1" | paste -sd'|'; }
 sed -e "s/@DOMAINS@/$(names "$D")/" -e "s/@VMS@/$(names "$V")/" "$HERE/desolate.rules" >/etc/polkit-1/rules.d/50-desolate.rules
-echo "$D $V" >$SHARE/places
+# What was installed, for doctor to hold against its own release.
+echo "$D $V $(cat "$HERE"/* | sha256sum | cut -d" " -f1)" >$SHARE/setup
 echo "setup.sh: ready: $D domains, $V VMs of each, as the user desolate"

@@ -1,7 +1,9 @@
 """What the steps of check.py share: results, commands as a user."""
 import os
 import pwd
+import signal
 import subprocess
+import tempfile
 import time
 
 OUT = os.environ.get("BOX_OUT", "/var/tmp/box-out")
@@ -31,12 +33,22 @@ def run(cmd, user=None, groups=None, timeout=60, env=None, stdin=None, cwd="/"):
                *[f"{k}={v}" for k, v in (env or {}).items()], *cmd]
     elif env:
         cmd = ["env", *[f"{k}={v}" for k, v in env.items()], *cmd]
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, cwd=cwd,
-                           **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
-        return p.returncode, p.stdout.decode(errors="replace").strip()
-    except subprocess.TimeoutExpired as e:
-        return 124, "timeout " + (e.stdout or b"").decode(errors="replace")
+    # Its output goes to a file, and it has a group of its own: past its time all of the group is
+    # killed, and nothing it left holding a pipe is waited for.
+    with tempfile.TemporaryFile() as said:
+        p = subprocess.Popen(cmd, stdout=said, stderr=subprocess.STDOUT, cwd=cwd, start_new_session=True,
+                             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE)
+        late = ""
+        try:
+            p.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            late = f"NOT DONE IN {timeout} s "
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+        said.seek(0)
+        return 124 if late else p.returncode, late + said.read().decode(errors="replace").strip()
 
 
 def write(path, text, mode=0o644, owner=None):

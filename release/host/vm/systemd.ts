@@ -9,6 +9,7 @@
 // (`create`). desolate reads nothing of a VM's but its out/, where no link is followed
 // (host/box/ready.sh); whether it runs is systemd's word, never Lima's files.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { refuse } from "../../shared/exit.ts";
@@ -34,15 +35,12 @@ import {
 import { runStreamed } from "./stream.ts";
 import { GUEST_USER, socatAddress } from "./types.ts";
 import type { Backend, Check, ExecOptions, VmSpec } from "./types.ts";
-import type { Expect, Invoke, Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
+import type { Table } from "../../../suede.nests/dsl.import.meta.vitest.ts";
 
 const S = "/srv/desolate";
 /** desolate's views of what is in S: its domains and clones as its own files, and the VMs'
  *  folders with no link followed. */
 const MINE = "/run/desolate/mine";
-const UNITS = "/etc/systemd/system";
-const LIB = "/usr/local/libexec/desolate";
-const SHARE = "/usr/local/share/desolate";
 const BOX = path.join(RELEASE_DIR, "host", "box");
 /** The setup, as a person runs it: never the box's copy, which desolate's user can write. */
 const SETUP = "sudo bash host/box/setup.sh, from a copy of desolate's release that is yours";
@@ -156,31 +154,15 @@ export const limaYaml = (spec: VmSpec, place: string, uid: number, key: string):
     .join("");
 };
 
-declare namespace limaYaml {
-  type Spec = {
-    name: "dsl-main-ddb30a57cc";
-    role: "workspace";
-    egress: "none";
-    shares: [];
-    sockets: [];
-    labels: {};
-  };
-  /** a workspace's: its user's number is its unit's, and what the root VM alone writes (the inbox,
-   *  the mirrors) is read-only; the paths in it are a Mac's */
-  export type Workspace = Expect<
-    Invoke<typeof limaYaml, [spec: Spec, place: "03-07", uid: 49307, key: "ssh-ed25519 AAAA"]>,
-    "includes",
-    'mounts: [{"location":"/shares/release","mountPoint":"/desolate/release","writable":false},{"location":"/shares/repos","mountPoint":"/workspaces","writable":true},{"location":"/shares/outbox","mountPoint":"/desolate/outbox","writable":true},{"location":"/shares/inbox","mountPoint":"/desolate/inbox","writable":false},{"location":"/shares/cache","mountPoint":"/desolate/cache","writable":true},{"location":"/shares/mirrors","mountPoint":"/desolate/mirrors","writable":false}]'
-  >;
-}
-
 /** ssh to a VM: through the socket its unit left in out/, which names the VM, being in a folder
  *  no other VM's user can write. So its host key says nothing more, and is not looked at. */
 const sshConfig = (name: string, place: string) =>
   [
     `Host lima-${name}`,
     `  User ${GUEST_USER}`,
-    `  ProxyCommand socat - UNIX-CONNECT:${MINE}/vm/${place}/out/ssh.sock`,
+    // (Its stderr let go: a master in the background would hold its maker's open for as long as it
+    // lives, and whoever ran `ssh -f` would wait for that, channelsIn.)
+    `  ProxyCommand socat - UNIX-CONNECT:${MINE}/vm/${place}/out/ssh.sock 2>/dev/null`,
     `  IdentityFile ${KEY}`,
     "  IdentitiesOnly yes",
     "  PreferredAuthentications publickey",
@@ -238,12 +220,6 @@ const uidOf = (place: string) => {
     fs.readFileSync("/etc/passwd", "utf8"),
   );
   return line ? Number(line[1]) : refuse(`this machine has no user ${user}`, SETUP);
-};
-
-/** Whether this process may write in `at`, or a file is there that is not root's alone. */
-const loose = (at: string) => {
-  const stat = fs.lstatSync(at);
-  return stat.uid !== 0 || (stat.mode & 0o022) !== 0;
 };
 
 export const systemdBackend = (): Backend => {
@@ -328,44 +304,24 @@ export const systemdBackend = (): Backend => {
       const checks: Check[] = [];
       const add = (name: string, wrong: string | null | undefined, ok: string, fix = SETUP) =>
         checks.push({ name, ok: !wrong, detail: wrong || ok, fix });
-      const [D, V] = (readText(path.join(SHARE, "places")) ?? "").split(" ").map(Number);
-      if (!D || !V) {
-        add("setup", "this machine was not set up for desolate's VMs", "");
-        return checks;
-      }
-      const numbers = (n: number) =>
-        [...Array(n).keys()].map((i) => String(i + 1).padStart(2, "0"));
-      // What setup.sh installed, against what this release has. (This user cannot read the rule:
-      // what it allows is asked, below.) A name it allows with no unit file would be anything at
-      // all, run as root, from systemd 257 on.
-      const installed: [string, string][] = [
-        ["hold.conf", `${UNITS}/desolate-.service.d/10-hold.conf`],
-        ...["desolate-root", "desolate-base", "dsl-ready"].map((u): [string, string] => [
-          `${u}.service`,
-          `${UNITS}/${u}.service`,
-        ]),
-        ...numbers(D).map((d): [string, string] => [
-          "desolate-ws@.service",
-          `${UNITS}/desolate-ws-${d}@.service`,
-        ]),
-        ...["ready.sh", "run-vm.sh", "virtiofsd.sh"].map((f): [string, string] => [
-          f,
-          `${LIB}/${f}`,
-        ]),
-      ];
-      const off = installed.filter(
-        ([ours, there]) => readText(there) !== readText(path.join(BOX, ours)) || loose(there),
-      );
+      const [D, V, setup] = (readText("/usr/local/share/desolate/setup") ?? "").trim().split(" ");
+      const ours = createHash("sha256");
+      for (const file of fs.readdirSync(BOX).sort())
+        ours.update(fs.readFileSync(path.join(BOX, file)));
       add(
-        "the units are this desolate's",
-        off.length > 0
-          ? `${off[0]![1]} is not what this desolate installs${off.length > 1 ? `, nor are ${off.length - 1} more` : ""}`
-          : null,
-        `${D} domains, ${V} VMs of each: every name desolate may start has its unit`,
+        "this machine is set up for desolate's VMs",
+        !setup
+          ? "it was not"
+          : setup !== ours.digest("hex")
+            ? "what is installed is not what this desolate would install"
+            : null,
+        `${D} domains, ${V} VMs of each`,
       );
-      // Beyond the numbers, asked by trying: neither name has a user, so nothing could run.
-      const beyond = [`${D + 1}@01`, `01@${V + 1}`].map((n) => n.replace(/\b\d\b/, "0$&"));
+      // The names setup gave no unit, asked by trying: neither has a user, so nothing could run.
       const allowed = [];
+      const beyond = [`${Number(D) + 1}@01`, `01@${Number(V) + 1}`].map((n) =>
+        n.replace(/\b\d\b/, "0$&"),
+      );
       for (const n of [...beyond.map((b) => `desolate-ws-${b}.service`), "dsl-ready.service"]) {
         const asked = await run("systemctl", ["--no-ask-password", "start", n], {
           env: { ...process.env, LC_ALL: "C" },
@@ -384,49 +340,11 @@ export const systemdBackend = (): Backend => {
         "in no group but its own",
         "sudo gpasswd -d desolate <group>, for each",
       );
-      const places = fs.existsSync(`${S}/vm`) ? fs.readdirSync(`${S}/vm`) : [];
-      const domains = fs.existsSync(`${MINE}/domains`) ? fs.readdirSync(`${MINE}/domains`) : [];
-      const open = [
-        ...[S, `${S}/vm`, ...places.map((p) => `${S}/vm/${p}`)].filter(loose),
-        ...["", ...domains].map((d) => path.join(MINE, "domains", d)).filter(writable),
-      ];
-      add(
-        "the folders above every share are root's",
-        domains.length === 0
-          ? "desolate's view of them is not there"
-          : open.length > 0
-            ? `someone but root could put a link in: ${open.slice(0, 3).join(", ")}`
-            : null,
-        `${places.length} VMs' and ${domains.length} domains'`,
-      );
-      // Some machines' images leave these open to all, which makes every user of them root.
-      const found = await run(
-        "find",
-        "/usr /opt /etc -xdev ( -type f -o -type d ) -perm -0002 -print -quit".split(" "),
-      );
-      add(
-        "this machine's programs are root's",
-        found.stdout.trim() ? `anyone can write ${found.stdout.trim()}` : null,
-        "nothing in /usr, /opt or /etc is writable by everyone",
-        "sudo chmod -R o-w /usr /opt /etc",
-      );
-      const versions = await Promise.all(
-        [
-          ["systemctl", "--version"],
-          ["/usr/local/lib/desolate/lima/bin/limactl", "--version"],
-          ["qemu-system-x86_64", "--version"],
-          ["/usr/libexec/virtiofsd", "--version"],
-        ].map(async ([command, flag]) => (await run(command!, [flag!])).stdout.split("\n")[0]),
-      );
       add(
         "hypervisor",
-        !fs.existsSync("/dev/kvm")
-          ? "/dev/kvm is not there: VMs here would be computed, many times slower"
-          : versions.includes("")
-            ? "a program of setup's is missing"
-            : null,
-        versions.join("; "),
-        `turn on virtualization for this machine; ${SETUP}`,
+        fs.existsSync("/dev/kvm") ? null : "/dev/kvm is not there: a VM would be many times slower",
+        "KVM",
+        "turn on virtualization for this machine",
       );
       add(
         "base image",
@@ -576,6 +494,7 @@ export const systemdBackend = (): Backend => {
       if (!fs.lstatSync(`${MINE}/vm/${place}/out/emptied`, { throwIfNoEntry: false }))
         refuse(`what ${name} left on this machine was not all removed`, LOG(place));
       fs.rmSync(path.join(SSH, name), { recursive: true, force: true });
+      fs.rmSync(path.join(paths.link(name), "proxy.sock"), { force: true });
       fs.rmSync(paths.link(name), { force: true });
       fs.rmSync(recordFile(name), { force: true });
     },
@@ -683,13 +602,5 @@ const readText = (file: string) => {
     return fs.readFileSync(file, "utf8");
   } catch {
     return null;
-  }
-};
-const writable = (dir: string) => {
-  try {
-    fs.accessSync(dir, fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
   }
 };

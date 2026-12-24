@@ -21,23 +21,23 @@ env:
 jobs:
   box:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - run: sudo -E python3 -B tests/v3/box/check.py setup
-        timeout-minutes: 20
+        timeout-minutes: 12
       - run: sudo -E python3 -B tests/v3/box/check.py start
         timeout-minutes: 10
         if: ${{ !cancelled() }}
       - run: sudo -E python3 -B tests/v3/box/check.py day
-        timeout-minutes: 60
+        timeout-minutes: 23
         if: ${{ !cancelled() }}
       - run: sudo -E python3 -B tests/v3/box/check.py guarantees
-        timeout-minutes: 30
+        timeout-minutes: 13
         if: ${{ !cancelled() }}
       - run: sudo -E python3 -B tests/v3/box/check.py leave
-        timeout-minutes: 20
+        timeout-minutes: 11
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
         if: always()

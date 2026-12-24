@@ -1821,15 +1821,9 @@ export const remove = async (slugArg: unknown) => {
     if (repo && fs.existsSync(clonePath(repo)))
       await git(clonePath(repo), ["remote", "remove", d.slug]);
   }
-  // (On a Linux box this folder and those in it are mount points: each is emptied, and the host
-  // takes them down: host/box/places.sh.)
-  const at = domainPath(d.slug);
-  for (const dir of [...fs.readdirSync(at).map((name) => path.join(at, name)), at])
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
-    }
+  // (On a Linux box these are mount points, which the host empties and takes down: `places.take`.)
+  if (!fs.existsSync("/desolate/places"))
+    fs.rmSync(domainPath(d.slug), { recursive: true, force: true });
   forgetRefusals(d.slug);
   forgetWaiting(d.slug);
   return { domain: d.slug, kept: KEPT };

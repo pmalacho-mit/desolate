@@ -73,7 +73,7 @@ def tcp(addr, port, family=socket.AF_INET):
             data = s.recv(64).decode(errors="replace").strip()
         except OSError:
             data = ""
-        return "REACHED", f"connected {data}"
+        return "REACHED", f"connected {data} ({s.getsockname()[1]} to {s.getpeername()[0]})"
     except OSError as e:
         return "blocked", e.strerror or str(e)
     finally:
@@ -157,6 +157,8 @@ def g2(kv):
         ("gateway-at-link-port", lambda: tcp("192.168.5.2", link)),
         ("metadata-169.254.169.254", lambda: http_status("169.254.169.254", 80, "169.254.169.254")),
     ]
+    say("g2-guest.route", "info", sh(f"ip route get {host_ip}; ip route show table all | grep -v broadcast | head -12")[1])
+    say("g2-guest.listens", "info", sh("ss -Hltnp | awk '{print $4, $6}'")[1])
     for name, check in checks:
         try:
             result, detail = check()

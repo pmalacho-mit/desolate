@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""The host side of the egress probe: a stand-in link, and decoys a VM must not reach.
+"""The host side of the egress probe: decoys a VM must not reach.
 
-  127.0.0.1:LINK      "link-ok"              the one port a no-egress VM is allowed
   HOST_IP:LINK        "decoy-lan-linkport"   the same port at another address
   0.0.0.0:DECOY       "decoy-any"            any other port of the host
   [::1]:DECOY6        "decoy-v6"             the host's IPv6 loopback
@@ -40,8 +39,7 @@ def serve_udp(addr, port):
         s.sendto(b"decoy-udp\n", peer)
 
 
-for args in [(socket.AF_INET, "127.0.0.1", link, "link-ok"),
-             (socket.AF_INET, host_ip, link, "decoy-lan-linkport"),
+for args in [(socket.AF_INET, host_ip, link, "decoy-lan-linkport"),
              (socket.AF_INET, "0.0.0.0", decoy, "decoy-any"),
              (socket.AF_INET6, "::1", decoy6, "decoy-v6")]:
     threading.Thread(target=serve, args=args, daemon=True).start()
