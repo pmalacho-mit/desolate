@@ -4,6 +4,7 @@
 // `desolate box add`, and the stand-in only stands between (.github/workflows/linux-box.yml).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -16,6 +17,8 @@ const REPO = "/workspaces/acme/widgets";
 let mac: Stack;
 let far: Stack | null = null;
 let ssh: string;
+/** Whether the box holds Foo beside foo: a Mac standing in for one has one file. */
+let pair: boolean;
 /** In the stand-in: ends the command that asked for the step, as a crash would. */
 const DIE = 'touch "${0%/*}/died"; kill -9 $PPID; exit';
 
@@ -107,6 +110,11 @@ syncBuiltinESMExports();`,
   mac.env.NODE_OPTIONS = (mac.env.NODE_OPTIONS ?? "").replace(` --import ${file}`, "");
   if (name) mac.env.NODE_OPTIONS += ` --import ${file}`;
   mac.env.DIE_BEFORE = name ?? undefined;
+};
+/** Whether the Mac's mover is there: a VM that only a move may have. */
+const mover = () => {
+  const name = createHash("sha256").update("dev").digest("hex").slice(0, 9);
+  return mac.inVm(`dsl-${mac.instance}-m${name}`, ["true"]).code === 0;
 };
 /** That it did end so, and not with a refusal. */
 const died = (r: { code: number; stdout: string; stderr: string }, what: string) => {
@@ -218,7 +226,12 @@ describe("T2 a domain goes to a box and comes back", () => {
       git -c user.name=b -c user.email=b@x commit -qm "on the box"; rm -r 'odd[1]*?'; git worktree remove --force .worktrees/one
       mkdir -p node_modules; echo box > node_modules/m; echo second >> ~/.claude/projects/talk.jsonl
       # Names that rsync would read as patterns for all, in the list of what is ignored there.
-      mkdir -p '**' '[a-z]*'; echo x > '**/x.log'; echo x > '[a-z]*/x.log'`);
+      mkdir -p '**' '[a-z]*'; echo x > '**/x.log'; echo x > '[a-z]*/x.log'
+      # A link to a folder of the Mac's own, and names that are one file on its disk.
+      ln -s '${path.join(mac.work, "own")}' away; mkdir pair; echo x > pair/foo; echo x > pair/Foo`);
+    pair = onBox(`ls ${REPO}/pair | wc -l`).trim() === "2";
+    fs.mkdirSync(path.join(mac.work, "own"));
+    fs.writeFileSync(path.join(mac.work, "own/f"), "the Mac's");
     const was = held();
     const lies: Record<string, [op: string, script: string, said: RegExp]> = {
       "a line cut": [
@@ -289,6 +302,13 @@ describe("T2 a domain goes to a box and comes back", () => {
       fs.rmSync(left, { force: true });
       died(killed, what);
       assert.deepEqual(held(copy), was, what);
+      if (what === "the first pass") {
+        assert.ok(mover(), "control: killed, it leaves its mover for the next one to replace");
+        meddle("server", "kill -INT $PPID; sleep 30; exit");
+        assert.notEqual(bring().code, 0);
+        meddle("server", null);
+        assert.ok(!mover(), "stopped by hand, it takes its mover with it");
+      }
       const next = mac.quiet("start", "dev/w1");
       assert.equal(next.code, 75, what);
       assert.match(next.stderr, /or bring it back: desolate domain dev bring/, what);
@@ -296,16 +316,23 @@ describe("T2 a domain goes to a box and comes back", () => {
   });
 
   it("brought back: the box's work is here, deletions too, and what is ignored here stayed", () => {
-    ok(bring());
+    assert.equal(/! one file on a Mac: .*pair\/.oo and .*pair\/.oo/.test(ok(bring())), pair);
     ok(mac.quiet("start", "dev/w1"));
     const now =
       onMac(`cd ${REPO}; git log -1 --format=%s; cat done.txt; ls -d gone.txt 'odd[1]*?' .worktrees/one 2>/dev/null || true
       cat node_modules/m .worktrees/two/node_modules/m a.log; git status --short; cat ~/.claude/projects/talk.jsonl; ls -A ~/.claude`);
     assert.deepEqual(now.trim().split("\n"), [
       ...["on the box", "done", "mac", "m", "l", " M README.md"],
-      ...["?? link", '?? "new\\nline"', "?? run.sh", "first", "second"],
+      ...["?? away", "?? link", '?? "new\\nline"', "?? pair/", "?? run.sh", "first", "second"],
       ...[".credentials.json", "cache", "projects"],
     ]);
+    assert.equal(
+      fs.readlinkSync(
+        path.join(mac.home, "domains/dev", REPO.replace("/workspaces", "repos"), "away"),
+      ),
+      path.join(mac.work, "own"),
+    );
+    assert.equal(fs.readFileSync(path.join(mac.work, "own/f"), "utf8"), "the Mac's");
     assert.ok(fs.existsSync(path.join(mac.home, "domains/dev/repos.before/acme/widgets/gone.txt")));
     const there = mac.quiet("box", "run", "den", "--", "start", "dev/w1");
     assert.notEqual(there.code, 0);

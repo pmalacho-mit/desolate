@@ -2,8 +2,8 @@
 
 A domain can work on a Linux machine of yours (a "box") for a while and come back: its
 repositories with the work no commit holds, and its conversations with an agent. It is on one
-machine at a time. Pushing, approving and the keys stay on your Mac: a box holds none, so an
-offer made there is made again here, once the domain is home.
+machine at a time. Fetching, offers, pushing and the keys stay on your Mac: a box holds no
+key, so commit there, and offer the branch here once the domain is home.
 
 ```bash
 desolate box add den you@192.168.1.20            # once: sets the machine up, over your own ssh
