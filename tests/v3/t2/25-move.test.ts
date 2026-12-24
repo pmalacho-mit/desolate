@@ -161,16 +161,18 @@ const openPage = async () => {
   browser = await openBrowser(findChrome(), path.join(mac.work, "chrome"));
   page = await browser.tab(JSON.parse(ok(mac.quiet("ui", "--json"))).dashboard);
 };
+/** What is on the card, for the page's script: any of a list, and none of another card's. */
+const onCard = (what: string) => JSON.stringify(`${CARD} :is(${what})`);
 const shows = (what: string, ms = 240_000) =>
-  page.until(`document.querySelector(${JSON.stringify(`${CARD} ${what}`)})`, what, ms);
+  page.until(`document.querySelector(${onCard(what)})`, what, ms);
 const gone = (what: string, ms = 240_000) =>
   page.until(
-    `document.querySelector(${JSON.stringify(CARD)}) && !document.querySelector(${JSON.stringify(`${CARD} ${what}`)})`,
+    `document.querySelector(${JSON.stringify(CARD)}) && !document.querySelector(${onCard(what)})`,
     `no ${what}`,
     ms,
   );
-const words = (what = "") =>
-  page.evaluate<string>(`document.querySelector(${JSON.stringify(`${CARD} ${what}`)}).innerText`);
+const words = (what: string) =>
+  page.evaluate<string>(`document.querySelector(${onCard(what)}).innerText`);
 /** Asked of the root as the page's script asks, whatever the page offers. */
 const asks = (kind: string, args: object) =>
   page.evaluate<[number, { error?: string }]>(
