@@ -899,7 +899,8 @@ const statusOf = (w, host, running, away) => {
   if (w.doing) return [w.doing, "blue pulse", "the dashboard's action is at it; the step it is at is below"];
   if (w.state === "planned" && !running) return ["not made yet", "gray", "planned, but its VM was never made: Start makes it"];
   if (running) return ["running", "green", "its VM is running"];
-  if (host.status === "stopped" && away) return ["stopped here", "gray", `its domain is on ${away}: what runs there is not known here`];
+  if (away && host.there) return ["running there", "green", `it runs on ${away}`];
+  if (host.status === "stopped" && away) return ["stopped here", "gray", `its domain is on ${away}: it is not running there, or ${away} has not answered`];
   if (host.status === "stopped") return ["stopped", "gray", "its VM is stopped: its files are kept, and Start brings it back"];
   return [host.status || w.state, host.status ? "red" : "gray", "what its VM says it is"];
 };
@@ -1094,6 +1095,8 @@ const workspaceRow = (d, w) => {
       // What it said of itself: its colour as a dot (the word was the dot again), then its words.
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
       away && !d.move.stage && state.boxes.includes(away) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
+      // (Also one whose token was retired: a start there makes it again.)
+      away && !d.move.stage && !host.editor ? el("div", { class: "line sub", "data-start-there": key }, `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
       merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
       sizeLine(d, w, running, making || away),
@@ -1105,8 +1108,7 @@ const workspaceRow = (d, w) => {
       // What else only the host knows of its forwarding (host/forward.ts, notesOf): listeners
       // left out, connections out it refused.
       ...(host.notes || []).map((note) => el("div", { class: "line warn", "data-host-note": "" }, note))),
-    el("div", { class: "buttons" }, making || away ? null : [
-      running && host.editor ? el("a", { class: "button", href: host.editor, target: "_blank", rel: "noopener", "data-editor": "" }, "Open editor") : null,
+    el("div", { class: "buttons" }, !making && (running || away) && host.editor ? el("a", { class: "button", href: host.editor, target: "_blank", rel: "noopener", "data-editor": "" }, "Open editor") : null, making || away ? null : [
       running ? button("Stop", key, "workspace.stop", target, true) : button("Start", key, "workspace.start", target),
       remove]));
 };

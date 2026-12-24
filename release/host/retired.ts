@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { paths } from "./paths.ts";
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { setEnv } from "../.harness/env.ts";
 import type { emptyHome, readState, stateFiles, writeState } from "../.harness/home.ts";
 
 const file = () => path.join(paths.state, "tokens-retired");
@@ -47,6 +48,21 @@ declare namespace retiredAt {
       Invoke<typeof writeState, [name: "tokens-retired", text: "1763300000000\n"]>,
     ],
     Expect<Invoke<typeof retiredAt>, "=", 1763300000000>
+  >;
+  /** on a box, the Mac's word of its own, when it is the later */
+  export type Told = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<typeof writeState, [name: "tokens-retired", text: "1763300000000\n"]>,
+      Invoke<typeof setEnv, [name: "DESOLATE_RETIRED", value: "1763300000005"]>,
+    ],
+    [
+      Expect<Invoke<typeof retiredAt>, "=", 1763300000005>,
+      Given<
+        Invoke<typeof setEnv, [name: "DESOLATE_RETIRED", value: "1763200000000"]>,
+        Expect<Invoke<typeof retiredAt>, "=", 1763300000000>
+      >,
+    ]
   >;
   /** a record that is not a positive number is no retiring */
   export type Unreadable = [

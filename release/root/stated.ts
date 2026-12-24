@@ -259,6 +259,8 @@ type HostFacts = {
       reserved?: number[];
       heldOnMac?: { port: number; by: string }[];
       notes?: string[];
+      /** On a box: whether it runs there (its VM here does not). */
+      there?: boolean;
     }
   >;
   /** Its boxes, and each domain that was sent to one (host/move.ts). */

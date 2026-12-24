@@ -32,7 +32,13 @@ import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
 import { resetOnExit, screenOf, terminalFilter } from "./terminal-filter.ts";
 import { BEAT_MS, elapsed } from "../shared/step.ts";
-import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daemon-client.ts";
+import {
+  alive,
+  boxEditor,
+  connectWorkspace,
+  disconnectWorkspace,
+  editorPort,
+} from "./daemon-client.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
@@ -49,7 +55,7 @@ import type {
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { setEnv } from "../.harness/env.ts";
-import type { emptyHome, homeHas, readState, writeInHome } from "../.harness/home.ts";
+import type { emptyHome, homeHas, readState, writeInHome, writeState } from "../.harness/home.ts";
 import type { daemonRefusesRules, daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   collect,
@@ -575,6 +581,18 @@ declare namespace editorLine {
       >,
     ]
   >;
+  /** on a box, under the name the Mac's browser opens it at: that Mac's instance's */
+  export type OfItsMac = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<typeof writeState, [name: "moved/lent.json", text: '{"names":"t1"}']>,
+    ],
+    Expect<
+      Invoke<typeof editorLine, [w: { domain: "lent"; workspace: "w1" }, booted: false]>,
+      "endsWith",
+      "/workspace/editor.sh lent-w1-editor-abd51c.localhost 0"
+    >
+  >;
 }
 
 /** `booted`: its VM was started for this (false: `desolate start` of one already running). */
@@ -701,7 +719,10 @@ export const editorUrl = async (w: Workspace): Promise<{ url: string } | { error
 };
 
 export const editor = async (target: string | undefined, out: Out, json: boolean) => {
-  const w = await find(target);
+  const w = await find(target, false);
+  const url = await boxEditor(w.vm);
+  if (url) return out(json ? JSON.stringify({ url }) : url);
+  refuseAway(w.domain);
   if ((await backend().info(w.vm)).status !== "running")
     refuse(
       `${w.domain}/${w.workspace} is not running`,

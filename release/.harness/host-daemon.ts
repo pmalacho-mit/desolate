@@ -208,7 +208,7 @@ export const linesInPieces = (
  *  Reopened at once. Once the last has been opened and has answered, the watch is closed.
  *  What each was sent, the lines handed on (one with ok other than true refused, as the
  *  daemon refuses one that does not say what listens), the misses, and how many streams were
- *  opened after the close. */
+ *  opened after the close. `paceMs`: the watch's own. */
 export const heldWatch = async (
   hold: (watch: {
     open: () => Duplex;
@@ -216,8 +216,10 @@ export const heldWatch = async (
     line: (reply: Record<string, unknown>) => Promise<void>;
     missed: (error: unknown) => void;
     delay: (previous: number, livedMs: number) => number;
+    paceMs?: number;
   }) => { close: () => void },
   streams: { chunks: (string | Buffer)[]; end: boolean }[],
+  paceMs = 0,
 ) => {
   const sent: string[] = [];
   const lines: string[] = [];
@@ -249,6 +251,7 @@ export const heldWatch = async (
     },
     missed: (error) => void missed.push((error as Error).message),
     delay: () => 1,
+    paceMs,
   });
   for (let waited = 0; opened < streams.length && waited < 2000; waited += 10)
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -345,6 +348,11 @@ export const rawOwnerAmong = (
   );
   return shown(kept.find((entry) => entry.vm === vm));
 };
+/** A workspace at work here, or (`box`) carried from one, as the daemon keeps it. */
+export const boxed = (at: string, listening: number[], box = "") => ({
+  ...ws(at, listening),
+  box,
+});
 /** What lsof would say holds a port. */
 export const heldByColima = () => "colima, pid 812";
 /** The stack's default memory for a workspace, in MiB. */
@@ -533,6 +541,21 @@ export const pipeEnds = async (
     await new Promise((resolve) => setTimeout(resolve, 10));
   await settled();
   return { held, after: all() };
+};
+
+/** How many of `bytes` reach a browser that reads nothing for a while (a slow line), of an answer
+ *  whose server has sent it all and closed (daemon.ts, carrying). */
+export const readSlowly = async (carrying: Carrying, bytes: number) => {
+  const { browser, client } = await connection();
+  const upstream = new PassThrough();
+  carrying(2, () => {}).carry(counted("w1"), "in", client, () => upstream, Buffer.alloc(0), false);
+  browser.pause();
+  upstream.end(Buffer.alloc(bytes));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  let read = 0;
+  browser.on("data", (chunk: Buffer) => (read += chunk.length)).resume();
+  await new Promise((resolve) => browser.once("close", resolve));
+  return read;
 };
 
 /** `silent` link connections (daemon.ts, linkClient) that say nothing, at `most` a workspace,

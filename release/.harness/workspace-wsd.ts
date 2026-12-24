@@ -20,7 +20,7 @@ type Service = (
 /** Each of `requests` sent by a client of its own, in turn (a string as a line, bytes as they
  *  are), answered with `replies[0]`; then a look for each further reply. What each client was
  *  sent, line by line, and whether its connection was closed; what the service was asked
- *  to hold; and the checkouts it was asked to look at, if any were named. */
+ *  to hold; and the checkouts it was asked to look at, if it was (null: a list of none). */
 export const watching = async (
   service: Service,
   requests: (string | Buffer)[],
@@ -34,7 +34,7 @@ export const watching = async (
     (wanted) => void held.push(wanted),
     async () => replies[at],
     most,
-    (look) => void (look !== undefined && asked.push(look)),
+    (look) => void asked.push(look === undefined ? null : look),
   );
   const file = path.join(process.env.DESOLATE_HOME!, `wsd-${process.pid}-${made++}.sock`);
   const server = net.createServer(ports.connection);

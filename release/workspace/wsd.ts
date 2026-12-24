@@ -658,6 +658,20 @@ declare namespace portsService {
       asked: [["/workspaces/acme/app"], ["/workspaces/acme/app"]];
     }
   >;
+  /** a watch line that names none (a box's workspace, watched from the Mac too) asks for nothing:
+   *  the host's list stays */
+  export type NoLook = Expect<
+    Invoke<
+      typeof watching,
+      [
+        service: typeof portsService,
+        requests: ['{"op":"watch","look":["/workspaces/acme/app"]}', '{"op":"watch"}'],
+        replies: [{ listeners: [] }],
+      ]
+    >,
+    "matches",
+    { asked: [["/workspaces/acme/app"]] }
+  >;
   /** what a watcher may cost: past `most` watchers the oldest is let go, the others kept;
    *  a request line past 64 KiB is not kept growing, and its connection is closed */
   export type Bounds = [
