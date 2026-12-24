@@ -252,16 +252,13 @@ const kept = async (name: string) => {
   }
 };
 
-/** `only`: these alone, of /workspaces (`folders`: each without what is in it). `top`: a folder the
- *  host made, whose mode is each end's own (no guest of the Mac's hypervisor may change it).
- *  `whole`: each file compared by all of it. `ignored`: what git ignores there at the end that
- *  receives. */
+/** `only`: these alone, of /workspaces. `whole`: each file compared by all of it. `ignored`: what git
+ *  ignores there at the end that receives. `as`: rsync's flags, if not what most are done with. */
 type Job = {
   from: string;
   rules?: string;
   only?: string[];
-  folders?: true;
-  top?: true;
+  as?: string;
   packed?: true;
   whole?: boolean;
   ignored?: string[];
@@ -289,7 +286,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
   const gits = from.filter((u) => u.git).map((u) => `${u.path}/.git`);
   const jobs: Job[] = [
     // First, and alone: jobs side by side that each make a folder's parents trip on each other.
-    { from: ROOT, only: [...from.map((u) => u.path), ...gits], folders: true },
+    { from: ROOT, only: [...from.map((u) => u.path), ...gits], as: "-dlptO" },
     ...gits.map((git) => ({ from: `${ROOT}/${git}/`, packed: true as const })),
     // Size and time do not tell a file from another that was unpacked with a fixed date: the first
     // pass, beside which the workspaces run, reads them.
@@ -298,7 +295,8 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
       const whole = !last && !!there;
       return { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}`, whole, ignored: there?.ignored };
     }),
-    { from: `${ROOT}/`, rules: `${T}/rest`, top: true },
+    // (No -p: no guest of the Mac's hypervisor may change the mode of a share's own folder.)
+    { from: `${ROOT}/`, rules: `${T}/rest`, as: "-rltOE" },
   ];
   for (const [name, file] of [...from.map((u, i) => [u.path, i]), ["", "rest"]])
     fs.writeFileSync(
@@ -309,7 +307,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
       "latin1",
     );
   if (last && marked.length) jobs.push({ from: ROOT, only: marked });
-  if (last) jobs.push({ from: `${CARRIED}/`, top: true });
+  if (last) jobs.push({ from: `${CARRIED}/` });
   writeJson(`${T}/jobs.json`, jobs);
   console.log(jobs.length);
 };
@@ -334,7 +332,7 @@ const client = async (way: Way, n: number) => {
   const args = [
     ...[
       "-s",
-      job.folders ? "-dlptO" : job.top ? "-rltOE" : "-rlptO",
+      job.as ?? "-rlptO",
       ...(job.only ? [] : ["--delete"]),
       "--mkpath",
       "--chmod=ug-s,o-t",

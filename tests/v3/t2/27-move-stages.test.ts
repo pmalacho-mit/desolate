@@ -261,7 +261,10 @@ reach
     nothing();
     ok(run(BOX, "domain acme bring --without-box"));
     files(BOX, "echo more > acme/web/more");
-    assert.match(bring().said, /at work on the box again/);
+    assert.match(
+      bring().said,
+      /at work on the box again[^]*, on the Mac: desolate domain acme bring --without-box/,
+    );
     const kept = ok(bring(" --without-box"));
     assert.match(kept, /as it was on den at .*\d.*; anything done there since is not in it/);
     assert.match(send().said, /at work, and what was done in it may be nowhere else/);
@@ -327,6 +330,42 @@ reach
     assert.equal(now.length, 1, "the one of this move alone");
     ok(bring());
     assert.equal(files(MAC, "cat acme/web/data; cat acme/web/.gitignore"), "mac\nnone");
+  });
+
+  it("sent again while it is at work there: what is there is left, and what is not is made", () => {
+    const workspaces = (end: string, change = (_: { workspace: string }[]) => {}) => {
+      const now = JSON.parse(fs.readFileSync(`${end}/records.json`, "utf8"));
+      change(now.domains.acme.workspaces);
+      fs.writeFileSync(`${end}/records.json`, JSON.stringify(now));
+      return now.domains.acme.workspaces.map(
+        (w: { workspace: string; checkouts: unknown[] }) => `${w.workspace} ${w.checkouts.length}`,
+      );
+    };
+    ok(send());
+    // There it gained a checkout, and here the domain has one more workspace.
+    const more = { repo: "acme/web", kind: "worktree", branch: "more" };
+    workspaces(BOX, ([w1]) => (w1 as unknown as { checkouts: object[] }).checkouts.push(more));
+    workspaces(MAC, (all) => all.push({ ...all[0]!, ...{ workspace: "w2", vm: "vm-w2" } }));
+    const said = ok(send());
+    assert.deepEqual(workspaces(BOX), ["w1 2", "w2 1"]);
+    assert.match(said, /acme\/w1 was left as it is/);
+    // (Control: on a trip of its own, it is made as it is on the Mac.)
+    ok(bring());
+    ok(send());
+    assert.deepEqual(workspaces(BOX), ["w2 1", "w1 1"]);
+  });
+
+  it("a send refused for the work left there says what can be done there, in its order", () => {
+    ok(send());
+    dies("leave", 1, true);
+    assert.equal(bring().code, null);
+    nothing();
+    ok(bring(" --without-box"));
+    assert.match(run(BOX, "start acme/w1").said, /on its way/, "control: it is shut there");
+    const first = /fix: [^;]*desolate box run den -- (domain acme bring --without-box); look at it/;
+    ok(run(BOX, first.exec(send().said)?.[1] ?? "no such advice"));
+    ok(run(BOX, "start acme/w1"));
+    assert.match(send().said, /fix: look at it/);
   });
 
   it("a workspace that did not start there: the rest is done, and what is said to run runs it", () => {

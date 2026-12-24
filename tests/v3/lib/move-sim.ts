@@ -126,7 +126,13 @@ export const specOf = (w: { vm: string; domain: string; workspace: string }) => 
   ],
 });
 export const stackDefaults = () => ({});
-export const remove = async () => {};
+export const remove = async (target: string) => {
+  const [domain, workspace] = target.split("/") as [string, string];
+  records(({ domains }) => {
+    const all = domains[domain]!.workspaces;
+    domains[domain]!.workspaces = all.filter((w) => w.workspace !== workspace);
+  });
+};
 export const stop = async (target: string) => vms.stop(`vm-${target.split("/")[1]}`);
 export const start = async (target: string, out = (_: string) => {}) => {
   const [domain, workspace] = target.split("/") as [string, string];

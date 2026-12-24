@@ -1532,15 +1532,17 @@ const find = async (target: string | undefined, check = true) => {
   return rootctl("workspace.get", { domain, name: workspace }, { quiet: true });
 };
 
-export const stop = async (target: string | undefined, out: Out) => {
+export const stop = async (target: string | undefined, out: Out, look = true) => {
   const w = await find(target, false);
   const b = backend();
   // The VM first: its link's port is let go only once nothing in a VM can still dial it (a
   // freed port is anyone's on this machine to take; shared/link.ts).
   if ((await b.info(w.vm)).status === "running") {
     // What it holds, seen once more before it stops: what the dashboard's Delete goes by
-    // while it is stopped. A look that fails says so, and Delete stays off.
-    await lookAtStop(w).catch(() => {});
+    // while it is stopped. A look that fails says so, and Delete stays off. (With no `look`, for a
+    // move, off too: other files are there after it, and git reads all that rsync wrote.)
+    if (look) await lookAtStop(w).catch(() => {});
+    else forget(w.vm);
     await b.stop(w.vm);
   }
   await disconnectWorkspace(w.vm);

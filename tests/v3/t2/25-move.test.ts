@@ -627,6 +627,9 @@ describe("T2 a domain goes to a box and comes back", () => {
       mac.quiet("box", "run", "den", "--", "rm", "dev", "--discard");
       trip(`${ms} ms, first trip`, there);
       say(`${ms} ms, a bare walk on the box`, onBox(walk));
+      // (What `desolate stop` does first, and a move's stop does not.)
+      const look = `s=$(date +%s%N); git -C ${REPO} --no-optional-locks status --porcelain | wc -l; echo "$((($(date +%s%N) - s) / 1000000)) ms"`;
+      say(`${ms} ms, git status on the box`, onBox(look));
       trip(`${ms} ms, back, nothing changed`, ["bring", "--stop"]);
       ok(mac.quiet("start", "dev/w1"));
       if (!ms) say("a bare walk on the Mac's side", onMac(walk));

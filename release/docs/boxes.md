@@ -43,12 +43,15 @@ removed it: nothing puts the two together for you.
   domain's network rules; the name and email you commit with.
 - **Stays, at both ends:** what git ignores. `node_modules` built on an arm64 Mac is no use on
   x64, and the Mac's own is still there when the domain comes home. (One exception, as in a git
-  checkout: a file that the other end has and does not ignore takes the place of one ignored here.)
+  checkout: a file or a folder that the other end has and does not ignore takes the place of one
+  ignored here.)
 - **Secrets stay** unless you mark them. `send` names those that stayed.
 - Programs that run in a workspace end when it stops (`send` names the agents at work first).
   Workspaces you make on the box stay there; the branches and worktrees of theirs come.
 - Two places git cannot be asked about, so what it ignores there goes with the rest: a worktree
   whose repository is outside `/workspaces`, and a repository in a folder whose name is not UTF-8.
+- A file outside the repositories that both ends have keeps the mode it has at each, but for
+  whether it can be run. In a repository, and in what is carried, modes go too.
 - On a Mac's disk `Foo` and `foo` are one file. Two such files from a box are named at the end.
 
 ## Conversations, and other files outside the repositories
