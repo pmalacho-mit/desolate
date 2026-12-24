@@ -29,6 +29,7 @@ jobs:
           - { part: back, only: "^refuses|on the way back|^brought back" }
           - { part: again, only: "on the way there|same second" }
           - { part: beside, only: "beside the last pass|that is lost|conversation" }
+          - { part: page, only: "^on the page" }
     env: { MOVE_CLAUDE: "1", MOVE_ONLY: "${{ matrix.only }}" }
     steps:
       - uses: actions/checkout@v4
