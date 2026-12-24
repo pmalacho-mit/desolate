@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { it } from "node:test";
 import { sshTo } from "../../../release/host/boxes.ts";
-import { joined } from "../../../release/host/move.ts";
+import { joined, pass } from "../../../release/host/move.ts";
 
 const sh = (script: string) => spawn("bash", ["-c", script]);
 
@@ -26,6 +26,28 @@ it("T1 both ways, it went well only if the other end says so too", async () => {
     const { code } = await joined(sh("cat >/dev/null"), sh(`exit ${far}`), true);
     assert.equal(code, far);
   }
+});
+
+it("T1 a box whose list does not come is said to be waited for, until the pass ends", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const said: string[] = [];
+  const box = sh("exec sleep 60");
+  const pulled = pass(
+    () => sh("cat >/dev/null; echo no plan"),
+    () => box,
+    "bring",
+    false,
+    [],
+    (line) => void said.push(line),
+  );
+  assert.deepEqual(said, []);
+  t.mock.timers.tick(30_000);
+  assert.equal(said.length, 2);
+  assert.match(said[0]!, /^ {2}\.\.\. waiting for the box's list of its files, \d+ s$/);
+  box.kill();
+  await assert.rejects(pulled, /did not all go/);
+  t.mock.timers.tick(30_000);
+  assert.equal(said.length, 2, "and no more once it has ended");
 });
 
 it("T1 a session on a box shares no connection with a move, which ends its own", () => {

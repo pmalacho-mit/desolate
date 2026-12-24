@@ -327,12 +327,15 @@ export const pass = async (
   // What the end that receives ignores is asked in the first pass alone.
   const list = way === "bring" || !last ? there([...MOVER, "list"]) : null;
   const how = [...MOVER, "plan", way, last ? "last" : "first", kept, ...marked];
-  const plan = await joined(here(how), list, false, meter);
-  const jobs = Number(plan.answer);
-  if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
-  let next = 0;
+  let [next, jobs] = [0, 0];
+  // (A list of many files takes minutes, and a box that is stuck never ends one.)
   const beat = setInterval(
-    () => out(`  ... ${next} of ${jobs} parts, ${formatBytes(meter.bytes)}`),
+    () =>
+      out(
+        jobs
+          ? `  ... ${next} of ${jobs} parts, ${formatBytes(meter.bytes)}`
+          : `  ... waiting for ${list ? "the box's list of its files" : "the list of files"}, ${Math.round((Date.now() - from) / 1000)} s`,
+      ),
     15_000,
   );
   const work = async (most: number) => {
@@ -347,6 +350,9 @@ export const pass = async (
     }
   };
   try {
+    const plan = await joined(here(how), list, false, meter);
+    jobs = Number(plan.answer);
+    if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
     await work(1); // (the first makes the others' folders)
     await Promise.all(Array.from({ length: 4 }, () => work(jobs)));
   } finally {
@@ -446,7 +452,9 @@ const reach = (box: string, domain: string, out: Out) => {
     ) => {
       const did = await runStreamed("ssh", [...ssh, line(op, domain)], {
         input: JSON.stringify(input),
-        lines: (text) => out(`  ${box}: ${printable(text, 500)}`),
+        lines: (text) => text.trim() && out(`  ${box}: ${printable(text, 500)}`),
+        // (A step says a few lines: more is no box of ours.)
+        maxBytes: 1 << 20,
       });
       if (did.code === 255)
         refuse(
