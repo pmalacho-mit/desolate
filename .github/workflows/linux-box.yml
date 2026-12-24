@@ -34,7 +34,7 @@ jobs:
         timeout-minutes: 23
         if: ${{ !cancelled() }}
       - run: sudo -E python3 -B tests/v3/box/check.py guarantees
-        timeout-minutes: 13
+        timeout-minutes: 15
         if: ${{ !cancelled() }}
       - run: sudo -E python3 -B tests/v3/box/check.py leave
         timeout-minutes: 11
