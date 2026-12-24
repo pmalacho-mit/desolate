@@ -521,7 +521,8 @@ describe("T2 a domain goes to a box and comes back", () => {
       const model = fs.readFileSync(path.join(import.meta.dirname, "../box/model.mjs"), "base64");
       /** One turn: what Claude Code said, and all that it sent. */
       const turn = (run: typeof onMac, answer: string, words: string) =>
-        run(`[ -x ~/tool/node_modules/.bin/claude ] || npm install --silent --prefix ~/tool @anthropic-ai/claude-code >&2
+        run(`for try in 1 2 3; do [ -x ~/tool/node_modules/.bin/claude ] || npm install --loglevel=error --prefix ~/tool @anthropic-ai/claude-code >&2 || sleep 5; done
+        [ -x ~/tool/node_modules/.bin/claude ] || { echo "the test could not install Claude Code" >&2; exit 1; }
         echo ${model} | base64 -d > /tmp/model.mjs; rm -f /tmp/asked
         node /tmp/model.mjs /tmp/asked '${answer}' >/tmp/model.log 2>&1 & trap 'kill $!' EXIT; sleep 1; cd ${REPO}
         NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 ANTHROPIC_BASE_URL=http://127.0.0.1:9911 ANTHROPIC_API_KEY=made-up-key \
