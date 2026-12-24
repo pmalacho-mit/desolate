@@ -1,6 +1,8 @@
 // T1. What a domain's card is told of its moves to a box (root/stated.ts moveOf), from what the
 // host says and what the dashboard asked for. In a browser: T2 25-move.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as path from "node:path";
 import { it } from "node:test";
 import { moveOf } from "../../../release/root/stated.ts";
 
@@ -53,4 +55,17 @@ it("T1 what goes along: the domain's own list, or everyone's; none when too long
   assert.deepEqual(of(den()).carry, ["~/.claude"]);
   assert.deepEqual(of(den({ carry: ["~/notes"] })).carry, ["~/notes"]);
   assert.equal(of(den({ carry: null })).carry, null);
+});
+
+it("T1 why a command failed is on the dashboard's one stream, after the rest; by hand, on stderr", () => {
+  const cli = path.join(import.meta.dirname, "../../../release/host/cli.ts");
+  const said = (shown: string) => {
+    const { stdout, stderr } = spawnSync(process.execPath, [cli, "no-such-verb"], {
+      env: { ...process.env, DESOLATE_PROGRESS: shown, NODE_NO_WARNINGS: "1" },
+      encoding: "utf8",
+    });
+    return [stdout, stderr].map((text) => /^desolate: /m.test(text));
+  };
+  assert.deepEqual(said("dashboard"), [true, false]);
+  assert.deepEqual(said("1"), [false, true]);
 });
