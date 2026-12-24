@@ -36,7 +36,7 @@ import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daem
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
-import { forgetMoves, refuseAway } from "./move.ts";
+import { forgetMoves, namesOf, refuseAway } from "./move.ts";
 import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
@@ -555,7 +555,7 @@ const STILL_STARTING = "   (still starting: it opens once it listens)";
 /** editor.sh's line for a workspace: with the host's last retiring, and `new` when its VM was
  *  just started, which makes its token new. */
 export const editorLine = (w: { domain: string; workspace: string }, booted: boolean) =>
-  `bash ${guest.release}/workspace/editor.sh ${editorHostname(INSTANCE, w.domain, w.workspace)} ${retiredAt()}${booted ? " new" : ""}`;
+  `bash ${guest.release}/workspace/editor.sh ${editorHostname(namesOf(w.domain), w.domain, w.workspace)} ${retiredAt()}${booted ? " new" : ""}`;
 
 declare namespace editorLine {
   /** a start that booted the VM asks for a new token; one of a running VM, and bootstrap's
@@ -726,8 +726,8 @@ const locateSpec = (reposDir: string, c: { repo: string; kind: string; name: str
 };
 
 export const urlsOf = (plan: { domain: string; workspace: string }) => ({
-  editor: `http://${editorHostname(INSTANCE, plan.domain, plan.workspace)}:${editorHostPort()}`,
-  dev: `http://${devHostname(INSTANCE, plan.domain, plan.workspace)}`,
+  editor: `http://${editorHostname(namesOf(plan.domain), plan.domain, plan.workspace)}:${editorHostPort()}`,
+  dev: `http://${devHostname(namesOf(plan.domain), plan.domain, plan.workspace)}`,
 });
 
 declare namespace urlsOf {

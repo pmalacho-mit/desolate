@@ -549,8 +549,9 @@ export const portsService = (
       return void connection.end(`${JSON.stringify({ ok: false, error: "unknown op" })}\n`);
     if (Array.isArray(asked.reserve)) hold(asked.reserve.map(Number));
     // Every watch line asks for a look at the checkouts it names (the host sends its line
-    // again when the dashboard is opened).
-    if (op === "watch") ask(asked.look);
+    // again when the dashboard is opened). One that names none (a second watcher's: a box's
+    // workspace, watched from the Mac too) leaves what the first asked as it is.
+    if (op === "watch" && asked.look !== undefined) ask(asked.look);
     if (!watching) {
       if (watchers.size >= most) watchers.keys().next().value?.destroy();
       watchers.set(connection, null);

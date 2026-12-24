@@ -21,7 +21,7 @@ import { isSlug, parseRepo } from "../shared/names.ts";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, started } from "../shared/run.ts";
 import { printable, printableLines } from "../shared/text.ts";
-import { boxesReady, quoted, sshTo } from "./boxes.ts";
+import { boxesReady, DESOLATE, quoted, sshTo } from "./boxes.ts";
 import { because as shown } from "./failures.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import {
@@ -48,7 +48,8 @@ type Start = (argv: string[]) => ChildProcess;
  *  it: "going", the last of it is on its way there; "back", all of it has come (at `came`), and the
  *  box is still to be told. `box`: the last it was sent to; `at`: when, by this machine's clock,
  *  which the times of its mirrors' files are in; `repos`: with which. `list`: what the list of what
- *  this end ignores is named, from when a move here begins until it has ended. */
+ *  this end ignores is named, from when a move here begins until it has ended. `names`, on a box:
+ *  the instance of the Mac it came from, whose browser opens its workspaces' addresses. */
 type Moved = {
   away?: string;
   stage?: "going" | "back";
@@ -59,12 +60,14 @@ type Moved = {
   at?: number;
   carry?: string[];
   stayed?: string;
+  names?: string;
 };
-const FILES = path.join(paths.state, "moved");
+export const FILES = path.join(paths.state, "moved");
 /** `away`, on a box: no box's name (a slug). */
 const HOME = "(home)";
 const fileOf = (domain: string) => path.join(FILES, `${domain}.json`);
 const movedOf = (domain: string) => readJson<Moved>(fileOf(domain), {});
+export const namesOf = (domain: string) => movedOf(domain).names ?? INSTANCE;
 /** Set once this process was told to end: what it was in the middle of then says nothing more. */
 let told = false;
 const note = (domain: string, change: Moved) => {
@@ -445,7 +448,7 @@ const reach = (box: string, domain: string, out: Out) => {
   // In the background, with none of our pipes: it would hold them open after us.
   spawnSync("ssh", ["-MNf", ...ssh], { stdio: "ignore" });
   const line = (op: string, domain: string) =>
-    `desolate box-end ${quoted([op, domain, version()])}`;
+    `${DESOLATE()} box-end ${quoted([op, domain, version()])}`;
   return {
     start: (op: string, domain: string) => started("ssh", [...ssh, line(op, domain)], {}),
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
@@ -565,7 +568,7 @@ const handOver = async (
     spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
   const policy = await rootctl("net.policy", { domain }, { quiet: true });
   const author = { name: mine("user.name"), email: mine("user.email") };
-  const held = (await box.ask("rules", domain, { secrets, policy, author, at }, [3])) === 3;
+  const held = (await box.ask("rules", domain, { secrets, policy, author, at, names: INSTANCE }, [3])) === 3;
   // What the last move kept here goes: this one's copy is the backup.
   aside(domain, "repos.before", "repos.coming", "repos.half");
   out(
@@ -827,7 +830,7 @@ export const boxEnd = async ([op, domain = "", asked]: string[], out: Out) => {
     const marked = await b.exec(vm, [...MOVER, "arrived"]);
     if (marked.code !== 0) refuse(because("the last step", "move", marked.stderr), "again");
     workspaces.forgetLooks(domain);
-    note(domain, { away: undefined, at: given.at, list: undefined });
+    note(domain, { away: undefined, at: given.at, list: undefined, names: given.names });
     await b.destroy(vm);
   } else if (op === "settle") {
     // (Of what `up` says, what a person on the Mac can use.)

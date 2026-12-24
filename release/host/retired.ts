@@ -26,13 +26,15 @@ import type { emptyHome, readState, stateFiles, writeState } from "../.harness/h
 
 const file = () => path.join(paths.state, "tokens-retired");
 
-/** The time (ms since the epoch) the tokens were last retired, or 0. */
+/** The time (ms since the epoch) the tokens were last retired, or 0. On a box, a command of the
+ *  Mac's says when that was there (boxes.ts, DESOLATE): its browser is the one that opens them. */
 export const retiredAt = (): number => {
+  const told = Number(process.env.DESOLATE_RETIRED) || 0;
   try {
     const at = Number(fs.readFileSync(file(), "utf8").trim());
-    return Number.isFinite(at) && at > 0 ? at : 0;
+    return Number.isFinite(at) && at > told ? at : told;
   } catch {
-    return 0;
+    return told;
   }
 };
 

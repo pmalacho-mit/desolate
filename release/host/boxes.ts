@@ -10,7 +10,9 @@ import { readJson, writeJson } from "../shared/json.ts";
 import { isSlug } from "../shared/names.ts";
 import { printableLines } from "../shared/text.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
+import { retiredAt } from "./retired.ts";
 import { attachFiltered } from "./vm/attach.ts";
+import { channelsIn } from "./vm/lima.ts";
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
 type Out = (line: string) => void;
@@ -23,16 +25,17 @@ const boxOf = (name: string) => readJson<Box | null>(at(name, "box.json"), null)
 /** Those a domain can be sent to, by name alone. */
 export const boxesReady = () => names().filter((name) => boxOf(name));
 
-/** ssh's arguments to a box: a person's ssh configuration, keys, agent and known hosts have no
- *  part in it. `shared`: the name of a connection that others of that name may use. */
-export const sshTo = (name: string, box = boxOf(name), shared = ""): string[] => {
+/** How ssh reaches a box: a person's ssh configuration, keys, agent and known hosts have no part in
+ *  it. `shared`: the name of a connection that others of that name may use. */
+const optionsOf = (name: string, box = boxOf(name), shared = "") => {
   if (!box)
     refuse(
       `there is no box '${name}'${meant(name, names())}`,
       `desolate box add ${name} <user>@<host>`,
       EXIT.usage,
     );
-  const options = {
+  return {
+    ...{ HostName: box!.host, Port: box!.port, User: "desolate" },
     ...{ IdentityFile: at(name, "key"), IdentitiesOnly: "yes", IdentityAgent: "none" },
     ...{ UserKnownHostsFile: at(name, "host"), GlobalKnownHostsFile: "/dev/null" },
     ...{ StrictHostKeyChecking: "yes", HostKeyAlias: "box", BatchMode: "yes" },
@@ -40,12 +43,24 @@ export const sshTo = (name: string, box = boxOf(name), shared = ""): string[] =>
     // A line that has gone is known in half a minute, and what waits on it ends.
     ...{ ConnectTimeout: "20", ServerAliveInterval: "10", ServerAliveCountMax: "3" },
   };
-  return [
-    ...["-F", "none", "-p", box!.port, "-l", "desolate"],
-    ...Object.entries(options).flatMap(([key, value]) => ["-o", `${key}="${value}"`]),
-    box!.host,
-  ];
 };
+export const sshTo = (name: string, box = boxOf(name), shared = ""): string[] => [
+  ...["-F", "none"],
+  ...Object.entries(optionsOf(name, box, shared)).flatMap(([k, v]) => ["-o", `${k}="${v}"`]),
+  "box",
+];
+
+/** The daemon's held connection to each box (lima.ts channelsIn, as to a VM), and the one thing it
+ *  reaches there: the socket of the box's own daemon, whose user setup.sh makes. */
+export const boxChannels = () =>
+  channelsIn(DIR, () => process.env, 10_000, async (name) =>
+    [
+      `Host lima-${name}`,
+      ...Object.entries(optionsOf(name)).map(([key, value]) => `  ${key} "${value}"`),
+      "",
+    ].join("\n"),
+  );
+export const BOX_DAEMON = "/var/lib/desolate/.desolate/state/daemon.sock";
 
 /** `desolate`'s arguments as one line for the box's shell. */
 export const quoted = (args: string[]) =>
@@ -58,6 +73,11 @@ declare namespace quoted {
     "'a b' '$x' 'it'\\''s'"
   >;
 }
+
+/** The box's desolate, as its shell is to run it: told when editors' tokens were last retired here,
+ *  so that one started there is made after that (retired.ts). */
+export const DESOLATE = () =>
+  `${retiredAt() ? `DESOLATE_RETIRED=${retiredAt()} ` : ""}desolate`;
 
 /** The person's own ssh, but with none of their agent or display to use from there. */
 const ALONE = ["-a", "-x"];
@@ -96,7 +116,7 @@ const add = async (name: string, target: string, out: Out) => {
     "cd ~/desolate-setup && sudo bash host/box/setup.sh",
     "sudo tar -c . | sudo -u desolate tar -x -C /srv/desolate/release",
     "sudo -u desolate mkdir -p -m 700 /var/lib/desolate/.ssh",
-    `echo 'restrict,pty ${pub}' | sudo -u desolate tee /var/lib/desolate/.ssh/authorized_keys >/dev/null`,
+    `echo 'restrict,pty,port-forwarding ${pub}' | sudo -u desolate tee /var/lib/desolate/.ssh/authorized_keys >/dev/null`,
   ].join(" && ");
   if ((await attachFiltered("ssh", [...ALONE, "-t", target, setup])) !== 0) failed();
   const real = spawnSync("ssh", ["-G", target], { encoding: "utf8" }).stdout;
@@ -105,6 +125,10 @@ const add = async (name: string, target: string, out: Out) => {
   writeJson(at(name, "box.json"), { host: told("hostname"), port: told("port"), target });
   out("making its VMs' base, and starting it: some minutes the first time");
   if ((await run(name, ["bootstrap"])) !== 0) failed();
+  if (!(await (await import("./daemon-client.ts")).boxAnswers(name)))
+    out(
+      `! its editors and dev servers will not open in this Mac's browser: what desolate runs on ${name} was not reached through its sshd. If /etc/ssh/sshd_config there has AllowStreamLocalForwarding or DisableForwarding, change that, then the same again`,
+    );
   out(`the box ${name} is ready. next: desolate domain <domain> send --to ${name}`);
 };
 
@@ -112,7 +136,7 @@ const add = async (name: string, target: string, out: Out) => {
 const run = (name: string, args: string[]) =>
   attachFiltered("ssh", [
     ...(process.stdin.isTTY && process.stdout.isTTY ? ["-t"] : []),
-    ...[...sshTo(name), `desolate ${quoted(args)}`],
+    ...[...sshTo(name), `${DESOLATE()} ${quoted(args)}`],
   ]);
 
 export const boxCommand = async (
