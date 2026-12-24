@@ -465,8 +465,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     const now = { stayed: printableLines((await stayed).stdout.trim()), repos: shown.repos };
     note(domain, { ...now, stage: "there", at });
     await b.destroy(moverVm(domain));
-    out(`nothing could be used for ${Math.round((Date.now() - paused) / 1000)} s`);
-    await handOver(box, domain, ran, out);
+    await handOver(box, domain, ran, out, paused);
   } finally {
     stays(domain);
     await b.destroy(moverVm(domain));
@@ -476,7 +475,13 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
 
 /** The end of a send: the box is told the domain's rules, takes it for its own, and makes its
  *  workspaces. */
-const handOver = async (box: Reach, domain: string, ran: { vm: string }[], out: Out) => {
+const handOver = async (
+  box: Reach,
+  domain: string,
+  ran: { vm: string }[],
+  out: Out,
+  paused = 0,
+) => {
   const { box: to, at } = movedOf(domain);
   const entries = carryOf(domain);
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
@@ -493,9 +498,15 @@ const handOver = async (box: Reach, domain: string, ran: { vm: string }[], out: 
     author: { name: mine("user.name"), email: mine("user.email") },
     at,
   });
-  // What the last move kept here goes: this one's copy is the backup.
-  for (const old of ["repos.before", "repos.coming"])
-    fs.rmSync(path.join(paths.domain(domain), old), { recursive: true, force: true });
+  // What the last move kept here goes: this one's copy is the backup. (Its files last of all: so
+  // many take a while, and its workspaces wait for what is below.)
+  const old = ["repos.before", "repos.coming"]
+    .map((name) => path.join(paths.domain(domain), name))
+    .filter((copy) => fs.existsSync(copy));
+  for (const copy of old) {
+    fs.rmSync(`${copy}.old`, { recursive: true, force: true });
+    fs.renameSync(copy, `${copy}.old`);
+  }
   forgetKept(domain);
   note(domain, { stage: undefined });
   out(
@@ -513,9 +524,12 @@ const handOver = async (box: Reach, domain: string, ran: { vm: string }[], out: 
     ),
   }));
   await box.ask("settle", domain, plans);
+  if (paused)
+    out(`its workspaces could not be used for ${Math.round((Date.now() - paused) / 1000)} s`);
   out(
     `next: desolate box run ${to} -- exec ${domain}/<workspace> -- <command>\n      desolate domain ${domain} bring     back to this Mac`,
   );
+  for (const copy of old) fs.rmSync(`${copy}.old`, { recursive: true, force: true });
 };
 
 /** A folder's copy, sharing its blocks until one is changed (APFS): in one call for the whole of

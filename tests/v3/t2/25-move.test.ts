@@ -413,6 +413,8 @@ describe("T2 a domain goes to a box and comes back", () => {
     onBox(`echo fourth >> ~/.claude/projects/talk.jsonl`);
     ok(bring());
     ok(send());
+    const kept = fs.readdirSync(path.join(mac.home, "domains/dev")).filter((n) => /^repos/.test(n));
+    assert.deepEqual(kept, ["repos"], "what the last move kept here is gone");
     assert.match(onBox(`cat ~/.claude/projects/talk.jsonl`, true), /third\nfourth\n$/);
     ok(bring());
     ok(mac.quiet("start", "dev/w1"));
