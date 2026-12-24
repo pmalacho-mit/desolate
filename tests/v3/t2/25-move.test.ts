@@ -288,7 +288,6 @@ describe("T2 a domain goes to a box and comes back", () => {
       ["up", "dev"],
       ["up", "dev", "--name", "w2", "--checkout", "acme/widgets=main"],
       ["exec", "dev/w1", "--", "true"],
-      ["editor", "dev/w1"],
       ["agent", "start", "dev/w1", "--", "true"],
       ["resize", "dev/w1", "--cpus", "2"],
       ["rm", "dev/w1"],

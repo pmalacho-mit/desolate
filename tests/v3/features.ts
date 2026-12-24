@@ -396,9 +396,9 @@ export const FEATURES: Feature[] = [
   },
   {
     id: "move",
-    what: "a domain sent to a Linux box and brought back, with its uncommitted work and conversations, from a terminal or its card",
+    what: "a domain sent to a Linux box and brought back, with its uncommitted work and conversations, from a terminal or its card; its editors and dev servers there, in the Mac's browser",
     code: ["release/host/move.ts", "release/host/boxes.ts", "release/workspace/mover.ts"],
-    tests: ["t2/25-move", "t2/26-move-files", "t2/27-move-stages"],
+    tests: ["t2/25-move", "t2/26-move-files", "t2/27-move-stages", "t2/28-box-ports"],
     docs: ["release/docs/boxes.md"],
     shots: [],
     boundary: true,

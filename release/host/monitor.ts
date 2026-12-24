@@ -108,8 +108,7 @@ export const askOnce = (open: () => Duplex, question: string, most = 64 * 1024, 
       resolve(value);
     };
     const timer = setTimeout(() => done(null), ms);
-    stream.on("error", () => done(null));
-    stream.on("close", () => done(null));
+    for (const gone of ["error", "end", "close"]) stream.on(gone, () => done(null));
     // Decoded as a stream: a character split across two chunks is one character.
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => {

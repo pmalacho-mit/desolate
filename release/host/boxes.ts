@@ -53,12 +53,16 @@ export const sshTo = (name: string, box = boxOf(name), shared = ""): string[] =>
 /** The daemon's held connection to each box (lima.ts channelsIn, as to a VM), and the one thing it
  *  reaches there: the socket of the box's own daemon, whose user setup.sh makes. */
 export const boxChannels = () =>
-  channelsIn(DIR, () => process.env, 10_000, async (name) =>
-    [
-      `Host lima-${name}`,
-      ...Object.entries(optionsOf(name)).map(([key, value]) => `  ${key} "${value}"`),
-      "",
-    ].join("\n"),
+  channelsIn(
+    DIR,
+    () => process.env,
+    10_000,
+    async (name) =>
+      [
+        `Host lima-${name}`,
+        ...Object.entries(optionsOf(name)).map(([key, value]) => `  ${key} "${value}"`),
+        "",
+      ].join("\n"),
   );
 export const BOX_DAEMON = "/var/lib/desolate/.desolate/state/daemon.sock";
 
@@ -76,8 +80,7 @@ declare namespace quoted {
 
 /** The box's desolate, as its shell is to run it: told when editors' tokens were last retired here,
  *  so that one started there is made after that (retired.ts). */
-export const DESOLATE = () =>
-  `${retiredAt() ? `DESOLATE_RETIRED=${retiredAt()} ` : ""}desolate`;
+export const DESOLATE = () => `${retiredAt() ? `DESOLATE_RETIRED=${retiredAt()} ` : ""}desolate`;
 
 /** The person's own ssh, but with none of their agent or display to use from there. */
 const ALONE = ["-a", "-x"];

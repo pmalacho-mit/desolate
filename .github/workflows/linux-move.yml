@@ -8,7 +8,7 @@ name: linux-move
 # only read.
 on:
   push:
-    branches: [mac/linux-move, mac/linux-ui]
+    branches: [mac/linux-move, mac/linux-ui, mac/linux-ports]
 
 permissions:
   contents: read
@@ -43,6 +43,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "move-${{ matrix.part }}", path: move.txt, retention-days: 14 }
+
+  # Its editor and dev servers in this machine's browser, over its own ssh, with the times.
+  ports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    env: { MOVE_PORTS: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ports, path: move.txt, retention-days: 14 }
 
   times:
     runs-on: ubuntu-24.04

@@ -27,6 +27,16 @@ terminal alone: a workspace's data passes through the dashboard, so it may not a
 then stops them, copies what changed since, and starts them there. Later trips take only what
 changed. A devcontainer is built anew on the box, which takes its minutes the first time.
 
+**Its editor and dev servers open in this Mac's browser**, at the addresses they have at home: on
+the workspace's row of the card, and with `desolate ports` and `desolate editor acme/w1`. Nothing of
+the box is open on its network for it: the Mac reaches them over its one ssh connection, which it
+holds while a domain is there. When the line goes, the pages stop and come back with it, by
+themselves. A server that speaks first and names nobody (a database) is reached on the Mac at its
+port only while no workspace on the Mac has that port. Until `desolate box run den -- start acme/w1`
+has run there, there is no editor. If the box's sshd forbids it (`AllowStreamLocalForwarding` or
+`DisableForwarding`), `box add` says so, and only this does not work. A box set up before this
+needs `box add` once more.
+
 **If it stops halfway** (the line went, the lid closed), your Mac's copy is as it was. Run the
 same command again: it goes on from there. At no moment do both ends take the domain for theirs.
 From when its workspaces are stopped until the other end has all of it, neither does; if `send`
@@ -89,5 +99,11 @@ a box that lies can do what a workspace of the domain can do, and no more; look 
 home as you would at any offer. That includes `~/.claude`: hooks in the settings that come back
 run in that domain's workspace on your Mac when you next use Claude Code there.
 
-Not yet: the editor and dev servers of a box from the Mac's browser, one box for two Macs, and
-arm64 boxes.
+Its pages in your browser are the box's to write, each at the address of its own workspace, as a
+workspace's are at home: another workspace's pages, the dashboard and the approval page are other
+sites to them. What the box says of a workspace is taken as numbers alone: which ports, and the
+word that opens the editor. It has no way to call the Mac, and none to its root. What its pages
+left in the browser (cookies, storage, a service worker) stays at that address when the domain is
+home again: if you no longer trust the box, clear the site's data for it.
+
+Not yet: workspaces made on the box from the Mac's browser, one box for two Macs, and arm64 boxes.

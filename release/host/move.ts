@@ -568,7 +568,8 @@ const handOver = async (
     spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
   const policy = await rootctl("net.policy", { domain }, { quiet: true });
   const author = { name: mine("user.name"), email: mine("user.email") };
-  const held = (await box.ask("rules", domain, { secrets, policy, author, at, names: INSTANCE }, [3])) === 3;
+  const held =
+    (await box.ask("rules", domain, { secrets, policy, author, at, names: INSTANCE }, [3])) === 3;
   // What the last move kept here goes: this one's copy is the backup.
   aside(domain, "repos.before", "repos.coming", "repos.half");
   out(

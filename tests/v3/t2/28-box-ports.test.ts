@@ -318,6 +318,9 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       assert.doesNotMatch(await get(url), /from there/, "control: it is away");
       assert.match(await get(urlOf("here/w1")), /from home/);
       assert.match(ok(mac.quiet("ports")), /den, where it is not running, or which has not/);
+      const refused = mac.quiet("editor", "dev/w1");
+      assert.equal(refused.code, 75, refused.stdout);
+      assert.match(refused.stderr, /the domain dev is on the box den/);
       fs.rmSync(path.join(ssh, "lost"));
     } else {
       const drop = (how: string) =>
