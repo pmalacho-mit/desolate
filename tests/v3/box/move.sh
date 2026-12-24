@@ -21,4 +21,4 @@ ssh-keyscan -t ed25519 localhost 2>/dev/null >>~/.ssh/known_hosts
 trap '[ $? = 0 ] || { systemctl list-units --all --no-pager "desolate*" "dsl*"; sudo journalctl --no-pager -n 300 -u "desolate*" -u "dsl*"; free -m; df -h /; uptime; }' EXIT
 docker build -q -t desolate/base:latest -f release/image/Dockerfile release
 MOVE_BOX="$(id -un)@localhost" tests/v3/run.sh t2 tests/v3/t2/25-move.test.ts
-[ -n "${MOVE_FILES:-}" ] || tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts
+[ -n "${MOVE_FILES:-}${MOVE_ONLY:-}" ] || tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts

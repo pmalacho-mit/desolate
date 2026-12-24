@@ -20,7 +20,16 @@ jobs:
   move:
     runs-on: ubuntu-24.04
     timeout-minutes: 39
-    env: { MOVE_CLAUDE: "1" }
+    strategy:
+      fail-fast: false
+      matrix:
+        # (The first claim makes what the claims about the way back begin from.)
+        include:
+          - { part: there, only: "^refuses|^away|^a line cut" }
+          - { part: back, only: "^refuses|on the way back|^brought back" }
+          - { part: again, only: "on the way there|same second" }
+          - { part: beside, only: "beside the last pass|that is lost|conversation" }
+    env: { MOVE_CLAUDE: "1", MOVE_ONLY: "${{ matrix.only }}" }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -31,12 +40,13 @@ jobs:
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: move, path: move.txt, retention-days: 14 }
+        with: { name: "move-${{ matrix.part }}", path: move.txt, retention-days: 14 }
 
   times:
     runs-on: ubuntu-24.04
     timeout-minutes: 39
-    env: { MOVE_FILES: "100000" }
+    strategy: { fail-fast: false, matrix: { delay: [0, 40] } }
+    env: { MOVE_FILES: "100000", MOVE_DELAY: "${{ matrix.delay }}" }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -47,7 +57,19 @@ jobs:
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: times, path: move.txt, retention-days: 14 }
+        with: { name: "times-${{ matrix.delay }}", path: move.txt, retention-days: 14 }
+
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: docker build -q -t desolate/base:latest -f release/image/Dockerfile release
+      - run: tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts
 
   units:
     runs-on: ubuntu-24.04

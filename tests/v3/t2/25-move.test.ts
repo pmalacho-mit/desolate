@@ -13,8 +13,15 @@ import { bootstrap, git, newStack } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
 const REAL = process.env.MOVE_BOX;
-/** With MOVE_FILES=<n> the times alone are taken, with so many files. */
-const claim = process.env.MOVE_FILES ? it.skip : it;
+/** With MOVE_FILES=<n> the times alone are taken, with so many files, MOVE_DELAY ms away; with
+ *  MOVE_ONLY=<pattern>, the claims whose names it fits: the first makes what the next four need,
+ *  and each other leaves the domain here. (On a runner all of them take more than a job may.) */
+const claim = (name: string, run: () => void, skip = false) =>
+  it(
+    name,
+    { skip: skip || !!process.env.MOVE_FILES || !RegExp(process.env.MOVE_ONLY ?? "").test(name) },
+    run,
+  );
 const CLI = path.resolve(import.meta.dirname, "../../../release/cli.sh");
 const REPO = "/workspaces/acme/widgets";
 let mac: Stack;
@@ -210,6 +217,17 @@ describe("T2 a domain goes to a box and comes back", () => {
     assert.match(secrets, /MOVE-GOES-KEY/);
     assert.doesNotMatch(secrets, /MOVE-STAYS-KEY/);
     assert.deepEqual(held(), was, "the Mac's copy is not touched");
+    // What is done there, for the claims about its way back.
+    onBox(`cd ${REPO}; git rm -q gone.txt; echo done > done.txt; git add done.txt
+      git -c user.name=b -c user.email=b@x commit -qm "on the box"; rm -r 'odd[1]*?'; git worktree remove --force .worktrees/one
+      mkdir -p node_modules; echo box > node_modules/m; echo second >> ~/.claude/projects/talk.jsonl
+      # Names that rsync would read as patterns for all, in the list of what is ignored there.
+      mkdir -p '**' '[a-z]*'; echo x > '**/x.log'; echo x > '[a-z]*/x.log'
+      # A link to a folder of the Mac's own, and names that are one file on its disk.
+      ln -s '${path.join(mac.work, "own")}' away; mkdir pair; echo x > pair/foo; echo x > pair/Foo`);
+    pair = onBox(`ls ${REPO}/pair | wc -l`).trim() === "2";
+    fs.mkdirSync(path.join(mac.work, "own"));
+    fs.writeFileSync(path.join(mac.work, "own/f"), "the Mac's");
   });
 
   claim("away, it is not used here; the command says where it is", () => {
@@ -237,16 +255,6 @@ describe("T2 a domain goes to a box and comes back", () => {
   });
 
   claim("a line cut anywhere, or a box that lies, leaves the Mac's copy as it was", () => {
-    onBox(`cd ${REPO}; git rm -q gone.txt; echo done > done.txt; git add done.txt
-      git -c user.name=b -c user.email=b@x commit -qm "on the box"; rm -r 'odd[1]*?'; git worktree remove --force .worktrees/one
-      mkdir -p node_modules; echo box > node_modules/m; echo second >> ~/.claude/projects/talk.jsonl
-      # Names that rsync would read as patterns for all, in the list of what is ignored there.
-      mkdir -p '**' '[a-z]*'; echo x > '**/x.log'; echo x > '[a-z]*/x.log'
-      # A link to a folder of the Mac's own, and names that are one file on its disk.
-      ln -s '${path.join(mac.work, "own")}' away; mkdir pair; echo x > pair/foo; echo x > pair/Foo`);
-    pair = onBox(`ls ${REPO}/pair | wc -l`).trim() === "2";
-    fs.mkdirSync(path.join(mac.work, "own"));
-    fs.writeFileSync(path.join(mac.work, "own/f"), "the Mac's");
     const was = held();
     const lies: Record<string, [op: string, script: string, said: RegExp]> = {
       "a line cut": [
@@ -289,7 +297,10 @@ describe("T2 a domain goes to a box and comes back", () => {
         "repos",
         () => {
           // (One that a bring before this left whole would be used again.)
-          fs.rmSync(path.join(mac.home, "domains/dev/repos.coming"), { recursive: true });
+          fs.rmSync(path.join(mac.home, "domains/dev/repos.coming"), {
+            recursive: true,
+            force: true,
+          });
           dieBefore("/repos.coming");
         },
       ],
@@ -504,37 +515,41 @@ describe("T2 a domain goes to a box and comes back", () => {
   );
 
   // The real Claude Code against a stand-in for its API (box/model.mjs), with a made-up key.
-  claim("a conversation goes on there, and here again", { skip: !process.env.MOVE_CLAUDE }, () => {
-    const model = fs.readFileSync(path.join(import.meta.dirname, "../box/model.mjs"), "base64");
-    /** One turn: what Claude Code said, and all that it sent. */
-    const turn = (run: typeof onMac, answer: string, words: string) =>
-      run(`[ -x ~/tool/node_modules/.bin/claude ] || npm install --silent --prefix ~/tool @anthropic-ai/claude-code >&2
+  claim(
+    "a conversation goes on there, and here again",
+    () => {
+      const model = fs.readFileSync(path.join(import.meta.dirname, "../box/model.mjs"), "base64");
+      /** One turn: what Claude Code said, and all that it sent. */
+      const turn = (run: typeof onMac, answer: string, words: string) =>
+        run(`[ -x ~/tool/node_modules/.bin/claude ] || npm install --silent --prefix ~/tool @anthropic-ai/claude-code >&2
         echo ${model} | base64 -d > /tmp/model.mjs; rm -f /tmp/asked
         node /tmp/model.mjs /tmp/asked '${answer}' >/tmp/model.log 2>&1 & trap 'kill $!' EXIT; sleep 1; cd ${REPO}
         NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 ANTHROPIC_BASE_URL=http://127.0.0.1:9911 ANTHROPIC_API_KEY=made-up-key \
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ~/tool/node_modules/.bin/claude ${words} </dev/null 2>&1 || true
         cat /tmp/asked 2>/dev/null || true`);
-    turn(onMac, "I will remember marmalade", "-p 'the word is marmalade'");
-    ok(send());
-    const there = turn(
-      (script) => onBox(script, true),
-      "It was marmalade",
-      "--continue -p 'which word?'",
-    );
-    assert.match(there, /the word is marmalade[^]*I will remember marmalade[^]*which word\?/);
-    ok(bring());
-    ok(mac.quiet("start", "dev/w1"));
-    const back = turn(onMac, "Yes", "--continue -p 'and now?'");
-    assert.match(back, /the word is marmalade[^]*which word\?[^]*It was marmalade[^]*and now\?/);
-    // Control: without what was carried there is nothing to go on with.
-    const none = turn(
-      (script) => onMac(`mv ~/.claude ~/aside; ${script}`),
-      "No",
-      "--continue -p 'and now?'",
-    );
-    assert.doesNotMatch(none, /marmalade/);
-    onMac("rm -rf ~/.claude; mv ~/aside ~/.claude");
-  });
+      turn(onMac, "I will remember marmalade", "-p 'the word is marmalade'");
+      ok(send());
+      const there = turn(
+        (script) => onBox(script, true),
+        "It was marmalade",
+        "--continue -p 'which word?'",
+      );
+      assert.match(there, /the word is marmalade[^]*I will remember marmalade[^]*which word\?/);
+      ok(bring());
+      ok(mac.quiet("start", "dev/w1"));
+      const back = turn(onMac, "Yes", "--continue -p 'and now?'");
+      assert.match(back, /the word is marmalade[^]*which word\?[^]*It was marmalade[^]*and now\?/);
+      // Control: without what was carried there is nothing to go on with.
+      const none = turn(
+        (script) => onMac(`mv ~/.claude ~/aside; ${script}`),
+        "No",
+        "--continue -p 'and now?'",
+      );
+      assert.doesNotMatch(none, /marmalade/);
+      onMac("rm -rf ~/.claude; mv ~/aside ~/.claude");
+    },
+    !process.env.MOVE_CLAUDE,
+  );
 
   // Not a claim: the numbers behind the docs' "later trips take only what changed". Two thirds of
   // the files are in git, a third is what it ignores.
@@ -578,7 +593,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       say(what, all.sort((a, b) => parseInt(a) - parseInt(b)).join("\n"));
     };
     const there = ["send", "--to", "den", "--stop"];
-    for (const ms of [0, 40]) {
+    for (const ms of [Number(process.env.MOVE_DELAY ?? 0)]) {
       tc("qdisc del dev lo root");
       if (ms) {
         // Only what goes over ssh is held back, on each way.
