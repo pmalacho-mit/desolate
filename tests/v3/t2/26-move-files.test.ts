@@ -240,14 +240,17 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     const said = await go("bring", true);
     assert.match(
       said,
-      /\/workspaces\/acme\/web\/node_modules is a folder at one.*yours on the box/,
+      /\/workspaces\/acme\/web\/node_modules[^]*is a folder at one.*yours on the box/,
     );
     assert.equal(mac("cat acme/web/node_modules/m"), "m\n");
     // On the way there it is the Mac's that can go: the box's workspaces do not run.
     box("cd acme/web; rm node_modules; mkdir node_modules; echo box > node_modules/m");
     mac("cd acme/web; rm -r node_modules; ln -s elsewhere node_modules");
     named = "";
-    assert.match(await go("send", true), /node_modules is a folder at one end.*remove yours here/);
+    assert.match(
+      await go("send", true),
+      /node_modules[^]*is a folder at one end.*remove yours here/,
+    );
     assert.equal(box("cat acme/web/node_modules/m"), "box\n");
   });
 

@@ -443,6 +443,8 @@ export const moveOf = (
     a?.state === "failed" &&
     a.code !== undefined &&
     !a.over &&
+    // (Refused as another was at it: that one's end is the domain's.)
+    !a.lines.some((line) => /^desolate: the domain \S+ is being moved$/.test(line)) &&
     (a.kind === "domain.send" || !!said?.box);
   const from = failed ? a.lines.findLastIndex((line) => line.startsWith("desolate: ")) : -1;
   return {
@@ -453,6 +455,7 @@ export const moveOf = (
     carry: said?.carry === undefined ? moves.carry : said.carry,
     doing: open ? MOVES[a.kind]!(a.args) : said?.moving ? "being moved" : null,
     step: open ? stepOf(a) : null,
+    pid: said?.moving || null,
     // (What an unexpected error says of its place in the code is in the activity below.)
     failed: failed
       ? [
@@ -475,7 +478,7 @@ declare namespace moveOf {
         typeof moveOf,
         [
           domain: "acme",
-          moves: Den<{ domain: "acme"; box: "den"; at: 7; moving: false }>,
+          moves: Den<{ domain: "acme"; box: "den"; at: 7; moving: 0 }>,
           list: [
             {
               kind: "domain.send";
@@ -496,6 +499,7 @@ declare namespace moveOf {
         carry: ["~/.claude"];
         doing: null;
         step: null;
+        pid: null;
         failed: ["Sending it stopped", "desolate: the line went", "  fix: again"];
       }
     >,

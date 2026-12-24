@@ -1025,11 +1025,11 @@ const moveForm = (d, { way, box }) => {
       : el("select", { "aria-label": "the box", onchange: (event) => { moving.set(d.slug, { way, box: event.target.value }); render(); } }, state.boxes.map((name) => el("option", { value: name, selected: name === box }, name))))
       : el("div", { class: "line" }, el("b", {}, `Bring ${d.slug} back from ${awayOf(d)}`)),
     send ? [
-      el("div", { class: "line", "data-goes": "" }, "Goes: its repositories, with what no commit holds yet, its network rules", d.move.carry ? [along.map((e) => [", ", el("code", {}, e)]), go.length ? names(go) : "", ".", not.length ? [" ", pill(`${not.length} paths left out`, "", not.map((e) => e.slice(1)).join("\n"))] : ""] : ", and a list of yours too long to show here."),
+      el("div", { class: "line", "data-goes": "" }, "Goes: its repositories, with what no commit holds yet, its network rules, your git name and email", d.move.carry ? [along.map((e) => [", ", el("code", {}, e)]), go.length ? names(go) : "", ".", not.length ? [" ", pill(`${not.length} paths left out`, "", not.map((e) => e.slice(1)).join("\n"))] : ""] : ", and a list of yours too long to show here."),
       el("div", { class: "line", "data-stays": "" }, "Stays: what git ignores", d.move.carry && stay.length ? names(stay) : "", "."),
       el("div", { class: "line sub" }, "To see or change what goes: ", copyable(`desolate domain ${d.slug} carry`))] : null,
     el("div", { class: "warnbox" }, el("div", {}, send
-      ? `You can go on working while it is copied. Near the end its workspaces stop for about a minute, which ends the agents and programs running in them; then the workspaces start on ${box}. A devcontainer is built anew there, which takes minutes the first time.`
+      ? `You can go on working while it is copied. Near the end its workspaces stop for about a minute, which ends the agents and programs running in them; then those that ran start on ${box}. A devcontainer is built anew there, which takes minutes the first time.`
       : `Work on ${awayOf(d)} can go on while it is copied. Near the end its workspaces there stop, which ends the agents and programs running in them; about a minute later you can start them here.`),
       send && run.length ? el("div", { "data-stops": "" }, `Running now: ${run.join(", ")}.`) : null),
     el("div", { class: "buttons" }, el("button", { type: "submit" }, send ? "Send" : "Bring back"), el("button", { class: "quiet", type: "button", onclick: close }, "Cancel")));
@@ -1040,18 +1040,19 @@ const moveBox = (d) => {
   const m = d.move;
   // (An open form goes when the domain has gone, or come back, meanwhile.)
   const form = moving.get(d.slug);
-  if (form && m && !m.doing && !m.stage && (form.way === "bring") === Boolean(m.box)) return moveForm(d, form);
+  if (form && m && !m.doing && !m.stage && (form.way === "bring" ? m.box : !m.box && state.boxes.includes(form.box))) return moveForm(d, form);
   moving.delete(d.slug);
   if (!m || !(m.doing || m.box || m.failed)) return null;
   const again = (way) => el("button", { type: "button", disabled: busy.has(`move:${d.slug}`), "data-again": way, onclick: () => act(`move:${d.slug}`, `domain.${way}`, { domain: d.slug, ...(way === "send" ? { box: m.box } : {}) }) }, way === "send" ? "Send again" : "Bring back");
   const lost = (why) => el("div", { class: "line sub" }, why, copyable(`desolate domain ${d.slug} bring --without-box`));
   if (m.doing) return el("div", { class: "move", "data-move": "doing" }, el("div", { class: "line" }, `This domain is ${m.doing}. `, m.step === null ? "It was begun in a terminal, or before desolate was last started: how far it is, this page does not know." : m.stage === "going" ? "Its workspaces are stopped for the last of it." : ""),
-    m.step ? el("div", { class: "line sub fit", "data-move-step": "", title: m.step }, m.step) : null);
+    m.step ? el("div", { class: "line sub fit", "data-move-step": "", title: m.step }, m.step) : null,
+    m.pid ? el("div", { class: "line sub" }, "To end it, if it hangs: ", copyable(`kill ${m.pid}`)) : null);
   const [words, more, buttons] = m.box === "(home)" ? [`This domain is on ${awayOf(d)}: send it from there.`]
     : m.stage === "going" ? [`Its move to ${m.box} stopped before all of it was there. Sent again, it goes on from there.`, lost("Or use it here, as it was: "), again("send")]
     : m.stage === "back" ? [`All of it is back from ${m.box}, which was not told yet. Bring back does that.`, lost(`If ${m.box} is lost: `), again("bring")]
     : m.box ? [["It is on ", el("b", {}, m.box), m.at ? el("span", { title: new Date(m.at * 1000).toLocaleString() }, `, sent ${ago(new Date(m.at * 1000).toISOString())}`) : "", ". Here its files are as they were when it went."], null,
-        [el("button", { type: "button", "data-bring": d.slug, onclick: () => openMove(d, "bring") }, "Bring back..."), m.failed ? again("send") : null]]
+        [el("button", { type: "button", "data-bring": d.slug, onclick: () => openMove(d, "bring") }, "Bring back..."), m.failed && m.failed[0].startsWith("Sending") ? again("send") : null]]
     : ["It is here, as it was.", null, sendOpen(d)];
   return el("div", { class: "move", "data-move": m.stage || (m.box ? "away" : "here") },
     m.failed ? el("div", { "data-move-failed": "" }, el("b", {}, m.failed[0]), el("pre", { class: "mono" }, m.failed.slice(1).join("\n"))) : null,

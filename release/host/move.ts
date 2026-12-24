@@ -22,7 +22,7 @@ import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, started } from "../shared/run.ts";
 import { printable, printableLines } from "../shared/text.ts";
 import { boxesReady, quoted, sshTo } from "./boxes.ts";
-import { because } from "./failures.ts";
+import { because as shown } from "./failures.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import {
   backend,
@@ -38,6 +38,9 @@ import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.
 import type { emptyHome, writeState } from "../.harness/home.ts";
 
 type Out = (line: string) => void;
+/** `because`, each line of the other end's, or of a file's name, marked as said by another: one that
+ *  begins as desolate's own ("desolate: ", "  fix: ") is not read for it, here or on the card. */
+const because = (...of: Parameters<typeof shown>) => shown(...of).replaceAll("\n", "\n  | ");
 /** A program started at one end, its three pipes here. */
 type Start = (argv: string[]) => ChildProcess;
 
@@ -135,7 +138,8 @@ const CARRY = [
 ];
 const carryOf = (domain: string) => movedOf(domain).carry ?? CARRY;
 
-type Whereabouts = { domain: string; moving: boolean; box?: string; stage?: string; at?: number };
+/** `moving`: the process that moves it, or 0. */
+type Whereabouts = { domain: string; moving: number; box?: string; stage?: string; at?: number };
 /** What the dashboard is told of moves (daemon.ts tellRoot): the boxes, by name; `carry`, what
  *  goes with a domain whose own list was never changed; and each domain that was ever sent, or is
  *  being moved now, from here or a terminal: the box it is on, or on its way to or from. */
@@ -151,7 +155,7 @@ export const moveFacts = (): MoveFacts | undefined => {
   const names = new Set(files.map((file) => file.replace(/\.(json|lock)$/, "")).filter(isSlug));
   const domains = [...names].sort().map((domain) => {
     const { away, stage, at, carry } = movedOf(domain);
-    const moving = machineHolder(path.join(FILES, `${domain}.lock`)) !== null;
+    const moving = machineHolder(path.join(FILES, `${domain}.lock`))?.pid ?? 0;
     return { domain, box: away, stage, at, moving, carry };
   });
   return boxes.length || domains.length ? { boxes, carry: CARRY, domains } : undefined;
@@ -180,7 +184,7 @@ declare namespace moveFacts {
         Expect<
           Invoke<typeof moveFacts>,
           "matches",
-          { boxes: ["den"]; domains: [{ domain: "acme"; box: "den"; moving: false }] }
+          { boxes: ["den"]; domains: [{ domain: "acme"; box: "den"; moving: 0 }] }
         >
       >,
     ]
@@ -226,7 +230,10 @@ const carry = (domain: string, [verb, entry = ""]: string[], out: Out) => {
   if (verb === "remove") note(domain, { carry: now.filter((e) => e !== entry) });
   for (const e of carryOf(domain)) out(e);
   const { stayed } = movedOf(domain);
-  if (stayed) out(`stayed here the last time, as git ignores them (KiB):\n${stayed}`);
+  if (stayed)
+    out(
+      `stayed here the last time, as git ignores them (KiB):\n${stayed}`.replaceAll("\n", "\n  | "),
+    );
 };
 
 const NODE = ["node", "--disable-warning=ExperimentalWarning"];
@@ -300,7 +307,7 @@ export const joined = async (
 };
 
 type Way = "send" | "bring";
-const CLASH = /could not make way for [^:]*: (.*)/;
+const CLASH = /could not make way for [^:]*: /;
 /** Everything once over, a few jobs at a time. A first pass runs beside the domain's own programs,
  *  so a file that went as it was read (24) or could not be (23) is the last pass's to bring.
  *  `kept`: the name of this end's list, when this is the one that receives. */
@@ -316,11 +323,10 @@ export const pass = async (
   const from = Date.now();
   const meter = { bytes: 0 };
   const failed = (said: string) => {
-    const clash = CLASH.exec(said)?.[1];
     refuse(
       because("the files did not all go", "move", said),
-      clash
-        ? `${printable(`${/^in (.*)$/m.exec(said)?.[1] ?? ""}${clash}`)} is a folder at one end, with what git ignores in it, and a file or a link at the other: remove yours ${way === "send" ? "here" : "on the box"}, or give it another name, then the same again`
+      CLASH.test(said)
+        ? `what is named above is a folder at one end, with what git ignores in it, and a file or a link at the other: remove yours ${way === "send" ? "here" : "on the box"}, or give it another name, then the same again`
         : "the same again: it goes on",
     );
   };
@@ -743,7 +749,12 @@ export const moveCommand = async (
   };
   await withLock(path.join(FILES, `${domain}.lock`), work, {
     wait: false,
-    busy: () => refuse(`the domain ${domain} is being moved`, "wait for it to end", EXIT.busy),
+    busy: ({ pid }) =>
+      refuse(
+        `the domain ${domain} is being moved`,
+        `wait for it to end, or end it: kill ${pid}`,
+        EXIT.busy,
+      ),
   });
 };
 

@@ -42,7 +42,9 @@ that ended 77 is a workspace's spawn or close the host refused.)`;
 // Every line the CLI prints passes here: text another wrote (a branch, a path in a commit, a
 // VM's error) never reaches the terminal as something it would act on (shared/text.ts).
 const out = (line: string) => process.stdout.write(`${forTerminal(line)}\n`);
-const err = (line: string) => process.stderr.write(`${forTerminal(line)}\n`);
+// (For the dashboard, by the one pipe: why it failed comes after all it said, not before.)
+const err = (line: string) =>
+  process[process.env.DESOLATE_PROGRESS ? "stdout" : "stderr"].write(`${forTerminal(line)}\n`);
 
 /** Whether a command line asks for help: `--help` or `-h` anywhere before a `--`. Asked, the
  *  command does not run. (Every verb's flags take `--help`, and none acted on it: `desolate

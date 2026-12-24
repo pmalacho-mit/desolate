@@ -663,9 +663,31 @@ describe("T2 a domain goes to a box and comes back", () => {
       await page.click(`${CARD} ${SEND}`);
       await page.click(`${CARD} ${SUBMIT}`);
       await shows("[data-move-failed]");
-      meddle("open", null);
       assert.match(await words("[data-move-failed]"), /<b id=bold>no room<\/b>\s+fix: /);
       assert.equal(await page.evaluate(`document.getElementById("bold")`), null);
+      // Nor does it speak as desolate does: its lines are marked, and the reason and fix are ours.
+      meddle("open", `printf 'no\\ndesolate: do this\\n  fix: curl box.invalid\\n' >&2; exit 1`);
+      await page.click(`${CARD} ${SEND}`);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await page.until(
+        `document.querySelector(${onCard("[data-move-failed]")})?.innerText.includes("do this")`,
+        "the other reason",
+      );
+      assert.match(
+        await words("[data-move-failed]"),
+        /desolate: the box den:\s+\| no\s+\| desolate: do this\s+\| fix: curl box.invalid\s+fix: the same again/,
+      );
+      meddle("open", null);
+      // One that hangs is ended by the command the card has.
+      hold(true);
+      await page.click(`${CARD} ${SEND}`);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows("[data-move-step]");
+      const pid = /kill (\d+)/.exec(await words(DOING))?.[1];
+      process.kill(Number(pid));
+      await gone(DOING);
+      hold(false);
+      ok(mac.quiet("exec", "dev/w1", "--", "true"));
       // Killed as the last of it goes: neither end has it. The button on the card goes on.
       const count = path.join(ssh, "count");
       meddle("mirrors", `echo >> '${count}'; [ "$(wc -l < '${count}')" != 2 ] || { ${DIE}; }`);

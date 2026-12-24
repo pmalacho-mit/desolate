@@ -6,7 +6,7 @@ import { moveOf } from "../../../release/root/stated.ts";
 
 const den = (domain: object = {}) => ({
   ...{ boxes: ["den"], carry: ["~/.claude"] },
-  domains: [{ domain: "acme", moving: false, ...domain }],
+  domains: [{ domain: "acme", moving: 0, ...domain }],
 });
 type Asked = Parameters<typeof moveOf>[2][number];
 const asked = (kind: string, state: Asked["state"], more: Partial<Asked> = {}): Asked => ({
@@ -28,8 +28,8 @@ it("T1 a move under way: the dashboard's by its last line, a terminal's by the h
   const running = of(den(), asked("send", "running", { lines: ["one", "  ... 3 of 9 parts", ""] }));
   assert.deepEqual([running.doing, running.step], ["being sent to den", "... 3 of 9 parts"]);
   assert.equal(of(den(), asked("bring", "queued")).step, "waiting for the Mac");
-  const terminal = of(den({ moving: true }));
-  assert.deepEqual([terminal.doing, terminal.step], ["being moved", null]);
+  const terminal = of(den({ moving: 41 }));
+  assert.deepEqual([terminal.doing, terminal.step, terminal.pid], ["being moved", null, 41]);
   // (Another domain's is none of its.)
   assert.equal(of(den(), asked("send", "running", { args: { domain: "b" } })).doing, null);
 });
@@ -42,6 +42,11 @@ it("T1 why the last one failed, until another is begun, or when how it ended is 
   assert.equal(of(den(), failed, asked("send", "done", { code: 0 })).failed, null);
   assert.equal(of(den(), { ...failed, over: true }).failed, null);
   assert.equal(of(den(), { ...failed, code: undefined }).failed, null);
+  // One refused as another was at it says nothing of that other (control: another refusal).
+  const refused = (why: string) =>
+    asked("send", "failed", { code: 75, lines: [`desolate: ${why}`] });
+  assert.equal(of(den(), refused("the domain acme is being moved")).failed, null);
+  assert.ok(of(den(), refused("the domain acme is being moved about")).failed);
 });
 
 it("T1 what goes along: the domain's own list, or everyone's; none when too long to tell", () => {
