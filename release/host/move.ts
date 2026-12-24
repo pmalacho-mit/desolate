@@ -115,6 +115,7 @@ export const refuseAway = (domain: string, removing = false) => {
     EXIT.busy,
   );
 };
+
 /** What goes with a domain from outside its repositories unless its person says otherwise: Claude
  *  Code's conversations and settings. Not its sign-in, nor what is of one machine: caches, and
  *  backups of a file that may hold a key. */
@@ -134,10 +135,10 @@ const CARRY = [
 ];
 const carryOf = (domain: string) => movedOf(domain).carry ?? CARRY;
 
+type Whereabouts = { domain: string; moving: boolean; box?: string; stage?: string; at?: number };
 /** What the dashboard is told of moves (daemon.ts tellRoot): the boxes, by name; `carry`, what
  *  goes with a domain whose own list was never changed; and each domain that was ever sent, or is
  *  being moved now, from here or a terminal: the box it is on, or on its way to or from. */
-type Whereabouts = { domain: string; moving: boolean; box?: string; stage?: string; at?: number };
 export type MoveFacts = {
   boxes: string[];
   carry: string[];

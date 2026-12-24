@@ -1025,7 +1025,7 @@ const moveForm = (d, { way, box }) => {
       : el("select", { "aria-label": "the box", onchange: (event) => { moving.set(d.slug, { way, box: event.target.value }); render(); } }, state.boxes.map((name) => el("option", { value: name, selected: name === box }, name))))
       : el("div", { class: "line" }, el("b", {}, `Bring ${d.slug} back from ${awayOf(d)}`)),
     send ? [
-      el("div", { class: "line", "data-goes": "" }, "Goes: its repositories, with what no commit holds yet", d.move.carry ? [along.map((e) => [", ", el("code", {}, e)]), go.length ? names(go) : "", ".", not.length ? [" ", pill(`${not.length} paths left out`, "", not.map((e) => e.slice(1)).join("\n"))] : ""] : ", and a list of yours too long to show here."),
+      el("div", { class: "line", "data-goes": "" }, "Goes: its repositories, with what no commit holds yet, its network rules", d.move.carry ? [along.map((e) => [", ", el("code", {}, e)]), go.length ? names(go) : "", ".", not.length ? [" ", pill(`${not.length} paths left out`, "", not.map((e) => e.slice(1)).join("\n"))] : ""] : ", and a list of yours too long to show here."),
       el("div", { class: "line", "data-stays": "" }, "Stays: what git ignores", d.move.carry && stay.length ? names(stay) : "", "."),
       el("div", { class: "line sub" }, "To see or change what goes: ", copyable(`desolate domain ${d.slug} carry`))] : null,
     el("div", { class: "warnbox" }, el("div", {}, send
@@ -1038,7 +1038,10 @@ const moveForm = (d, { way, box }) => {
  *  the button that goes on from there (pressed again, a move goes on: host/move.ts). */
 const moveBox = (d) => {
   const m = d.move;
-  if (m && !m.doing && moving.has(d.slug)) return moveForm(d, moving.get(d.slug));
+  // (An open form goes when the domain has gone, or come back, meanwhile.)
+  const form = moving.get(d.slug);
+  if (form && m && !m.doing && !m.stage && (form.way === "bring") === Boolean(m.box)) return moveForm(d, form);
+  moving.delete(d.slug);
   if (!m || !(m.doing || m.box || m.failed)) return null;
   const again = (way) => el("button", { type: "button", disabled: busy.has(`move:${d.slug}`), "data-again": way, onclick: () => act(`move:${d.slug}`, `domain.${way}`, { domain: d.slug, ...(way === "send" ? { box: m.box } : {}) }) }, way === "send" ? "Send again" : "Bring back");
   const lost = (why) => el("div", { class: "line sub" }, why, copyable(`desolate domain ${d.slug} bring --without-box`));
@@ -1089,7 +1092,7 @@ const workspaceRow = (d, w) => {
         checkoutAfter(d, w, c)]),
       // What it said of itself: its colour as a dot (the word was the dot again), then its words.
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
-      away && !d.move.stage ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
+      away && !d.move.stage && state.boxes.includes(away) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
       merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
       sizeLine(d, w, running, making || away),
