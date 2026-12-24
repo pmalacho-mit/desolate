@@ -271,6 +271,15 @@ reach
     assert.equal(files(BOX, "cat acme/web/more"), "more");
   });
 
+  it("what was seen of its files before they came says nothing of them after, at either end", () => {
+    const seen = (end: string) => fs.existsSync(`${end}/looks`);
+    for (const end of [MAC, BOX]) fs.writeFileSync(`${end}/looks`, "");
+    ok(send());
+    assert.deepEqual([seen(MAC), seen(BOX)], [true, false]);
+    ok(bring());
+    assert.equal(seen(MAC), false);
+  });
+
   it("what a workspace shut to all, or left in the cache, stops no move", () => {
     // (What git ignores: rsync says so of the rest, by name.)
     const shut = `cd acme/web; mkdir -p data/in; echo mine > data/in/f; chmod 000 data/in; chmod 500 data`;

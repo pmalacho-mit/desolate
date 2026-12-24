@@ -126,6 +126,7 @@ export const specOf = (w: { vm: string; domain: string; workspace: string }) => 
   ],
 });
 export const stackDefaults = () => ({});
+export const forgetLooks = () => fs.rmSync(`${END}/looks`, { force: true });
 export const remove = async (target: string) => {
   const [domain, workspace] = target.split("/") as [string, string];
   records(({ domains }) => {

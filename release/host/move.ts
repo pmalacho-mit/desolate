@@ -587,6 +587,8 @@ const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => 
       aside(domain, "repos.before");
       fs.renameSync(inDomain(domain, "repos"), inDomain(domain, "repos.before"));
     }
+    // (What was seen here before says nothing of what came: a removal would go by it.)
+    workspaces.forgetLooks(domain);
     fs.renameSync(inDomain(domain, "repos.coming"), inDomain(domain, "repos"));
   };
   const here = (line: string) => {
@@ -757,6 +759,7 @@ export const boxEnd = async ([op, domain = "", asked]: string[], out: Out) => {
       if (value) spawnSync("git", ["config", "--global", `user.${key}`, value]);
     const marked = await b.exec(vm, [...MOVER, "arrived"]);
     if (marked.code !== 0) refuse(because("the last step", "move", marked.stderr), "again");
+    workspaces.forgetLooks(domain);
     note(domain, { away: undefined, at: given.at, list: undefined });
     await b.destroy(vm);
   } else if (op === "settle") {

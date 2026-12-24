@@ -1862,14 +1862,38 @@ declare namespace keepLooks {
   >;
 }
 
-/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo). */
-export const forgetLooks = (domain: string, repo: string) => {
+/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo); all do as
+ *  the domain's files come from another machine (move.ts). */
+export const forgetLooks = (domain: string, repo?: string) => {
   const looks = looksOf(domain);
-  const own = `${guest.workspaces}/${repo}`;
+  const own = repo ? `${guest.workspaces}/${repo}` : guest.workspaces;
   for (const p of Object.keys(looks)) if (p === own || p.startsWith(`${own}/`)) delete looks[p];
   fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
   fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
 };
+
+declare namespace forgetLooks {
+  /** with no repository named, no checkout's look is left; the control: ByCheckout, above */
+  export type All = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+        ]
+      >,
+      Invoke<typeof forgetLooks, [domain: "acme"]>,
+    ],
+    Expect<
+      Invoke<typeof lostOnMac, [domain: "acme", checkouts: ["/workspaces/acme/web"]]>,
+      "=",
+      ["/workspaces/acme/web was not looked at as its workspace stopped or was removed"]
+    >
+  >;
+}
 
 /** What each checkout folder of a domain held when last seen (keepLooks), for its removal:
  *  one seen clean says nothing; one that had something, or was never looked at, is named. */
