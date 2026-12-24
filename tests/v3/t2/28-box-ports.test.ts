@@ -323,16 +323,18 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       assert.match(refused.stderr, /the domain dev is on the box den/);
       fs.rmSync(path.join(ssh, "lost"));
     } else {
-      const drop = (how: string) =>
-        assert.equal(
-          spawnSync("sudo", ["iptables", how, "INPUT", ..."-p tcp --dport 22 -j DROP".split(" ")])
-            .status,
-          0,
-        );
+      // (Both ways to this machine's own name.)
+      const drop = (how: string) => {
+        for (const table of ["iptables", "ip6tables"]) {
+          const rule = [table, how, "INPUT", ..."-p tcp --dport 22 -j DROP".split(" ")];
+          assert.equal(spawnSync("sudo", rule).status, 0, table);
+        }
+      };
       const began = Date.now();
       const open = await upgraded(url);
       drop("-I");
       try {
+        assert.doesNotMatch(await get(url), /from there/, "control: nothing goes over it");
         await until("a silent line is given up", () => open.closed());
         time("a line gone silent, given up after", Date.now() - began);
         assert.match(await get(urlOf("here/w1")), /from home/);
