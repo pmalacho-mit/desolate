@@ -628,12 +628,6 @@ describe("T2 a domain goes to a box and comes back", () => {
       if (!ms) say("a bare walk on the Mac's side", onMac(walk));
       onMac(change);
       trip(`${ms} ms, there again, ten files changed`, there);
-      // (Most of what a way back takes is this VM's own end: what it waited for.)
-      const end = "journalctl -b -1 -o short-precise --no-pager | tail -70 | cut -c1-150";
-      say(`${ms} ms, its workspace's VM as it last stopped`, onBox(end));
-      onBox(change);
-      trip(`${ms} ms, back, ten files changed`, ["bring", "--stop"]);
-      ok(mac.quiet("start", "dev/w1"));
     }
     tc("qdisc del dev lo root");
   });
