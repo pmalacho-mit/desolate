@@ -1233,6 +1233,8 @@ export const domainCommand = async (
       "desolate domain create <slug> | desolate domain <slug> add --repo <owner>/<repo> | desolate domain <slug> show",
       EXIT.usage,
     );
+  if (second === "send" || second === "bring" || second === "carry")
+    return (await import("./move.ts")).moveCommand(args, values, out);
   if (second === "add") {
     if (repoList(values.repo).length) {
       const all = [];

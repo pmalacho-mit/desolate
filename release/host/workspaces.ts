@@ -633,9 +633,10 @@ export const startServices = async (plan: WorkspacePlan, booted = true) => {
   // Its one line, whole as the VM said it (bounded only against a flood, and a cut is
   // marked): the terminal wraps it, the dashboard fits it.
   const line = /^devcontainer: (.*)$/m.exec(dev.stdout)?.[1]?.trim();
-  const devcontainer = line
+  let devcontainer = line
     ? printable(line)
     : `FAILED: ${fromVm(plan, "devcontainer", dev.stderr || dev.stdout, 2).replace(/\n/g, " ") || "it said nothing"}`;
+  devcontainer += await (await import("./move.ts")).takeIn(plan);
   // (With the time the host last retired the tokens: a token older than that is made again.)
   // The editor's token is made new at each start of its VM, as the link's is: its server
   // starts then anyway, so nothing running is lost. Bootstrap leaves it alone, since making it

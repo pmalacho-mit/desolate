@@ -127,6 +127,15 @@ const main = async (argv: string[]): Promise<number> => {
       "desolate is not set up on this Mac yet: it was never bootstrapped here",
       "desolate bootstrap   (5 to 10 minutes the first time)",
     );
+  if (verb === "box" && rest[0] === "end") {
+    await (await import("./move.ts")).boxEnd(rest.slice(1), out);
+    return Number(process.exitCode ?? EXIT.ok);
+  }
+  if (verb === "box") {
+    const { positionals, rest: command } = read();
+    return (await import("./boxes.ts")).boxCommand(positionals, command, out);
+  }
+  (await import("./move.ts")).refuseAway(verb, rest);
   if (verb === "bootstrap") {
     const { values } = read();
     const { bootstrap } = await import("./bootstrap.ts");
