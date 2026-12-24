@@ -397,7 +397,7 @@ export const FEATURES: Feature[] = [
     id: "move",
     what: "a domain sent to a Linux box and brought back, with its uncommitted work and conversations",
     code: ["release/host/move.ts", "release/host/boxes.ts", "release/workspace/mover.ts"],
-    tests: ["t2/25-move", "t2/26-move-files"],
+    tests: ["t2/25-move", "t2/26-move-files", "t2/27-move-stages"],
     docs: ["release/docs/boxes.md"],
     shots: [],
     boundary: true,

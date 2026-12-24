@@ -3,6 +3,7 @@
 // container: its own /workspaces, /desolate/cache and /tmp, as in a mover VM.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
@@ -50,25 +51,31 @@ const commit = "git add -A; git commit -qm x";
 
 /** What the last `go` told. */
 let told: string[] = [];
+/** What the move's own list at the end that receives is named (move.ts), until it has ended. */
+let named = "";
 /** Both passes, in movers of their own; `first`: cut after the first. What was said, if refused. */
 const go = async (way: "send" | "bring", first = false, marked: string[] = []) => {
   told = [];
   const { pass } = await import("/desolate/release/host/move.ts" as string);
-  const end = (name: string) => (argv: string[]) => spawn("unshare", at(name, argv));
+  named ||= randomUUID();
+  const mac = (argv: string[]) => spawn("unshare", at("mac", argv));
+  const box = (argv: string[]) =>
+    spawn("unshare", at("box", way === "send" && argv.at(-1) === "list" ? [...argv, named] : argv));
+  const say = (line: string) => void told.push(line);
   for (const name of ["mac", "box"]) execFileSync("bash", ["-c", `rm -rf /ends/${name}/tmp/mover`]);
   try {
     for (const last of first ? [false] : [false, true])
-      await pass(end("mac"), end("box"), way, last, marked, (line: string) => void told.push(line));
+      await pass(mac, box, way, last, marked, say, way === "bring" ? named : "");
   } catch (error) {
     return `${(error as Error).message}\n${(error as { fix?: string }).fix}`;
   }
-  // (As move.ts does once a move has ended.)
-  if (!first) execFileSync("bash", ["-c", "rm -f /ends/mac/desolate/cache/kept-*"]);
+  if (!first) named = "";
   return "";
 };
 
 describe("T2 a move's files", { skip: !INSIDE }, () => {
   beforeEach(() => {
+    named = "";
     const git = "git config --system";
     execFileSync("bash", [
       "-ec",
@@ -151,6 +158,28 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     );
   });
 
+  it("a filter whose program is not here keeps no repository from going", async () => {
+    repo(`echo '*.one filter=one' > .gitattributes; echo '*.two filter=t.wo' > .git/info/attributes
+      echo mine > .gitignore; echo 1 > a.one; echo 1 > a.two; ${commit}; echo mac > mine
+      for f in one t.wo; do git config filter.$f.clean not-here; git config filter.$f.required true; done
+      touch -d 2020-01-01 a.one a.two`);
+    assert.throws(() => mac("cd acme/web; git status 2>&1"), "control: git asks for it");
+    assert.equal(await go("send"), "");
+    box("cd acme/web; echo box > mine; echo 2 > a.one");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("cd acme/web; cat mine a.one"), "mac\n2\n");
+  });
+
+  it("a submodule in a folder called worktrees is none: taken out there, its files here stay", async () => {
+    repo(`${commit} --allow-empty; git init -q ../lib; git -C ../lib commit -q --allow-empty -m l
+      git -c protocol.file.allow=always submodule --quiet add /workspaces/acme/lib worktrees/lib
+      git commit -qm s; echo mine > .git/modules/worktrees/lib/info/exclude; echo mac > worktrees/lib/mine`);
+    assert.equal(await go("send"), "");
+    box("cd acme/web; git submodule deinit -f worktrees/lib");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac("cat acme/web/worktrees/lib/mine"), "mac\n");
+  });
+
   it("a name with a pattern's characters is that name", async () => {
     repo(`echo '*.env' > .gitignore; ${commit}`);
     assert.equal(await go("send"), "");
@@ -196,8 +225,17 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     assert.equal(await go("send"), "");
     box("ln -s elsewhere acme/web/node_modules");
     const said = await go("bring", true);
-    assert.match(said, /\/workspaces\/acme\/web\/node_modules is a folder at one end.*remove one/);
+    assert.match(
+      said,
+      /\/workspaces\/acme\/web\/node_modules is a folder at one.*yours on the box/,
+    );
     assert.equal(mac("cat acme/web/node_modules/m"), "m\n");
+    // On the way there it is the Mac's that can go: the box's workspaces do not run.
+    box("cd acme/web; rm node_modules; mkdir node_modules; echo box > node_modules/m");
+    mac("cd acme/web; rm -r node_modules; ln -s elsewhere node_modules");
+    named = "";
+    assert.match(await go("send", true), /node_modules is a folder at one end.*remove yours here/);
+    assert.equal(box("cat acme/web/node_modules/m"), "box\n");
   });
 
   it("what is carried: nothing left out stays in the copy, nor goes where it would be lost", () => {

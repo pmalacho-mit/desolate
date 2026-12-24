@@ -2,8 +2,9 @@
 // the domain's files is done (host/move.ts makes it, and passes the bytes between the two). What
 // the other end sends can make it do what a workspace of the domain can do, and no more.
 //
-//   list                   this end's checkouts, and what git ignores in each, for `plan`
-//   plan <send|bring> <last|first> [<marked path>...]    the other end's list on stdin
+//   list [<name>]          this end's checkouts, and what git ignores in each, for `plan`; of the end
+//                          that receives, as it was when it was first asked for by this name
+//   plan <send|bring> <last|first> <name> [<marked path>...]    the other end's list on stdin
 //                          prints how many jobs there are: one rsync for each checkout, each .git
 //   client <send|bring> <n>        a job's rsync, over stdin and stdout, to the other end's `server`
 //   stayed                 the largest of what git ignores here, with sizes
@@ -22,7 +23,7 @@ import type { Expect, Invoke, Table, Throws } from "../../suede.nests/dsl.import
 
 const ROOT = "/workspaces";
 const CARRIED = "/desolate/cache/carried";
-const KEPT = "/desolate/cache/kept";
+const KEPT = "/desolate/cache/kept-";
 const T = "/tmp/mover";
 
 /** A checkout, by its path under /workspaces; `ignored`, git's own list of what it ignores
@@ -150,11 +151,27 @@ declare namespace rules {
 
 /** The most of the other end's list that is read: more is no list of a domain's. */
 const LIST_MOST = 256 * 1024 * 1024;
-const git = async (dir: string, ...args: string[]) => {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-  const options = { encoding: "latin1", maxBuffer: LIST_MOST, env } as const;
-  const said = await promisify(execFile)("git", ["-C", at(dir), ...args], options);
+const git = async (dir: string, args: string[], env = {}) => {
+  const options = { encoding: "latin1", maxBuffer: LIST_MOST } as const;
+  const said = await promisify(execFile)("git", ["-C", at(dir), ...args], {
+    ...options,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", ...env },
+  });
   return said.stdout.split("\0").filter(Boolean);
+};
+/** A repository's filters (git-crypt's, nbstripout's), said to be none: git runs them to tell
+ *  whether a file changed, which is not asked here, and ends at one whose program is not here. By
+ *  their names, as a filter is given its files in .git/info/attributes too, which git always reads. */
+const unfiltered = async (dir: string) => {
+  const set = (await git(dir, ["config", "--list", "--name-only", "-z"])).flatMap((key) => {
+    const [, filter] = /^(filter\.[^]*)\.[^.]*$/.exec(key) ?? [];
+    return filter ? [`${filter}.clean`, `${filter}.process`, `${filter}.required`] : [];
+  });
+  const env = set.flatMap((key, n) => [
+    [`GIT_CONFIG_KEY_${n}`, Buffer.from(key, "latin1").toString()],
+    [`GIT_CONFIG_VALUE_${n}`, key.endsWith("required") ? "false" : ""],
+  ]);
+  return Object.fromEntries([...env, ["GIT_CONFIG_COUNT", String(set.length)]]);
 };
 const at = (name: string) => Buffer.from(`${ROOT}/${name}`, "latin1").toString();
 
@@ -175,25 +192,28 @@ const listed = async (): Promise<Unit[]> => {
           fs.readFileSync(at(`${name}/.git`), "utf8").replace(/^gitdir: |\n$/g, ""),
         )
       : "";
-    const worktree = /\/worktrees\/[^/]+$/.test(to);
+    // (A submodule's folder there may be under one called worktrees: only a worktree's says whose.)
+    const whose = fs.existsSync(to) ? `${to}/commondir` : "";
+    const worktree = whose ? fs.existsSync(whose) : /(?<!\/modules)\/worktrees\/[^/]+$/.test(to);
     const unit: Unit = { path: name, worktree, git: dot.isDirectory(), ignored: [] };
     found.push(unit);
     // One its repository no longer has is a worktree still, and is to go: it was removed at the
     // other end, and .git came first.
-    if (worktree && !fs.existsSync(to)) return;
+    if (worktree && !whose) return;
     // (By size and time: the inodes in the index are another disk's, and every file would be read.)
     const quick = ["-c", "core.checkStat=minimal", "-c", "core.trustctime=false"];
     const all = ["--ignored=matching", "-uall", "--no-renames", "--ignore-submodules=all", "-z"];
-    for (const line of await git(name, ...quick, "status", "--porcelain", ...all))
+    const status = [...quick, "status", "--porcelain", ...all];
+    for (const line of await git(name, status, await unfiltered(name)))
       if (line.startsWith("!! ")) unit.ignored.push(line.slice(3));
       else if (/^\?\? [^]*\/$/.test(line)) await add(`${name}/${line.slice(3, -1)}`);
     if (unit.git)
-      for (const line of await git(name, "worktree", "list", "--porcelain", "-z"))
+      for (const line of await git(name, ["worktree", "list", "--porcelain", "-z"]))
         if (line.startsWith(`worktree ${ROOT}/`)) await add(line.slice(`worktree ${ROOT}/`.length));
     if (unit.git && fs.existsSync(at(`${name}/.worktrees`)))
       for (const one of fs.readdirSync(at(`${name}/.worktrees`), "latin1"))
         await add(`${name}/.worktrees/${one}`);
-    for (const line of await git(name, "ls-files", "--stage", "-z"))
+    for (const line of await git(name, ["ls-files", "--stage", "-z"]))
       if (line.startsWith("160000 ")) await add(`${name}/${line.slice(line.indexOf("\t") + 1)}`);
   };
   const repos: string[] = [];
@@ -216,6 +236,22 @@ const listed = async (): Promise<Unit[]> => {
   return found;
 };
 
+/** The list of the end that receives, as it was before the first job: a .gitignore that came must
+ *  not make a file here one that may go. It is kept past this VM, for a move cut short and run
+ *  again, by a name the host makes up for each move, so none that a workspace wrote, or an earlier
+ *  move left, is read for it. */
+const kept = async (name: string) => {
+  try {
+    return units(fs.readFileSync(`${KEPT}${name}`, "latin1"));
+  } catch {
+    // (None yet; or one cut short as it was written, before any job.)
+    const now = await listed();
+    sh('rm -rf "$1"*', KEPT);
+    fs.writeFileSync(`${KEPT}${name}`, written(now), "latin1");
+    return now;
+  }
+};
+
 /** `only`: these alone, of /workspaces (`folders`: each without what is in it). `whole`: each file
  *  compared by all of it. `ignored`: what git ignores there at the end that receives. */
 type Job = {
@@ -229,7 +265,7 @@ type Job = {
 };
 type Way = "send" | "bring";
 
-const plan = async (way: Way, last: boolean, marked: string[]) => {
+const plan = async (way: Way, last: boolean, name: string, marked: string[]) => {
   fs.mkdirSync(T, { recursive: true });
   const theirs = async () => {
     const parts: Buffer[] = [];
@@ -240,15 +276,13 @@ const plan = async (way: Way, last: boolean, marked: string[]) => {
     }
     return size ? units(Buffer.concat(parts).toString("latin1")) : null;
   };
-  // What the receiving end ignores is asked once, before the first job: a .gitignore that came
-  // with it must not make a file there one that may go. It is kept past this VM, for a move cut
-  // short and run again, until the move ends (host/move.ts).
-  const file = `${KEPT}-${way}.json`;
-  const kept = readJson<Unit[] | null>(file, null);
-  const [mine, other] = await Promise.all([way === "bring" && kept ? kept : listed(), theirs()]);
-  const [from, to] = way === "send" ? [mine, kept ?? other] : [other, mine];
+  const file = `${T}/to`;
+  const [from, to] = await Promise.all([
+    way === "send" ? listed() : theirs(),
+    last ? units(fs.readFileSync(file, "latin1")) : way === "send" ? theirs() : kept(name),
+  ]);
   if (!from || !to) throw new Error("the other end sent no list");
-  if (!kept) writeJson(file, to);
+  if (!last) fs.writeFileSync(file, written(to), "latin1");
   const gits = from.filter((u) => u.git).map((u) => `${u.path}/.git`);
   const jobs: Job[] = [
     // First, and alone: jobs side by side that each make a folder's parents trip on each other.
@@ -426,8 +460,12 @@ const taken = (workspace: string) => {
 };
 
 const main = async ([command, ...args]: string[]) => {
-  if (command === "list") process.stdout.write(Buffer.from(written(await listed()), "latin1"));
-  else if (command === "plan") await plan(args[0] as Way, args[1] === "last", args.slice(2));
+  if (command === "list")
+    process.stdout.write(
+      Buffer.from(written(await (args[0] ? kept(args[0]) : listed())), "latin1"),
+    );
+  else if (command === "plan")
+    await plan(args[0] as Way, args[1] === "last", args[2]!, args.slice(3));
   else if (command === "client") await client(args[0] as Way, Number(args[1]));
   else if (command === "stayed") {
     const all = (await listed()).flatMap((u) =>

@@ -23,7 +23,8 @@ changed. A devcontainer is built anew on the box, which takes its minutes the fi
 **If it stops halfway** (the line went, the lid closed), your Mac's copy is as it was. Run the
 same command again: it goes on from there. At no moment do both ends take the domain for theirs.
 From when its workspaces are stopped until the other end has all of it, neither does; if `send`
-itself was killed then, run it again, or stay with `desolate domain acme bring --without-box`.
+itself was killed then, run it again, or stay with `desolate domain acme bring --without-box`. Once
+your Mac has all that was on the box, `bring` has only to tell the box so.
 
 While the domain is away the Mac keeps its files, and every command that would use them says which
 box has it. What comes back is put together beside them and takes their place once whole; the copy
@@ -31,7 +32,8 @@ it replaced stays in `repos.before` until the next `send`. What is left on the b
 its disk: `desolate rm acme/w1`, then `desolate rm acme --discard`, there.
 
 **If the box is lost**, `desolate domain acme bring --without-box` gives you this Mac's copy again
-as it was when you sent it; it says when that was. What was done on the box since is not in it. If
+as it was when you sent it, or with what had all come back; it says which, and when that was. What
+was done on the box since is not in it. If
 the box comes back, a `send` to it is refused until you have looked at the work left there and
 removed it: nothing puts the two together for you.
 
@@ -45,6 +47,8 @@ removed it: nothing puts the two together for you.
 - **Secrets stay** unless you mark them. `send` names those that stayed.
 - Programs that run in a workspace end when it stops (`send` names the agents at work first).
   Workspaces you make on the box stay there; the branches and worktrees of theirs come.
+- What git ignores cannot be asked, and so goes too, in a worktree whose repository is outside
+  `/workspaces`. A repository inside another, in a folder whose name is not UTF-8, is refused.
 - On a Mac's disk `Foo` and `foo` are one file. Two such files from a box are named at the end.
 
 ## Conversations, and other files outside the repositories

@@ -327,6 +327,8 @@ describe("T2 a domain goes to a box and comes back", () => {
       dieBefore(null);
       fs.rmSync(left, { force: true });
       died(killed, what);
+      if (what === "before the first rename")
+        assert.equal(/! one file on a Mac: .*pair\/.oo and .*pair\/.oo/.test(killed.stdout), pair);
       assert.deepEqual(held(copy), was, what);
       if (what === "the first pass") {
         assert.ok(mover(), "control: killed, it leaves its mover for the next one to replace");
@@ -337,14 +339,14 @@ describe("T2 a domain goes to a box and comes back", () => {
       }
       const next = mac.quiet("start", "dev/w1");
       assert.equal(next.code, 75, what);
-      assert.match(next.stderr, /or bring it back: desolate domain dev bring/, what);
+      assert.match(next.stderr, /fix: .*desolate domain dev bring; or, if that box is lost/, what);
     }
   });
 
   claim(
     "brought back: the box's work is here, deletions too, and what is ignored here stayed",
     () => {
-      assert.equal(/! one file on a Mac: .*pair\/.oo and .*pair\/.oo/.test(ok(bring())), pair);
+      ok(bring());
       ok(mac.quiet("start", "dev/w1"));
       const now =
         onMac(`cd ${REPO}; git log -1 --format=%s; cat done.txt; ls -d gone.txt 'odd[1]*?' .worktrees/one 2>/dev/null || true
@@ -397,9 +399,9 @@ describe("T2 a domain goes to a box and comes back", () => {
       );
       assert.ok(away[0] || away[1], `${what}: ${here}${there}`);
       assert.equal(away[0], gone, what);
-      if (away[0])
-        for (const said of [here, bring().stderr])
-          assert.match(said, /fix: .*desolate domain dev send --to den/, what);
+      // (Of what the box has taken, `bring` is the way back.)
+      if (away[0] && away[1])
+        assert.match(bring().stderr, /fix: .*desolate domain dev send --to den/, what);
       if (op === "mirrors") {
         assert.match(here, /or go on here: desolate domain dev bring --without-box/);
         assert.match(ok(mac.quiet("domain", "dev", "bring", "--without-box")), /it had not left/);
