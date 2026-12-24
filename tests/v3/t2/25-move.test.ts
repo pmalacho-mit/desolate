@@ -49,9 +49,10 @@ case " $* " in *"/boxes/"*) ;; *) exec /usr/bin/ssh "$@" ;; esac
 [ ! -e "${ssh}/lost" ] || { echo "ssh: connect to host box.invalid port 22: Operation timed out" >&2; exit 255; }
 for last; do :; done
 unset DIE_BEFORE
-reach() {
+# (In a shell of its own: what it sets is the box's.)
+reach() (
   ${far ? `case " $* " in *" -MNf "*|*" -O exit "*) return 0 ;; esac\n${env}export PATH=${ssh}:$PATH\nbash -c "$last"` : `/usr/bin/ssh "$@"`}
-}
+)
 op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last")
 [ -z "$op" ] || [ ! -e "${ssh}/instead-$op" ] || . "${ssh}/instead-$op"
 [ -n "$op" ] && [ -e "${ssh}/times" ] || { reach "$@"; exit; }

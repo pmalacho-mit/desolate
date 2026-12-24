@@ -237,7 +237,8 @@ def step_start():
             ended = [u for u, s in state().items() if s != "active"]
             said = f"the root's alone: {alone} {last(out, 100)}; ended: {ended}"
             if kind == "control":
-                control("control.memory.the-largest-is-ended", alone == "active" and ended == [root], said)
+                # (The kernel may end the other too before the first is gone: that the root was, is it.)
+                control("control.memory.the-root-is-ended", alone == "active" and root in ended, said)
             else:
                 held("held.memory.the-root-is-spared", alone == "active" and ended == [other], said)
         run(f"systemctl stop {W} {other} {root}; rm -rf {ETC}/desolate.slice.d {ETC}/{other}.d {ETC}/{root}.d; systemctl daemon-reload; systemctl reset-failed")
