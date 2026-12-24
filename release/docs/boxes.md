@@ -47,8 +47,8 @@ removed it: nothing puts the two together for you.
 - **Secrets stay** unless you mark them. `send` names those that stayed.
 - Programs that run in a workspace end when it stops (`send` names the agents at work first).
   Workspaces you make on the box stay there; the branches and worktrees of theirs come.
-- What git ignores cannot be asked, and so goes too, in a worktree whose repository is outside
-  `/workspaces`. A repository inside another, in a folder whose name is not UTF-8, is refused.
+- Two places git cannot be asked about, so what it ignores there goes with the rest: a worktree
+  whose repository is outside `/workspaces`, and a repository in a folder whose name is not UTF-8.
 - On a Mac's disk `Foo` and `foo` are one file. Two such files from a box are named at the end.
 
 ## Conversations, and other files outside the repositories

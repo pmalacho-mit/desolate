@@ -207,7 +207,6 @@ reach
       assert.match(said, /what changed since/);
       assert.ok(!/is on den/.test(said), said);
       assert.equal(whose(), "mac", signal);
-      fs.rmSync(`${MAC}/dying`);
     }
     files(MAC, "echo later > acme/web/later");
     ok(send());
