@@ -5,6 +5,7 @@
                      the same tag mounted afresh read-write. The host then compares the share
                      with what it held before: that comparison is the result, not these lines.
   g2 K=V...          try every way out of the VM listed in `checks` below; one line each.
+  g3 K=V...          the link's port at another address, many times, beside connections to the link.
 """
 import os
 import socket
@@ -174,5 +175,22 @@ def g2(kv):
         say(f"g2.{name}", result, detail)
 
 
+def g3(kv):
+    a = dict(x.split("=", 1) for x in kv)
+    link, host_ip = int(a["link"]), a["host_ip"]
+    # Held open, with nothing said: as a program's connections are while the link does not answer.
+    held = [socket.create_connection((a["link_addr"], link), timeout=5) for _ in range(40)]
+    answers, until = {}, time.monotonic() + 45
+    while time.monotonic() < until:
+        got = tcp(host_ip, link)
+        key = got[0] if got[0] == "REACHED" else " ".join(got)
+        if key == "REACHED" and key not in answers:
+            say("g3.first", *got)
+            print(subprocess.run("ss -Htanp; ip route show table all; nft list ruleset", shell=True, capture_output=True, text=True).stdout, flush=True)
+        answers[key] = answers.get(key, 0) + 1
+        time.sleep(0.01)
+    say("g3.tries", "info", f"{sum(answers.values())}: {answers}; {len(held)} held")
+
+
 if __name__ == "__main__":
-    {"g1": g1, "g2": g2}[sys.argv[1]](sys.argv[2:])
+    {"g1": g1, "g2": g2, "g3": g3}[sys.argv[1]](sys.argv[2:])

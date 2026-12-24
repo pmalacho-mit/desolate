@@ -8,6 +8,7 @@ import { readJson, writeJson } from "../shared/json.ts";
 import { isBranch, isSlug, parseRepo, repoId, workspaceVmName } from "../shared/names.ts";
 import type { Repo } from "../shared/names.ts";
 import { checkoutPath } from "../shared/plan.ts";
+import { run } from "../shared/run.ts";
 import { refCommit } from "../shared/status.ts";
 import { checkSize, projectSize } from "../shared/size.ts";
 import type { ProjectSize, Size } from "../shared/size.ts";
@@ -1821,9 +1822,12 @@ export const remove = async (slugArg: unknown) => {
     if (repo && fs.existsSync(clonePath(repo)))
       await git(clonePath(repo), ["remote", "remove", d.slug]);
   }
-  // (On a Linux box these are mount points, which the host empties and takes down: `places.take`.)
-  if (!fs.existsSync("/desolate/places"))
-    fs.rmSync(domainPath(d.slug), { recursive: true, force: true });
+  // On a Linux box these are mount points: emptied here (removed by the host alone, a file stays in
+  // this VM's cache for a second, and the next domain in the place finds it), and the host takes
+  // them down (`places.take`).
+  if (fs.existsSync("/desolate/places"))
+    await run("find", [domainPath(d.slug), "-mindepth", "1", "-delete"]);
+  else fs.rmSync(domainPath(d.slug), { recursive: true, force: true });
   forgetRefusals(d.slug);
   forgetWaiting(d.slug);
   return { domain: d.slug, kept: KEPT };

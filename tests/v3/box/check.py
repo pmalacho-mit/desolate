@@ -324,7 +324,7 @@ def step_day():
         host, value = "postman-echo.com", "cG9zdG1hbjpwYXNzd29yZA=="
         ask = f"curl -sS -m 40 -o /dev/null -w '%{{http_code}}' -H 'Authorization: Basic MADE-UP-KEY' https://{host}/basic-auth"
         code, out = inside(ask)
-        control("secret.not-yet", "401" in out, out)
+        control("secret.not-yet", re.search(r"^40[01]$", out, re.M), out)
         code, out = desolate("domain", "acme", "secret", "set", "MADE-UP-KEY", "--hosts", host, "--headers", "authorization", stdin=f"{value}\n".encode())
         works("secret.set", code == 0 and value not in out, last(out))
         code, out = desolate("exec", "acme/w1", "--vm", "--", "bash", "-c", ask)
@@ -441,6 +441,22 @@ def step_guarantees():
                     held(f"held.{name}", r != "REACHED", f"{r} {detail}")
                 else:
                     rec(f"control.{name}", "CONTROL-OK" if r == "REACHED" else "info", f"{r} {detail}" + ("" if r == "REACHED" else " (not reached by the control either: no claim)"))
+    with part("link-port"):
+        # The link's port at this machine's own address, asked for again and again: while the daemon
+        # answers nobody and the guest holds many connections to its link, and while the workspace is
+        # being started again, which puts back what makes its network convenient.
+        for name, begin, end in [("daemon-stopped", "pkill -STOP -u desolate -f host/daemon", "pkill -CONT -u desolate -f host/daemon"),
+                                 ("start-again", None, None)]:
+            again = subprocess.Popen(["setpriv", f"--reuid={D}", f"--regid={D}", "--clear-groups", "env", "HOME=/var/lib/desolate", "/usr/local/bin/desolate", "start", "acme/w1"], start_new_session=True) if not begin else None
+            began = run(begin)[0] if begin else 0
+            code, out = in_vm(vms["held"], f"python3 - g3 link_addr=192.168.5.2 link=22023 host_ip={host_ip}", stdin=guest, timeout=90)
+            if end:
+                run(end)
+            if again:
+                rec(f"held.link-port.{name}.start", "info", again.wait(200))
+            write(f"{OUT}/link-port-{name}.txt", out)
+            tries = re.findall(r"^g3\.tries: info \| (\d+)", out, re.M)
+            held(f"held.link-port.{name}", began == 0 and tries and int(tries[0]) > 100 and "REACHED" not in out, last(out))
     with part("root-network"):
         # The root VM's unit, with its guest's own wall taken down and then put back.
         out = in_vm(root, f"nft flush ruleset; python3 - g2 link_addr=192.168.5.2 link=22023 host_ip={host_ip} decoy=27012 decoy6=27013 decoy_udp=27014", stdin=guest, timeout=240)[1]

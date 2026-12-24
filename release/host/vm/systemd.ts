@@ -87,29 +87,28 @@ declare namespace free {
 /** A VM's shares: each a folder its unit has at /shares/<from> (only its own domain's: the unit
  *  sees to that), at the path the same thing has in a VM on a Mac. The root VM's domains are
  *  beside where its code looks for them: box/places.sh puts each there by its name. */
-const sharesOf = (place: string): { from: string; guest: string; writable: boolean }[] => [
-  { from: "release", guest: guest.release, writable: false },
-  ...(place === "base"
-    ? []
-    : place === "root"
-      ? [
-          { from: "clones", guest: guest.rootClones, writable: true },
-          { from: "domains", guest: "/desolate/places", writable: true },
-        ]
-      : [
-          { from: "repos", guest: guest.workspaces, writable: true },
-          { from: "outbox", guest: guest.outbox, writable: true },
-          { from: "inbox", guest: guest.inbox, writable: false },
-          { from: "cache", guest: guest.cache, writable: true },
-          { from: "mirrors", guest: guest.mirrors, writable: false },
-        ]),
-];
+const sharesOf = (place: string) => {
+  const shares: [from: string, guest: string, writable: boolean][] = [
+    ["release", guest.release, false],
+  ];
+  if (place === "root")
+    shares.push(["clones", guest.rootClones, true], ["domains", "/desolate/places", true]);
+  else if (place !== "base")
+    shares.push(
+      ["repos", guest.workspaces, true],
+      ["outbox", guest.outbox, true],
+      ["inbox", guest.inbox, false],
+      ["cache", guest.cache, true],
+      ["mirrors", guest.mirrors, false],
+    );
+  return shares.map(([from, guest, writable]) => ({ from, guest, writable }));
+};
 
 /** A VM's lima.yaml, a setting a line (JSON is YAML). `uid`: its unit's user's, which its own
  *  user is given too: its virtiofsd is that user, so a file of any other would be refused. The
  *  base's disk has that user under the base's number: it goes at the VM's first boot, before
  *  cloud-init makes the VM's own (bootcmd comes before users), so nothing has run as it. */
-export const limaYaml = (spec: VmSpec, place: string, uid: number, key: string): string => {
+const limaYaml = (spec: VmSpec, place: string, uid: number, key: string): string => {
   const setting = {
     minimumLimaVersion: "2.0.0",
     vmType: "qemu",
@@ -214,13 +213,8 @@ const systemctl = async (verb: "start" | "stop", place: string) => {
 };
 const LOG = (place: string) => `sudo journalctl -u ${unitOf(place)}`;
 
-const uidOf = (place: string) => {
-  const user = `dsl-${place.replace("-", "")}`;
-  const line = new RegExp(`^${user}:[^:]*:(\\d+):`, "m").exec(
-    fs.readFileSync("/etc/passwd", "utf8"),
-  );
-  return line ? Number(line[1]) : refuse(`this machine has no user ${user}`, SETUP);
-};
+/** The uid of a place's user: who its unit's state is for (setup.sh). */
+const uidOf = (place: string) => fs.statSync(`${S}/vm/${place}/state`).uid;
 
 export const systemdBackend = (): Backend => {
   const args = (
