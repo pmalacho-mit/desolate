@@ -313,8 +313,9 @@ const client = async (way: Way, n: number) => {
     job.whole ? "--checksum" : "--no-inc-recursive",
     ...(job.packed ? [] : ["-z", "--zc=zstd", "--zl=1"]),
     ...(job.rules ? ["--from0", `--filter=merge ${job.rules}`] : []),
-    // (Every name, on the way to a Mac, whose disk takes Foo and foo for one.)
-    ...(far ? ["-ii", "--out-format=%n"] : []),
+    // (Every name, on the way to a Mac, whose disk takes Foo and foo for one: with %i, which is 11
+    // characters, the names of what did not change too.)
+    ...(far ? ["-ii", "--out-format=%i %n"] : []),
     ...(job.only
       ? ["-R", "--ignore-missing-args", ...job.only.map((m) => side(far, `${ROOT}/./${m}`))]
       : [side(far, job.from)]),
@@ -323,12 +324,18 @@ const client = async (way: Way, n: number) => {
   if (job.from === `${CARRIED}/`) fs.mkdirSync(CARRIED, { recursive: true });
   const child = spawn("rsync", args as string[], { stdio: ["ignore", far ? "pipe" : 2, 2, 0, 1] });
   const alike = (name: string) => name.normalize("NFC").toLowerCase();
-  const seen = new Map((job.ignored ?? []).map((name) => [alike(name), name]));
+  const seen = new Map<string, string>();
+  for (const bytes of job.ignored ?? []) {
+    const name = Buffer.from(bytes, "latin1").toString();
+    seen.set(alike(name), name);
+  }
   if (child.stdout)
     for await (const line of (await import("node:readline")).createInterface(child.stdout)) {
-      const same = seen.get(alike(line));
-      if (same && same !== line) console.error(`one file on a Mac: ${same} and ${line}`);
-      seen.set(alike(line), line);
+      if (line.startsWith("*")) continue; // (one that goes)
+      const name = line.slice(12);
+      const same = seen.get(alike(name));
+      if (same && same !== name) console.error(`one file on a Mac: ${same} and ${name}`);
+      seen.set(alike(name), name);
     }
   const code: number = await new Promise((done) =>
     child.exitCode === null ? child.on("close", (code) => done(code ?? 1)) : done(child.exitCode),

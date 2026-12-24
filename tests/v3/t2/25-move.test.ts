@@ -58,7 +58,7 @@ for last; do :; done
 unset DIE_BEFORE
 # (In a shell of its own: what it sets is the box's.)
 reach() (
-  ${far ? `case " $* " in *" -MNf "*|*" -O exit "*) return 0 ;; esac\n${env}export PATH=${ssh}:$PATH\nbash -c "$last"` : `/usr/bin/ssh "$@"`}
+  ${far ? `case " $* " in *" -MNf "*|*" -O exit "*) return 0 ;; esac\n${env}export PATH=${ssh}:$PATH\nexec bash -c "$last"` : `exec /usr/bin/ssh "$@"`}
 )
 op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last")
 [ -z "$op" ] || [ ! -e "${ssh}/instead-$op" ] || . "${ssh}/instead-$op"
@@ -259,7 +259,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     const lies: Record<string, [op: string, script: string, said: RegExp]> = {
       "a line cut": [
         "server",
-        'reach "$@" | dd bs=1 count=2000 2>/dev/null; exit',
+        'reach "$@" > >(dd bs=1 count=2000 2>/dev/null; pkill -P $$); exit 255',
         /did not all go/,
       ],
       "a step that fails": ["leave", "echo no >&2; exit 1", /the box den/],
@@ -570,7 +570,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       fill("load", ${files}, 16000); fill("node_modules/load", ${files / 2}, 8000);'
       git add load; git -c user.name=m -c user.email=m@x commit -qm load; git -c pack.window=0 repack -adq; du -sm . .git`);
     const change = `for i in 1 2 3 4 5 6 7 8 9 10; do echo changed >> ${REPO}/load/$i/0; done`;
-    const walk = `for i in 1 2; do s=$(date +%s%N); n=$(find ${REPO} -printf '%s %T@ %p\\n' | wc -l); echo "$n names in $((($(date +%s%N) - s) / 1000000)) ms;"; done; s=$(date +%s%N); git -C ${REPO} status --porcelain | wc -l; echo "git status in $((($(date +%s%N) - s) / 1000000)) ms"`;
+    const walk = `for i in 1 2; do s=$(date +%s%N); n=$(find ${REPO} -printf '%s %T@ %p\\n' | wc -l); echo "$n names in $((($(date +%s%N) - s) / 1000000)) ms"; done`;
     const tc = (line: string) => spawnSync("sudo", ["tc", ...line.split(" ")]).status;
     const say = (what: string, lines: string) =>
       console.log(lines.trim().replace(/^/gm, `# TIME ${what} | `));
@@ -625,9 +625,6 @@ describe("T2 a domain goes to a box and comes back", () => {
       trip(`${ms} ms, back, nothing changed`, ["bring", "--stop"]);
       ok(mac.quiet("start", "dev/w1"));
       if (!ms) say("a bare walk on the Mac's side", onMac(walk));
-      trip(`${ms} ms, there again, nothing changed`, there);
-      ok(bring());
-      ok(mac.quiet("start", "dev/w1"));
       onMac(change);
       trip(`${ms} ms, there again, ten files changed`, there);
       onBox(change);

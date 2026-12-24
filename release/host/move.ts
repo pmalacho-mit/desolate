@@ -249,6 +249,7 @@ export const joined = async (
 };
 
 type Way = "send" | "bring";
+const CLASH = /could not make way for [^:]*: (.*)/;
 /** Everything once over, a few jobs at a time. A first pass runs beside the domain's own programs,
  *  so a file that went as it was read (24) or could not be (23) is the last pass's to bring. */
 export const pass = async (
@@ -262,7 +263,7 @@ export const pass = async (
   const from = Date.now();
   const meter = { bytes: 0 };
   const failed = (said: string) => {
-    const clash = /could not make way for [^:]*: (.*)/.exec(said)?.[1];
+    const clash = CLASH.exec(said)?.[1];
     refuse(
       because("the files did not all go", "move", said),
       clash
@@ -285,7 +286,9 @@ export const pass = async (
     while (next < most) {
       const job = here([...MOVER, "client", way, String(next++)]);
       const { code, said } = await joined(job, there(SERVER), true, meter);
-      if (code !== 0 && (last || ![23, 24].includes(code))) failed(said);
+      // (Files that changed or went as the first pass read them are the last one's.)
+      const later = [23, 24].includes(code) && !last && !CLASH.test(said);
+      if (code !== 0 && !later) failed(said);
       for (const line of said.match(/^one file on a Mac: .*$/gm) ?? [])
         if (last) out(`! ${printable(line)}`);
     }

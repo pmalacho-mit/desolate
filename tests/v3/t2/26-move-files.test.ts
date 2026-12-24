@@ -48,14 +48,17 @@ const box = (script: string) => sh("box", script);
 const repo = (script: string) => mac(`mkdir -p acme/web; cd acme/web; git init -q; ${script}`);
 const commit = "git add -A; git commit -qm x";
 
+/** What the last `go` told. */
+let told: string[] = [];
 /** Both passes, in movers of their own; `first`: cut after the first. What was said, if refused. */
 const go = async (way: "send" | "bring", first = false, marked: string[] = []) => {
+  told = [];
   const { pass } = await import("/desolate/release/host/move.ts" as string);
   const end = (name: string) => (argv: string[]) => spawn("unshare", at(name, argv));
   for (const name of ["mac", "box"]) execFileSync("bash", ["-c", `rm -rf /ends/${name}/tmp/mover`]);
   try {
     for (const last of first ? [false] : [false, true])
-      await pass(end("mac"), end("box"), way, last, marked, () => {});
+      await pass(end("mac"), end("box"), way, last, marked, (line: string) => void told.push(line));
   } catch (error) {
     return `${(error as Error).message}\n${(error as { fix?: string }).fix}`;
   }
@@ -161,6 +164,22 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     );
   });
 
+  it("names that are one file on a Mac's disk are named, on every trip back", async () => {
+    repo(
+      `printf 'Data/\\nÉtat\\n' > .gitignore; echo r > Readme; ${commit}; mkdir Data; echo mine > Data/m; echo > État`,
+    );
+    assert.equal(await go("send"), "");
+    assert.doesNotMatch(told.join("\n"), /one file/, "control: none are");
+    box("cd acme/web; mkdir pair data; touch pair/foo pair/Foo data/d état; git mv Readme readme");
+    for (const trip of ["first", "again, all of them here"]) {
+      assert.equal(await go("bring"), "");
+      assert.match(told.join("\n"), /! one file on a Mac: pair\/.oo and pair\/.oo/, trip);
+      assert.match(told.join("\n"), /! one file on a Mac: Data\/ and data\//, trip);
+      assert.match(told.join("\n"), /! one file on a Mac: État and /, trip);
+      assert.doesNotMatch(told.join("\n"), /readme/i, "one that was renamed is one");
+    }
+  });
+
   it("a deleted file does not come back because ignored ones lie beside it", async () => {
     repo(`mkdir -p old; echo code > old/index.js; echo node_modules/ > .gitignore; ${commit}`);
     assert.equal(await go("send"), "");
@@ -172,11 +191,11 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     assert.equal(mac("cd acme/web; find old -type f; git status --short"), "old/node_modules/m\n");
   });
 
-  it("a folder at one end and a link at the other: said, with its path", async () => {
+  it("a folder at one end and a link at the other: said in the first pass, with its path", async () => {
     repo(`echo node_modules/ > .gitignore; ${commit}; mkdir node_modules; echo m > node_modules/m`);
     assert.equal(await go("send"), "");
     box("ln -s elsewhere acme/web/node_modules");
-    const said = await go("bring");
+    const said = await go("bring", true);
     assert.match(said, /\/workspaces\/acme\/web\/node_modules is a folder at one end.*remove one/);
     assert.equal(mac("cat acme/web/node_modules/m"), "m\n");
   });
