@@ -1096,7 +1096,7 @@ const workspaceRow = (d, w) => {
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
       away && !d.move.stage && state.boxes.includes(away) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
       // (Also one whose token was retired: a start there makes it again.)
-      away && !d.move.stage && !host.editor ? el("div", { class: "line sub", "data-start-there": key }, `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
+      away && !d.move.stage && state.boxes.includes(away) && !host.editor ? el("div", { class: "line sub", "data-start-there": key }, `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
       merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
       sizeLine(d, w, running, making || away),
