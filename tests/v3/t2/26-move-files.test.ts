@@ -69,7 +69,8 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     const git = "git config --system";
     execFileSync("bash", [
       "-ec",
-      `mkdir -p /workspaces /desolate/cache; umount -l /ends/box/workspaces 2>/dev/null || true; rm -rf /ends
+      `id desolate >/dev/null 2>&1 || useradd -m -s /bin/bash desolate
+       mkdir -p /workspaces /desolate/cache; umount -l /ends/box/workspaces 2>/dev/null || true; rm -rf /ends
        mkdir -p /ends/{mac,box}/{workspaces,desolate/cache/carried,tmp}; chown -R desolate /ends
        ${git} safe.directory '*'; ${git} user.name t; ${git} user.email t@example.invalid`,
     ]);

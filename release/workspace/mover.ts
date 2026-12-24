@@ -308,7 +308,9 @@ const client = async (way: Way, n: number) => {
     "--blocking-io",
     // To the nanosecond: git writes a branch's file again within a second, at the same size.
     "--modify-window=-1",
-    ...(job.whole ? ["--checksum"] : []),
+    // (A list that goes in parts waits for the other end at each: for 100,000 files, 40 ms away,
+    // 11 s against 2. Reading every file, both ends work as the parts go.)
+    job.whole ? "--checksum" : "--no-inc-recursive",
     ...(job.packed ? [] : ["-z", "--zc=zstd", "--zl=1"]),
     ...(job.rules ? ["--from0", `--filter=merge ${job.rules}`] : []),
     // (Every name, on the way to a Mac, whose disk takes Foo and foo for one.)
