@@ -3,12 +3,13 @@
 // this machine, behind a stand-in for ssh. With MOVE_BOX=<user>@<host> it is a real one, set up by
 // `desolate box add`, and the stand-in only stands between (.github/workflows/linux-box.yml).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { workspaceVmName } from "../../../release/shared/names.ts";
+import { findChrome, openBrowser } from "../lib/browser.ts";
 import { bootstrap, git, newStack } from "../lib/harness.ts";
 import type { Stack } from "../lib/harness.ts";
 
@@ -16,7 +17,7 @@ const REAL = process.env.MOVE_BOX;
 /** With MOVE_FILES=<n> the times alone are taken, with so many files, MOVE_DELAY ms away; with
  *  MOVE_ONLY=<pattern>, the claims whose names it fits: the first makes what the next four need,
  *  and each other leaves the domain here. (On a runner all of them take more than a job may.) */
-const claim = (name: string, run: () => void, skip = false) =>
+const claim = (name: string, run: () => void | Promise<void>, skip = false) =>
   it(
     name,
     { skip: skip || !!process.env.MOVE_FILES || !RegExp(process.env.MOVE_ONLY ?? "").test(name) },
@@ -140,6 +141,54 @@ const died = (r: { code: number; stdout: string; stderr: string }, what: string)
   fs.rmSync(mark);
 };
 
+// The dashboard, in a browser: the domain's card, and what is on it.
+type Browser = Awaited<ReturnType<typeof openBrowser>>;
+let browser: Browser | null = null;
+let page: Awaited<ReturnType<Browser["tab"]>>;
+const CARD = '[data-domain="dev"]';
+const daemon = () => Number(fs.readFileSync(path.join(mac.home, "state/daemon.pid"), "utf8"));
+/** The host's daemon ended as a crash would, and started again by the next command, whose
+ *  environment (the stand-in for ssh) it then has. */
+const daemonAgain = () => {
+  const was = daemon();
+  process.kill(was, "SIGKILL");
+  ok(mac.quiet("ui", "--json"));
+  assert.notEqual(daemon(), was);
+};
+const openPage = async () => {
+  if (browser) return;
+  daemonAgain();
+  browser = await openBrowser(findChrome(), path.join(mac.work, "chrome"));
+  page = await browser.tab(JSON.parse(ok(mac.quiet("ui", "--json"))).dashboard);
+};
+const shows = (what: string, ms = 240_000) =>
+  page.until(`document.querySelector(${JSON.stringify(`${CARD} ${what}`)})`, what, ms);
+const gone = (what: string, ms = 240_000) =>
+  page.until(
+    `document.querySelector(${JSON.stringify(CARD)}) && !document.querySelector(${JSON.stringify(`${CARD} ${what}`)})`,
+    `no ${what}`,
+    ms,
+  );
+const words = (what = "") =>
+  page.evaluate<string>(`document.querySelector(${JSON.stringify(`${CARD} ${what}`)}).innerText`);
+/** Asked of the root as the page's script asks, whatever the page offers. */
+const asks = (kind: string, args: object) =>
+  page.evaluate<[number, { error?: string }]>(
+    `fetch("/action", { method: "POST", headers: { "content-type": "application/json", "x-desolate-ui": "1", ...window.desolateKey.headers }, body: ${JSON.stringify(JSON.stringify({ kind, args }))} }).then(async (r) => [r.status, await r.json()])`,
+  );
+const [SEND, SUBMIT, DOING] = [
+  "[data-send]",
+  "[data-move-form] [type=submit]",
+  "[data-move=doing]",
+];
+/** The box's program at the other end of the files waits, for as long as this is there. */
+const hold = (on: boolean) => {
+  const file = path.join(ssh, "hold");
+  if (on) fs.writeFileSync(file, "");
+  else fs.rmSync(file, { force: true });
+  meddle("server", on ? `while [ -e '${file}' ]; do sleep 0.2; done` : null);
+};
+
 describe("T2 a domain goes to a box and comes back", () => {
   before(() => {
     mac = newStack("move");
@@ -192,7 +241,8 @@ describe("T2 a domain goes to a box and comes back", () => {
       echo odd > 'odd[1]*?/a b'; echo nl > $'new\nline'; ln -s /etc/hostname link; printf '#!/bin/sh\n' > run.sh; chmod 755 run.sh
       echo first > ~/.claude/projects/talk.jsonl; echo no > ~/.claude/.credentials.json; echo no > ~/.claude/cache/c`);
   });
-  after(() => {
+  after(async () => {
+    await browser?.close();
     mac?.destroy();
     far?.destroy();
   });
@@ -517,6 +567,162 @@ describe("T2 a domain goes to a box and comes back", () => {
       ok(mac.quiet("start", "dev/w1"));
     },
   );
+
+  claim(
+    "on the page: with no box, nothing of it; what is only a terminal's is refused",
+    async () => {
+      await openPage();
+      await shows(SEND);
+      const [boxes, aside] = ["boxes", "aside"].map((name) => path.join(mac.home, "state", name));
+      fs.renameSync(boxes!, aside!);
+      await gone(SEND);
+      await shows('[aria-label="workspace name"]');
+      await gone("[data-move], [data-move-form], [data-there], [data-away]");
+      fs.renameSync(aside!, boxes!);
+      await shows(SEND);
+      for (const [kind, args] of [
+        ["box.add", { box: "far", target: "me@box.invalid" }],
+        ["box.remove", { box: "den" }],
+        ["domain.carry", { domain: "dev", what: "secret:MOVE-STAYS-KEY" }],
+        ["domain.send", { domain: "dev", box: "--without-box" }],
+        ["domain.send", { domain: "dev", box: "me@box.invalid" }],
+        ["domain.bring", { domain: "dev --without-box" }],
+      ] as const)
+        assert.equal((await asks(kind, args))[0], 400, `${kind} ${JSON.stringify(args)}`);
+      // Control: one that is asked rightly is taken, and is all that was.
+      assert.equal((await asks("domain.bring", { domain: "dev" }))[0], 202);
+      await page.until(
+        `document.getElementById("activity-list").innerText.includes("the domain dev is here")`,
+        "the control's answer",
+      );
+      const log = fs.readFileSync(path.join(mac.home, "logs/daemon.log"), "utf8");
+      assert.deepEqual(log.match(/dashboard: desolate (domain|box) .*/g), [
+        "dashboard: desolate domain dev bring --stop",
+      ]);
+    },
+  );
+
+  claim(
+    "on the page: what goes is said, it is sent beside other work, and brought back",
+    async () => {
+      await openPage();
+      ok(mac.quiet("domain", "create", "other", "--repo", "acme/widgets"));
+      ok(mac.quiet("up", "other", "--name", "o1"));
+      ok(mac.quiet("stop", "other/o1"));
+      onMac(`echo page > ${REPO}/page.txt`);
+      await shows(SEND);
+      await page.click(`${CARD} ${SEND}`);
+      assert.match(await words("[data-goes]"), /~\/\.claude.*MOVE-GOES-KEY/);
+      assert.match(await words("[data-stays]"), /MOVE-STAYS-KEY/);
+      assert.doesNotMatch(await words("[data-stays]"), /MOVE-GOES-KEY/);
+      assert.match(await words("[data-stops]"), /w1/);
+      hold(true);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows("[data-move-step]");
+      assert.match(await words(DOING), /being sent to den/);
+      // Asked again meanwhile, it is said, and not begun; and another domain's work does not wait.
+      const [status, { error = "" }] = await asks("domain.send", { domain: "dev", box: "den" });
+      assert.deepEqual([status, /being moved: wait/.test(error)], [400, true]);
+      await page.click('[data-workspace="other/o1"] [data-action="workspace.start"]');
+      await page.until(
+        `document.querySelector('[data-workspace="other/o1"] [data-action="workspace.stop"]')`,
+        "the other domain's workspace, started",
+        120_000,
+      );
+      await shows(DOING, 1);
+      hold(false);
+      await shows("[data-move=away]");
+      // What would be refused here is not offered; what works there is said, and works.
+      await gone('[data-action], [data-delete], [data-resize], [aria-label="workspace name"]');
+      const there = /desolate (box run den -- exec dev\/w1 -- bash)/.exec(
+        await words("[data-there]"),
+      );
+      ok(mac.quiet(...(there?.[1] ?? "").split(" ")));
+      onBox(`cat ${REPO}/page.txt; echo back > ${REPO}/page.txt`);
+      await page.click(`${CARD} [data-bring]`);
+      assert.match(await words("[data-move-form] .warnbox"), /workspaces there stop/);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows('[data-action="workspace.start"]');
+      await gone("[data-move], [data-away]");
+      await page.click(`${CARD} [data-action="workspace.start"]`);
+      await shows('[data-action="workspace.stop"]');
+      assert.equal(onMac(`cat ${REPO}/page.txt`), "back\n");
+      ok(mac.quiet("rm", "other/o1", "--force"));
+    },
+  );
+
+  claim(
+    "on the page: a move that stopped says why and goes on; one of a terminal's shows",
+    async () => {
+      await openPage();
+      // What the box says is text; and the domain is here, to be sent again.
+      meddle("open", "echo '<b id=bold>no room</b>' >&2; exit 1");
+      await shows(SEND);
+      await page.click(`${CARD} ${SEND}`);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows("[data-move-failed]");
+      meddle("open", null);
+      assert.match(await words("[data-move-failed]"), /<b id=bold>no room<\/b>\s+fix: /);
+      assert.equal(await page.evaluate(`document.getElementById("bold")`), null);
+      // Killed as the last of it goes: neither end has it. The button on the card goes on.
+      const count = path.join(ssh, "count");
+      meddle("mirrors", `echo >> '${count}'; [ "$(wc -l < '${count}')" != 2 ] || { ${DIE}; }`);
+      await page.click(`${CARD} ${SEND}`);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows("[data-move=going]");
+      fs.rmSync(path.join(ssh, "died"));
+      meddle("mirrors", null);
+      assert.match(await words("[data-move]"), /desolate domain dev bring --without-box/);
+      await gone("[data-action='workspace.start']");
+      await page.click(`${CARD} [data-again=send]`);
+      await shows("[data-move=away]");
+      assert.equal(mac.quiet("start", "dev/w1").code, 75);
+      // All of it back, and the box not told: the button does only that.
+      meddle("gone", "exit 1");
+      await page.click(`${CARD} [data-bring]`);
+      await page.click(`${CARD} ${SUBMIT}`);
+      await shows("[data-move=back] [data-again=bring]");
+      meddle("gone", null);
+      // One begun in a terminal shows, and what the page's own stopped on is no longer said.
+      hold(true);
+      const terminal = spawn(CLI, ["domain", "dev", "bring", "--stop"], { env: mac.env });
+      await new Promise((done) => terminal.on("close", done));
+      await gone("[data-away], [data-move]");
+      const sending = spawn(CLI, ["domain", "dev", "send", "--to", "den", "--stop"], {
+        env: mac.env,
+      });
+      const ended = new Promise((done) => sending.on("close", done));
+      await shows(DOING);
+      assert.match(await words(DOING), /being moved.*in a terminal/);
+      await gone(`${SEND}, [data-again], [data-bring]`);
+      hold(false);
+      assert.equal(await ended, 0);
+      await shows("[data-move=away]");
+      ok(bring());
+      ok(mac.quiet("start", "dev/w1"));
+    },
+  );
+
+  claim("on the page: a daemon that ends does not end the move it began", async () => {
+    await openPage();
+    await shows(SEND);
+    hold(true);
+    await page.click(`${CARD} ${SEND}`);
+    await page.click(`${CARD} ${SUBMIT}`);
+    await shows("[data-move-step]");
+    daemonAgain();
+    await page.until(
+      `document.getElementById("activity-list").innerText.includes("how this ended is not known")`,
+      "that the daemon was started again",
+    );
+    await shows(DOING);
+    assert.match(await words(DOING), /being moved/);
+    hold(false);
+    await shows("[data-move=away]");
+    await gone("[data-move-failed]");
+    ok(bring());
+    ok(mac.quiet("start", "dev/w1"));
+  });
 
   // The real Claude Code against a stand-in for its API (box/model.mjs), with a made-up key.
   claim(

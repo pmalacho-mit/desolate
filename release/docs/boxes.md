@@ -16,6 +16,13 @@ desolate domain acme bring --stop                # back, with what was done ther
 your password in your own terminal). After that the Mac reaches the box with a key of its own.
 Run it again after you update desolate on the Mac: both ends must be of one version.
 
+Once there is a box, the **dashboard** does the last two as well: a domain's card has
+**Send to den...**, which says what goes, what stays and what is stopped before you press Send; how
+far a move is, one begun in a terminal too; where the domain is and the command that works there;
+and **Bring back...**. A move that stopped says why on the card, and the button there goes on with
+it. Adding a box, changing what goes along, marking a secret and `--without-box` are for your
+terminal alone: a workspace's data passes through the dashboard, so it may not ask for those.
+
 **You can go on working while it goes.** `send` first copies everything as your workspaces run,
 then stops them, copies what changed since, and starts them there. Later trips take only what
 changed. A devcontainer is built anew on the box, which takes its minutes the first time.
