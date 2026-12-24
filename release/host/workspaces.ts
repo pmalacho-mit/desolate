@@ -36,6 +36,7 @@ import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daem
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
+import { forgetMoves, refuseAway } from "./move.ts";
 import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
@@ -845,6 +846,7 @@ export const up = async (
   json: boolean,
 ) => {
   if (!domain) refuse("which domain?", "desolate up <domain> [--name <workspace>]", EXIT.usage);
+  refuseAway(domain!);
   const shared = sharedFolderRefusal();
   if (shared) refuse(shared.why, shared.fix);
   // --started-by <workspace>: the workspace of this domain that asked for this one (`desolate
@@ -1519,8 +1521,9 @@ export const resize = async (target: string | undefined, given: Partial<Size>, o
   out(`next: desolate start ${name}`);
 };
 
-const find = async (target: string | undefined) => {
+const find = async (target: string | undefined, removing = false) => {
   const { domain, workspace } = splitTarget(target);
+  refuseAway(domain, removing);
   return rootctl("workspace.get", { domain, name: workspace }, { quiet: true });
 };
 
@@ -2034,6 +2037,7 @@ export const remove = async (
         "a domain name is a slug: lowercase letters, digits and single dashes, at most 40",
         EXIT.usage,
       );
+    refuseAway(target, true);
     // Nothing would be lost, unless the person says to discard it: what the root holds of the
     // domain's, and each checkout as last seen. Asked before anything of the domain's is taken
     // away. While a workspace remains, the root refuses (domain.remove, below).
@@ -2070,6 +2074,7 @@ export const remove = async (
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
     await backend().places?.take(target);
     fs.rmSync(looksFile(target), { force: true });
+    forgetMoves(target);
     // What else was the domain's goes with it, so a domain made later with its name starts
     // with none of it: its secrets (root's to delete, once the root's user has stopped its
     // secrets proxy: domain.remove, just above), its template, its spawn limit, its remote in
@@ -2097,7 +2102,7 @@ export const remove = async (
       `desolate rm ${target}`,
       EXIT.usage,
     );
-  const w = await find(target);
+  const w = await find(target, true);
   // What was last seen of its checkouts, kept for its domain past it (keepLooks): as it
   // stopped, or by --if-clean just below.
   const running = (await backend().info(w.vm)).status === "running";

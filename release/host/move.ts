@@ -40,14 +40,25 @@ type Out = (line: string) => void;
 /** A program started at one end, its three pipes here. */
 type Start = (argv: string[]) => ChildProcess;
 
-/** What this end keeps of a domain's moves. `away`: where it is, when not here. `at`: when the
- *  mirrors were last sent, by this machine's clock, which their files' times are in. */
-type Moved = { away?: string; box?: string; at?: number; carry?: string[]; stayed?: string };
+/** What this end keeps of a domain's moves. `away`: where it is, when not here; `leaving`: all of it
+ *  is there, and that the box took it over is not known here yet. `at`: when the mirrors were last
+ *  sent, by this machine's clock, which their files' times are in. */
+type Moved = {
+  away?: string;
+  leaving?: true;
+  box?: string;
+  at?: number;
+  carry?: string[];
+  stayed?: string;
+};
 const FILES = path.join(paths.state, "moved");
+/** `away`, on a box: no box's name (a slug). */
+const HOME = "(home)";
 const fileOf = (domain: string) => path.join(FILES, `${domain}.json`);
 const movedOf = (domain: string) => readJson<Moved>(fileOf(domain), {});
 const note = (domain: string, change: Moved) =>
   writeJson(fileOf(domain), { ...movedOf(domain), ...change });
+export const forgetMoves = (domain: string) => fs.rmSync(fileOf(domain), { force: true });
 
 export const awayOn = (box: string) =>
   (fs.existsSync(FILES) ? fs.readdirSync(FILES) : [])
@@ -55,23 +66,39 @@ export const awayOn = (box: string) =>
     .map((file) => file.slice(0, -".json".length))
     .filter((domain) => movedOf(domain).away === box);
 
-/** Refuses what would use a domain that is not here: work begun on both copies would be lost from
- *  one of them. (On a box, one that went home.) */
-export const refuseAway = (verb: string, args: string[]) => {
-  const uses =
-    ["up", "start", "exec", "editor", "agent", "resize", "rm"].includes(verb) ||
-    (verb === "domain" && ["add", "remove", "size", "env"].includes(args[1] ?? ""));
-  const named = args.filter((arg) => !arg.startsWith("-"))[verb === "agent" ? 1 : 0] ?? "";
-  const domain = named.split("/")[0]!;
-  const { away } = uses && isSlug(domain) ? movedOf(domain) : {};
-  if (away === "home")
-    refuse(`the domain ${domain} is on the Mac it came from`, "send it from there");
+const ifLost = (domain: string) =>
+  `; or, if that box is lost: desolate domain ${domain} bring --without-box`;
+
+/** A domain that is not here is used by nothing here: work begun on both copies would be lost from
+ *  one of them. Asked where a workspace is made, found or removed (workspaces.ts) and where a
+ *  repository joins or leaves a domain, so a click and another program's ask meet it too. */
+export const refuseAway = (domain: string, removing = false) => {
+  const { away, leaving } = isSlug(domain) ? movedOf(domain) : ({} as Moved);
+  if (away === HOME && !removing)
+    refuse(
+      `the domain ${domain} is on the Mac it came from`,
+      `send it from there; or remove what is left of it here: desolate rm ${domain}/<workspace>, then desolate rm ${domain} --discard`,
+    );
+  if (away === HOME) return;
+  if (leaving)
+    refuse(
+      `the domain ${domain} was being sent to the box ${away}, and its files are there`,
+      `desolate domain ${domain} send --to ${away}${ifLost(domain)}`,
+      EXIT.busy,
+    );
   if (away)
     refuse(
       `the domain ${domain} is on the box ${away}`,
-      `desolate box run ${away} -- ${quoted([verb, ...args]).replaceAll(/'([\w./=@:-]+)'/g, "$1")}, or bring it back: desolate domain ${domain} bring`,
+      `desolate box run ${away} -- <the same>, or bring it back: desolate domain ${domain} bring${ifLost(domain)}`,
       EXIT.busy,
     );
+};
+/** Said beside a stopped workspace on the dashboard (daemon.ts). */
+export const awayNotes = (domain = "") => {
+  const { away } = isSlug(domain) ? movedOf(domain) : {};
+  return away
+    ? [`its domain is on ${away === HOME ? "the Mac it came from" : `the box ${away}`}`]
+    : [];
 };
 
 /** What goes with a domain from outside its repositories unless its person says otherwise: Claude
@@ -162,11 +189,16 @@ const SERVER = [
   'set -f; read -r line; [[ $line == "rsync --server "* ]] && exec $line',
 ];
 
-/** One program here and one there, each's stdout the other's stdin; `answer`, of the one here
- *  (then its stdout is kept instead). It is over when the one here is, with its exit code. */
-const joined = async (here: ChildProcess, there: ChildProcess | null, meter: { bytes: number }) => {
-  let answer = "";
-  let said = "";
+/** One program here, given what one there says; `both`: and that one what this one says, which else
+ *  is given nothing. It is over when the one here is: its exit code, the start of what it printed
+ *  (`answer`), and the end of what either said on stderr. */
+export const joined = async (
+  here: ChildProcess,
+  there: ChildProcess | null,
+  both: boolean,
+  meter = { bytes: 0 },
+) => {
+  let [answer, said] = ["", ""];
   for (const child of [here, there]) {
     child?.stdin!.on("error", () => {});
     child?.stderr!.on("data", (chunk: Buffer) => (said = `${said}${chunk}`.slice(-20_000)));
@@ -174,7 +206,8 @@ const joined = async (here: ChildProcess, there: ChildProcess | null, meter: { b
   }
   if (there) there.stdout!.pipe(here.stdin!);
   else here.stdin!.end();
-  if (there?.stdin!.writable) here.stdout!.pipe(there.stdin!);
+  if (both) here.stdout!.pipe(there!.stdin!);
+  else there?.stdin!.end();
   here.stdout!.on("data", (chunk: Buffer) => (answer = `${answer}${chunk}`.slice(0, 100)));
   const code = await new Promise<number>((done) => here.on("close", (c) => done(c ?? 1)));
   there?.kill();
@@ -198,9 +231,8 @@ export const pass = async (
     refuse(because("the files did not all go", "move", said), "the same again: it goes on");
   // Sending, the last pass needs no list from there: what stays there was asked in the first.
   const list = way === "bring" || !last ? there([...MOVER, "list"]) : null;
-  list?.stdin!.end();
   const how = [...MOVER, "plan", way, last ? "last" : "first", ...marked];
-  const plan = await joined(here(how), list, meter);
+  const plan = await joined(here(how), list, false, meter);
   const jobs = Number(plan.answer);
   if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
   let next = 0;
@@ -208,17 +240,18 @@ export const pass = async (
     () => out(`  ... ${next} of ${jobs} parts, ${formatBytes(meter.bytes)}`),
     15_000,
   );
-  const worker = async () => {
-    while (next < jobs) {
+  const work = async (most: number) => {
+    while (next < most) {
       const job = here([...MOVER, "client", way, String(next++)]);
-      const { code, said } = await joined(job, there(SERVER), meter);
+      const { code, said } = await joined(job, there(SERVER), true, meter);
       if (code !== 0 && (last || ![23, 24].includes(code))) failed(said);
       for (const line of said.match(/^one file on a Mac: .*$/gm) ?? [])
         if (last) out(`! ${printable(line)}`);
     }
   };
   try {
-    await Promise.all(Array.from({ length: 4 }, worker));
+    await work(1); // (the first makes the others' folders)
+    await Promise.all(Array.from({ length: 4 }, () => work(jobs)));
   } finally {
     next = jobs;
     clearInterval(beat);
@@ -277,16 +310,18 @@ export const takeIn = async ({ domain, workspace, vm }: WorkspacePlan): Promise<
 };
 
 /** Both ends are of one release: their movers and their words to each other are. */
-const VERSION = createHash("sha256")
-  .update(fs.readFileSync(path.join(RELEASE_DIR, "workspace/mover.ts")))
-  .update(fs.readFileSync(path.join(RELEASE_DIR, "host/move.ts")))
-  .digest("hex");
+const version = () =>
+  createHash("sha256")
+    .update(fs.readFileSync(path.join(RELEASE_DIR, "workspace/mover.ts")))
+    .update(fs.readFileSync(path.join(RELEASE_DIR, "host/move.ts")))
+    .digest("hex");
 
 const reach = (box: string, out: Out) => {
   const ssh = sshTo(box);
   // In the background, with none of our pipes: it would hold them open after us.
   spawnSync("ssh", ["-MNf", ...ssh], { stdio: "ignore" });
-  const line = (op: string, domain: string) => `desolate box-end ${quoted([op, domain, VERSION])}`;
+  const line = (op: string, domain: string) =>
+    `desolate box-end ${quoted([op, domain, version()])}`;
   return {
     start: (op: string, domain: string) => started("ssh", [...ssh, line(op, domain)], {}),
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
@@ -295,6 +330,11 @@ const reach = (box: string, out: Out) => {
         input: JSON.stringify(input),
         lines: (text) => out(`  ${box}: ${printable(text, 500)}`),
       });
+      if (did.code === 255)
+        refuse(
+          because(`the box ${box} was not reached`, "box", did.stderr),
+          `the same again, once it is${movedOf(domain).away ? ifLost(domain) : ""}`,
+        );
       if (did.code !== 0 && !fine.includes(did.code))
         refuse(because(`the box ${box}`, "box", did.stderr), "the same again, once that is right");
       return did.code;
@@ -321,7 +361,7 @@ const mirrors = async (box: Reach, domain: string, repos: string[], since: numbe
   ]);
   const to = box.start("mirrors", domain);
   const ended = new Promise((done) => from.on("close", done));
-  const { code, said } = await joined(to, from, { bytes: 0 });
+  const { code, said } = await joined(to, from, false);
   if (code !== 0 || (await ended) !== 0)
     refuse(because("the mirrors did not go", "move", said), "the same again: it goes on");
 };
@@ -335,10 +375,11 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
   const box = reach(to, out);
   const b = backend();
   try {
+    if (movedOf(domain).leaving) return await handOver(box, domain, ran, out);
     let at = Math.floor(Date.now() / 1000);
     const was = movedOf(domain);
     const since = was.box === to && was.at ? was.at : 0;
-    const has = await box.ask("open", domain, { title: shown.title, since }, [3]);
+    const has = await box.ask("open", domain, { title: shown.title, since, to }, [3]);
     await mirrors(box, domain, shown.repos, has === 3 ? 0 : since);
     const [here] = await Promise.all([openMover(domain), box.ask("adopt", domain, shown.repos)]);
     const there: Start = (argv) => box.start(argv === SERVER ? "server" : "list", domain);
@@ -353,47 +394,60 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     at = Math.floor(Date.now() / 1000);
     await mirrors(box, domain, shown.repos, first);
     await pass(here, there, "send", true, of("marked"), out);
-    note(domain, { stayed: printableLines((await stayed).stdout.trim()) });
+    // From here it is not used here, whatever this process meets: at no moment do both ends hold
+    // it for theirs. Sent again, it goes on from here.
+    const now = { stayed: printableLines((await stayed).stdout.trim()), leaving: true as const };
+    note(domain, { ...now, away: to, box: to, at });
     await b.destroy(moverVm(domain));
-    const listed = await rootctl("secret.list", { domain }, { quiet: true });
-    const secrets = [];
-    for (const { name, hosts, headers } of listed)
-      if (entries.includes(`secret:${name}`))
-        secrets.push({ name, hosts, headers, value: await revealSecret(domain, name) });
-    const mine = (key: string) =>
-      spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
-    await box.ask("rules", domain, {
-      secrets,
-      policy: await rootctl("net.policy", { domain }, { quiet: true }),
-      author: { name: mine("user.name"), email: mine("user.email") },
-      at,
-    });
-    // From here it is there. What the last move kept here goes: this one's copy is the backup.
-    note(domain, { away: to, box: to, at });
-    for (const old of ["repos.before", "repos.coming"])
-      fs.rmSync(path.join(paths.domain(domain), old), { recursive: true, force: true });
-    out(
-      `${domain} is on ${to}; nothing could be used for ${Math.round((Date.now() - paused) / 1000)} s. Making its workspaces there (a devcontainer is built anew: minutes, the first time).`,
-    );
-    const kept = listed.filter((s) => !entries.includes(`secret:${s.name}`)).map((s) => s.name);
-    if (kept.length)
-      out(
-        `secrets that stayed: ${kept.join(", ")} (to take one: desolate domain ${domain} carry add secret:<NAME>)`,
-      );
-    const plans = shown.workspaces.map(({ workspace, checkouts, env, vm }) => ({
-      ...{ name: workspace, env, ran: ran.some((w) => w.vm === vm) },
-      checkouts: checkouts.map((c) =>
-        c.kind === "main" ? `${c.repo}=main` : `${c.repo}=worktree:${c.branch}`,
-      ),
-    }));
-    await box.ask("settle", domain, plans);
-    out(
-      `next: desolate box run ${to} -- exec ${domain}/<workspace> -- <command>\n      desolate domain ${domain} bring     back to this Mac`,
-    );
+    out(`nothing could be used for ${Math.round((Date.now() - paused) / 1000)} s`);
+    await handOver(box, domain, ran, out);
   } finally {
     await b.destroy(moverVm(domain));
     box.close();
   }
+};
+
+/** The end of a send: the box is told the domain's rules, takes it for its own, and makes its
+ *  workspaces. */
+const handOver = async (box: Reach, domain: string, ran: { vm: string }[], out: Out) => {
+  const { box: to, at } = movedOf(domain);
+  const entries = carryOf(domain);
+  const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
+  const listed = await rootctl("secret.list", { domain }, { quiet: true });
+  const secrets = [];
+  for (const { name, hosts, headers } of listed)
+    if (entries.includes(`secret:${name}`))
+      secrets.push({ name, hosts, headers, value: await revealSecret(domain, name) });
+  const mine = (key: string) =>
+    spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
+  await box.ask("rules", domain, {
+    secrets,
+    policy: await rootctl("net.policy", { domain }, { quiet: true }),
+    author: { name: mine("user.name"), email: mine("user.email") },
+    at,
+  });
+  // What the last move kept here goes: this one's copy is the backup.
+  for (const old of ["repos.before", "repos.coming"])
+    fs.rmSync(path.join(paths.domain(domain), old), { recursive: true, force: true });
+  note(domain, { leaving: undefined });
+  out(
+    `${domain} is on ${to}. Making its workspaces there (a devcontainer is built anew: minutes, the first time).`,
+  );
+  const kept = listed.filter((s) => !entries.includes(`secret:${s.name}`)).map((s) => s.name);
+  if (kept.length)
+    out(
+      `secrets that stayed: ${kept.join(", ")} (to take one: desolate domain ${domain} carry add secret:<NAME>)`,
+    );
+  const plans = shown.workspaces.map(({ workspace, checkouts, env, vm }) => ({
+    ...{ name: workspace, env, ran: ran.some((w) => w.vm === vm) },
+    checkouts: checkouts.map((c) =>
+      c.kind === "main" ? `${c.repo}=main` : `${c.repo}=worktree:${c.branch}`,
+    ),
+  }));
+  await box.ask("settle", domain, plans);
+  out(
+    `next: desolate box run ${to} -- exec ${domain}/<workspace> -- <command>\n      desolate domain ${domain} bring     back to this Mac`,
+  );
 };
 
 /** A folder's copy, sharing its blocks until one is changed (APFS): in one call for the whole of
@@ -416,8 +470,8 @@ const cloned = async (from: string, to: string) => {
   fs.renameSync(half, to);
 };
 
-const bring = async (domain: string, stop: boolean, out: Out) => {
-  const { away } = movedOf(domain);
+const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => {
+  const { away, at } = movedOf(domain);
   if (!away) refuse(`the domain ${domain} is here`, `desolate up ${domain}`);
   const entries = carryOf(domain);
   const of = (kind: string) => entries.filter((e) => kindOf(e) === kind);
@@ -426,6 +480,18 @@ const bring = async (domain: string, stop: boolean, out: Out) => {
   ) as [string, string, string];
   // (Stopped between the two renames below: the first, undone.)
   if (!fs.existsSync(repos)) fs.renameSync(before, repos);
+  if (lost) {
+    // (Stopped after both: all of it had come, and only the box was still to be told.)
+    out(
+      fs.existsSync(before)
+        ? `all that was on ${away} had come: ${domain} is here with it`
+        : `${domain} is here as it was sent to ${away}, ${new Date(at! * 1000).toLocaleString()}. What was done on ${away} since is not in it.`,
+    );
+    for (const half of [coming, `${coming}.half`])
+      fs.rmSync(half, { recursive: true, force: true });
+    note(domain, { away: undefined, leaving: undefined });
+    return out(`next: desolate start ${domain}/<workspace>`);
+  }
   const box = reach(away!, out);
   try {
     await box.ask("ready", domain, { stop });
@@ -439,12 +505,16 @@ const bring = async (domain: string, stop: boolean, out: Out) => {
     if (marked.code !== 0)
       refuse(because("the last step", "move", marked.stderr), "the same again");
     await backend().destroy(moverVm(domain));
-    fs.rmSync(before, { recursive: true, force: true });
-    fs.renameSync(repos, before);
+    // (There is a `before` already if this was stopped after its renames: that one is the Mac's.)
+    const old = fs.existsSync(before) ? `${coming}.half` : before;
+    fs.rmSync(old, { recursive: true, force: true });
+    fs.renameSync(repos, old);
     fs.renameSync(coming, repos);
+    if (old !== before) fs.rmSync(old, { recursive: true, force: true });
+    // (The box's lets go first: at no moment do both ends hold it for theirs.)
+    await box.ask("gone", domain);
     note(domain, { away: undefined });
     out(`${domain} is here again. As it was before: ${before}, until it is sent again.`);
-    await box.ask("gone", domain);
     out(`next: desolate start ${domain}/<workspace>`);
   } finally {
     await backend().destroy(moverVm(domain));
@@ -460,8 +530,10 @@ export const moveCommand = async (
 ) => {
   await rootctl("domain.show", { slug: domain }, { quiet: true });
   if (verb === "carry") return carry(domain, rest, out);
-  const { away } = movedOf(domain);
-  if (verb === "send" && (away || !values.to))
+  const { away, leaving } = movedOf(domain);
+  const lost = values["without-box"] === true;
+  if (leaving && (verb === "bring" ? !lost : values.to !== away)) refuseAway(domain);
+  if (verb === "send" && ((away && !leaving) || !values.to))
     refuse(
       away ? `the domain ${domain} is on the box ${away}` : "send it to which box?",
       away ? `desolate domain ${domain} bring` : `desolate domain ${domain} send --to <box>`,
@@ -470,7 +542,7 @@ export const moveCommand = async (
   const work = () =>
     verb === "send"
       ? send(domain, String(values.to), values.stop === true, out)
-      : bring(domain, values.stop === true, out);
+      : bring(domain, values.stop === true, lost, out);
   // (A mover is for the move alone: stopped by hand, it goes too.)
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.once(signal, () =>
@@ -485,9 +557,9 @@ export const moveCommand = async (
 };
 
 /** The box's end of the above: one step of a move, asked by the Mac over its ssh. */
-export const boxEnd = async ([op, domain = "", version]: string[], out: Out) => {
+export const boxEnd = async ([op, domain = "", asked]: string[], out: Out) => {
   if (!isSlug(domain)) refuse("which domain?", "send it from the Mac", EXIT.usage);
-  if (version !== VERSION)
+  if (asked !== version())
     refuse("this box's desolate is not the Mac's", "desolate box add, again, on the Mac");
   const b = backend();
   const vm = moverVm(domain);
@@ -520,9 +592,12 @@ export const boxEnd = async ([op, domain = "", version]: string[], out: Out) => 
       await rootctl("domain.create", { slug: domain, title: given.title }, { quiet: true });
       await ensureProxyUser(domain);
       // (Not in use here until all of it has come: `rules`, below.)
-      note(domain, { away: "home" });
+      note(domain, { away: HOME });
     } else if (!movedOf(domain).away)
-      refuse(`there is a domain ${domain} here, at work`, `desolate domain ${domain} bring`);
+      refuse(
+        `there is a domain ${domain} here, at work, and what was done in it may be nowhere else`,
+        `look at it (desolate box run ${given.to} -- exec ${domain}/<workspace> -- bash), then remove it there: desolate box run ${given.to} -- rm ${domain}/<workspace>, and -- rm ${domain} --discard`,
+      );
     if (movedOf(domain).at !== given.since) process.exitCode = 3;
   } else if (op === "adopt") {
     for (const repo of given as string[]) {
@@ -532,6 +607,9 @@ export const boxEnd = async ([op, domain = "", version]: string[], out: Out) => 
     }
     await openMover(domain);
   } else if (op === "rules") {
+    // (Asked again by a Mac that did not hear the answer: it is this box's already.)
+    if (!movedOf(domain).away) return;
+    if ((await b.info(vm)).status !== "running") await openMover(domain);
     const now = await rootctl("net.policy", { domain }, { quiet: true });
     const { mode, hosts, heldMiB } = given.policy;
     const change = { mode, allow: hosts, held: heldMiB ? `${heldMiB}m` : "default" };
@@ -542,8 +620,8 @@ export const boxEnd = async ([op, domain = "", version]: string[], out: Out) => 
       if (value) spawnSync("git", ["config", "--global", `user.${key}`, value]);
     const marked = await b.exec(vm, [...MOVER, "arrived"]);
     if (marked.code !== 0) refuse(because("the last step", "move", marked.stderr), "again");
-    await b.destroy(vm);
     note(domain, { away: undefined, at: given.at });
+    await b.destroy(vm);
   } else if (op === "settle") {
     // (Of what `up` says, what a person on the Mac can use.)
     const brief = (line: string) => void (/^workspace |^  devcontainer/.test(line) && out(line));
@@ -581,6 +659,6 @@ export const boxEnd = async ([op, domain = "", version]: string[], out: Out) => 
     await collect(domain, [...stopped, ...ran], given);
   } else if (op === "gone") {
     await b.destroy(vm);
-    note(domain, { away: "home" });
+    note(domain, { away: HOME });
   } else refuse(`'${op}' is no step of a move`, "send it from the Mac", EXIT.usage);
 };

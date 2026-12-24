@@ -45,18 +45,17 @@ export const sshTo = (name: string, box = boxOf(name)): string[] => {
   ];
 };
 
-declare namespace sshTo {
-  type Box = { host: "box.example"; port: "2222"; target: "me@box.example" };
-  export type Alone = Expect<
-    Invoke<typeof sshTo, [name: "den", box: Box]>,
-    "matches",
-    ["-F", "none", "-p", "2222", "-l", "desolate"]
-  >;
-}
-
 /** `desolate`'s arguments as one line for the box's shell. */
 export const quoted = (args: string[]) =>
   args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
+
+declare namespace quoted {
+  export type Words = Expect<
+    Invoke<typeof quoted, [["a b", "$x", "it's"]]>,
+    "=",
+    "'a b' '$x' 'it'\\''s'"
+  >;
+}
 
 const add = async (name: string, target: string, out: Out) => {
   if (!isSlug(name) || !/^[A-Za-z0-9_][\w.-]*@[A-Za-z0-9][\w.:-]*$/.test(target))

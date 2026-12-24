@@ -485,12 +485,15 @@ domain <domain> send --to <box:text> [--stop]
   risk: Its workspaces are stopped, with what runs in them. What git ignores stays here.
   risk: That machine then holds the domain's files, and the secrets you marked to go with it.
 
-domain <domain> bring [--stop]
+domain <domain> bring [--stop] [--without-box]
   = bring it back from its box, with the work done there
   Brings a domain back from the box it was sent to, with the commits, uncommitted work and
   conversations made there. It arrives beside this Mac's copy, and takes its place once whole.
+  --without-box is for a box that is lost: it is not asked, and this Mac's copy is used again as it
+  was when sent.
   risk: Its workspaces on the box are stopped, with what runs in them.
   risk: What this Mac's copy held is replaced; it is kept beside it until the next send.
+  risk: With --without-box, what was done on the box since the send is not brought.
 
 domain <domain> carry
   = what goes with it beside its repositories, and what stayed

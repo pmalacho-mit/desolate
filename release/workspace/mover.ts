@@ -84,11 +84,12 @@ export const rules = (at: string, from: Unit[], to: Unit[]): string[] => {
   const ignored = (list: Unit[]) => list.find((u) => u.path === at)?.ignored ?? [];
   // A worktree the sending end has removed is gone from its repository: its folder goes with it.
   const has = new Set(inside(from).map((u) => u.path));
-  const gone = inside(to).filter((u) => u.worktree && !has.has(u.path));
+  const there = inside(to);
+  const gone = there.filter((u) => u.worktree && !has.has(u.path));
   const above = (name: string) =>
     name.split("/").map((_, i, parts) => `R /${literal(parts.slice(0, i + 1).join("/"))}/`);
   return [
-    ...inside(to).flatMap((u) => (gone.includes(u) ? [] : `P ${whole(u.path)}`)),
+    ...there.flatMap((u) => (gone.includes(u) ? [] : `P ${whole(u.path)}`)),
     ...gone.flatMap((u) => [`R ${whole(u.path)}`, ...above(u.path)]),
     ...ignored(to).map((n) => (n.endsWith("/") ? `P ${whole(n)}` : `P /${literal(n)}`)),
     ...inside(from).map((u) => `- /${literal(u.path)}/`),
@@ -197,7 +198,8 @@ const listed = async (): Promise<Unit[]> => {
   return found;
 };
 
-type Job = { from: string; rules?: string; marked?: string[]; packed?: true };
+/** `only`: these alone, of /workspaces (`folders`: each without what is in it). */
+type Job = { from: string; rules?: string; only?: string[]; folders?: true; packed?: true };
 type Way = "send" | "bring";
 
 const plan = async (way: Way, last: boolean, marked: string[]) => {
@@ -218,11 +220,14 @@ const plan = async (way: Way, last: boolean, marked: string[]) => {
   const [from, to] = way === "send" ? [mine, kept ?? other] : [other, mine];
   if (!from || !to) throw new Error("the other end sent no list");
   writeJson(`${T}/kept.json`, to);
-  const jobs: Job[] = from.flatMap((u, i) => [
-    { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}` },
-    ...(u.git ? [{ from: `${ROOT}/${u.path}/.git/`, packed: true as const }] : []),
-  ]);
-  jobs.push({ from: `${ROOT}/`, rules: `${T}/rest` });
+  const gits = from.filter((u) => u.git).map((u) => `${u.path}/.git`);
+  const jobs: Job[] = [
+    // First, and alone: jobs side by side that each make a folder's parents trip on each other.
+    { from: ROOT, only: [...from.map((u) => u.path), ...gits], folders: true },
+    ...gits.map((git) => ({ from: `${ROOT}/${git}/`, packed: true as const })),
+    ...from.map((u, i) => ({ from: `${ROOT}/${u.path}/`, rules: `${T}/${i}` })),
+    { from: `${ROOT}/`, rules: `${T}/rest` },
+  ];
   for (const [name, file] of [...from.map((u, i) => [u.path, i]), ["", "rest"]])
     fs.writeFileSync(
       `${T}/${file}`,
@@ -231,7 +236,7 @@ const plan = async (way: Way, last: boolean, marked: string[]) => {
         .join(""),
       "latin1",
     );
-  if (last && marked.length) jobs.push({ from: ROOT, marked });
+  if (last && marked.length) jobs.push({ from: ROOT, only: marked });
   if (last) jobs.push({ from: `${CARRIED}/` });
   writeJson(`${T}/jobs.json`, jobs);
   console.log(jobs.length);
@@ -253,7 +258,15 @@ const client = async (way: Way, n: number) => {
   const side = (far: boolean, name: string) => Buffer.from(far ? `box:${name}` : name, "latin1");
   const far = way === "bring";
   const args = [
-    ...["-s", "-rlptO", "--delete", "--mkpath", "--chmod=ug-s,o-t", "-e", `${T}/reach.${n}`],
+    ...[
+      "-s",
+      job.folders ? "-dlptO" : "-rlptO",
+      ...(job.only ? [] : ["--delete"]),
+      "--mkpath",
+      "--chmod=ug-s,o-t",
+      "-e",
+      `${T}/reach.${n}`,
+    ],
     // (What REACH writes to rsync is cat's to wait on: without it, a full pipe is an error.)
     "--blocking-io",
     // To the nanosecond: git writes a branch's file again within a second, at the same size.
@@ -262,12 +275,12 @@ const client = async (way: Way, n: number) => {
     ...(job.rules ? ["--from0", `--filter=merge ${job.rules}`] : []),
     // (Every name, on the way to a Mac, whose disk takes Foo and foo for one.)
     ...(far ? ["-ii", "--out-format=%n"] : []),
-    ...(job.marked
-      ? ["-R", "--ignore-missing-args", ...job.marked.map((m) => side(far, `${ROOT}/./${m}`))]
+    ...(job.only
+      ? ["-R", "--ignore-missing-args", ...job.only.map((m) => side(far, `${ROOT}/./${m}`))]
       : [side(far, job.from)]),
-    side(!far, job.marked ? `${ROOT}/` : job.from),
+    side(!far, job.only ? `${ROOT}/` : job.from),
   ];
-  if (!far && job.from === `${CARRIED}/`) fs.mkdirSync(CARRIED, { recursive: true });
+  if (job.from === `${CARRIED}/`) fs.mkdirSync(CARRIED, { recursive: true });
   const child = spawn("rsync", args as string[], { stdio: ["ignore", far ? "pipe" : 2, 2, 0, 1] });
   const seen = new Map<string, string>();
   if (child.stdout)
@@ -325,11 +338,13 @@ const out = (workspace: string, entries: string[]) => {
     if (wrong && !/Could not find the file|No such file/.test(wrong))
       throw new Error(`${entry}: ${wrong}`);
   }
-  // Its owners stay behind (a share has one), and what was deleted since goes from the copy too.
+  // Its owners stay behind (a share has one), and what was deleted since goes from the copy too;
+  // unless what came is not in this workspace yet, as it has not started since: the newer stays.
+  const waits = fs.existsSync(`${to}/arrived`);
   const without = entries.filter((e) => e.startsWith("!"));
   const wrong = sh(
-    'mkdir -p "$2" && rsync -rlpt --chmod=ug-s,o-t,u+rwX --delete "${@:3}" "$1/" "$2/"',
-    ...[temp, to],
+    'mkdir -p "$2" && rsync -rlpt --chmod=ug-s,o-t,u+rwX "${@:3}" "$1/" "$2/"',
+    ...[temp, to, waits ? "--update" : "--delete"],
     ...without.map((e) => `--exclude=/${literal(placed(e.slice(1)))}`),
   );
   fs.rmSync(temp, { recursive: true, force: true });

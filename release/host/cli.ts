@@ -136,7 +136,6 @@ const main = async (argv: string[]): Promise<number> => {
     const { positionals, rest: command } = read();
     return (await import("./boxes.ts")).boxCommand(positionals, command, out);
   }
-  (await import("./move.ts")).refuseAway(verb, rest);
   if (verb === "bootstrap") {
     const { values } = read();
     const { bootstrap } = await import("./bootstrap.ts");

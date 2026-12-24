@@ -43,6 +43,23 @@ jobs:
         if: always()
         with: { name: box, path: box-out/, retention-days: 14 }
 
+  # A domain sent from a Mac's side (the end-to-end tests' stack, in containers) to a box set up
+  # here by `desolate box add`, and brought back; then its times, with a delay on the line.
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: move, path: move.txt, retention-days: 14 }
+
   # The setup and the permission on Ubuntu 26.04's own image (its systemd takes a transient unit's
   # name for one the rule may allow), booted here with KVM. No VM of desolate's in it.
   newer:

@@ -21,10 +21,17 @@ then stops them, copies what changed since, and starts them there. Later trips t
 changed. A devcontainer is built anew on the box, which takes its minutes the first time.
 
 **If it stops halfway** (the line went, the lid closed), your Mac's copy is as it was. Run the
-same command again: it goes on from there. While the domain is away the Mac keeps its files, and
+same command again: it goes on from there. At no moment do both ends take the domain for theirs:
+stopped at the very end of a `send`, neither does until you run it again. While the domain is away the Mac keeps its files, and
 every command that would use them says which box has it. What comes back is put together beside
 them and takes their place once whole; the copy it replaced stays in `repos.before` until the
-next `send`.
+next `send`. What is left on the box can go, to free its disk: `desolate rm acme/w1`, then
+`desolate rm acme --discard`, there.
+
+**If the box is lost**, `desolate domain acme bring --without-box` gives you this Mac's copy again
+as it was when you sent it; it says when that was. What was done on the box since is not in it. If
+the box comes back, a `send` to it is refused until you have looked at the work left there and
+removed it: nothing puts the two together for you.
 
 ## What goes, and what stays
 
@@ -63,7 +70,8 @@ the domain's cache folder, which every workspace of the domain can read.
 The box holds the domain's files, and the secrets you marked: whoever has root there has them.
 Your Mac takes nothing from it on trust. What comes back is unpacked in a VM of that domain, so
 a box that lies can do what a workspace of the domain can do, and no more; look at what comes
-home as you would at any offer.
+home as you would at any offer. That includes `~/.claude`: hooks in the settings that come back
+run in that domain's workspace on your Mac when you next use Claude Code there.
 
 Not yet: the editor and dev servers of a box from the Mac's browser, one box for two Macs, and
 arm64 boxes.

@@ -69,6 +69,7 @@ import { statusDir } from "../shared/status.ts";
 import { lostIn } from "../shared/plan.ts";
 import { sleep } from "../shared/run.ts";
 import { sniffSocket } from "../shared/sniff.ts";
+import { awayNotes } from "./move.ts";
 import { INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { portHolder } from "./held-ports.ts";
 import { holderRefusal, judge, ownPorts, readRules, writeRules } from "./local-services.ts";
@@ -3001,7 +3002,9 @@ const serving = async () => {
               // refused. (What the VM left out is in its devcontainer line already.)
               ...((notes) => (notes.length > 0 ? { notes } : {}))(notesOf({ ...entry, more: 0 })),
             }
-          : {}),
+          : vm.status === "stopped"
+            ? { notes: awayNotes(vm.labels.domain) }
+            : {}),
       };
     }
     // This Mac's size, for a domain's workspaces to know where they run (desolate domain stats).

@@ -10,6 +10,7 @@ import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
 import { isSlug, parseRepo } from "../shared/names.ts";
 import { printable } from "../shared/text.ts";
+import { refuseAway } from "./move.ts";
 import { guest, paths } from "./paths.ts";
 import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
@@ -189,6 +190,7 @@ const repoList = (value: unknown): string[] =>
 /** A repository into a domain, as its root has it. On a box its mirror came with the domain, and
  *  is shown to the root and taken as cloned first (vm/types.ts, `places`). */
 const addRepo = async (domain: string, repo: string) => {
+  refuseAway(domain);
   const { places } = backend();
   const named = places && parseRepo(repo);
   if (named) {
@@ -205,6 +207,7 @@ const addRepo = async (domain: string, repo: string) => {
  *  rest, in order (ops.ts); the domain's templates go, made with it; its checkouts' looks go.
  *  A stopped workspace's plan still names it, and drops it at its next start. */
 export const removeRepo = async (domain: string, repo: string, discard: boolean, out: Out) => {
+  refuseAway(domain);
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
   const vms = await backend().list();
   const running = shown.workspaces
