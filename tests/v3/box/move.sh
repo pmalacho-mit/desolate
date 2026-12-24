@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../../.."
 [ "$(id -u)" != 0 ] || { echo "run this as an ordinary user with sudo" >&2; exit 1; }
 # Two bases, and four copies of what the times are taken with.
 sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-mkdir -p -m 700 ~/.ssh
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
 [ -e ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
 cat ~/.ssh/id_ed25519.pub >>~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
