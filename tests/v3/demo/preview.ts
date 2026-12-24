@@ -6,6 +6,7 @@
 //   http://desolate.localhost:4790/                  the dashboard
 //   http://desolate.localhost:4790/?review           with the first offer's review open
 //   http://desolate.localhost:4790/?review&pick      and one of its commits picked
+//   http://desolate.localhost:4790/?move=away       the first domain on a box (or another of MOVES)
 //   http://desolate-approve.localhost:4790/          the approval page, a push waiting
 //   http://desolate.localhost:4790/commands          the Commands page
 //
@@ -47,12 +48,46 @@ const page = (res: ServerResponse, url: URL, html: string) => {
   send(res, 200, TYPES[".html"]!, text);
 };
 
+/** A domain's moves, as the state service says them (root/stated.ts moveOf), by the name asked. */
+const CARRY = ["~/.claude", "!~/.claude/.credentials.json", "!~/.claude/cache", "!~/.claude/ide"];
+const HOME = { box: null, stage: null, at: null, carry: CARRY, doing: null, step: null };
+const SENT = { ...HOME, box: "den", at: Date.now() / 1000 - 7300 };
+const LINE_WENT = [
+  "Sending it stopped",
+  "desolate: the box den was not reached: ssh: connect to host 192.168.1.20 port 22: Operation timed out",
+  "  fix: the same again, once it is",
+];
+const MOVES: Record<string, object> = {
+  here: { ...HOME, carry: [...CARRY, "~/notes", "secret:STRIPE_KEY"] },
+  sending: { ...HOME, doing: "being sent to den", step: "... 12 of 40 parts, 1.2 GiB" },
+  terminal: { ...HOME, doing: "being moved" },
+  away: SENT,
+  going: { ...SENT, stage: "going" },
+  back: { ...SENT, stage: "back" },
+  failed: { ...HOME, failed: LINE_WENT },
+};
+/** The one the dashboard was last opened with: its first domain so, and a box to send to (or, with
+ *  `&boxes`, two). None: no box, and nothing of it on the page. */
+let move: object | null = null;
+let boxes: string[] = [];
+const state = () => {
+  const now = read("state.json");
+  const moves = (i: number) => (move ? (i === 0 ? move : HOME) : null);
+  const domains = now.domains.map((d: object, i: number) => ({ ...d, move: moves(i) }));
+  // (On a box, none of its workspaces runs here.)
+  if (move && "at" in move && move.at)
+    for (const w of domains[0].workspaces) w.host = { ...w.host, status: "stopped", ports: [] };
+  return { ...now, boxes, domains };
+};
+
 const dashboard = (res: ServerResponse, url: URL) => {
   const ui = path.join(RELEASE, "root/ui");
   const shared = path.join(RELEASE, "shared/ui");
   const { review, diff } = read("review.json");
   switch (url.pathname) {
     case "/":
+      move = MOVES[url.searchParams.get("move") ?? ""] ?? null;
+      boxes = move ? (url.searchParams.has("boxes") ? ["attic", "den"] : ["den"]) : [];
       return page(res, url, path.join(ui, "dashboard.html"));
     case "/ui.css":
       return file(res, path.join(ui, "dashboard.css"));
@@ -84,10 +119,10 @@ const dashboard = (res: ServerResponse, url: URL) => {
         `setTimeout(() => document.querySelector("[data-offer] button")?.click(), 400); if (/[?&]pick/.test(location.search)) setTimeout(() => document.querySelectorAll("[data-pick]")[1]?.click(), 1400);`,
       );
     case "/state":
-      return json(res, read("state.json"));
+      return json(res, state());
     case "/events":
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
-      res.write(`data: ${JSON.stringify(read("state.json"))}\n\n`);
+      res.write(`data: ${JSON.stringify(state())}\n\n`);
       return; // kept open, as the real one is
     case "/review":
       return json(res, review);

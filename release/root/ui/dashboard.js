@@ -894,11 +894,12 @@ const deletable = (w, running) => {
 };
 
 /** A workspace's state in a word, and its colour: what the dashboard is doing to it first. */
-const statusOf = (w, host, running) => {
+const statusOf = (w, host, running, away) => {
   if (!state.hostConnected) return [`${w.state} (as last known)`, "gray", "the host is not connected: this is what it last said"];
   if (w.doing) return [w.doing, "blue pulse", "the dashboard's action is at it; the step it is at is below"];
   if (w.state === "planned" && !running) return ["not made yet", "gray", "planned, but its VM was never made: Start makes it"];
   if (running) return ["running", "green", "its VM is running"];
+  if (host.status === "stopped" && away) return ["stopped here", "gray", `its domain is on ${away}: what runs there is not known here`];
   if (host.status === "stopped") return ["stopped", "gray", "its VM is stopped: its files are kept, and Start brings it back"];
   return [host.status || w.state, host.status ? "red" : "gray", "what its VM says it is"];
 };
@@ -989,6 +990,71 @@ const agentsLine = (d, w, host) => {
     agents.total > agents.items.length ? el("span", { class: "sub" }, `and ${agents.total - agents.items.length} more: desolate agent list ${at}`) : null);
 };
 
+// ---- a domain on a box, or on its way there or back (host/move.ts)
+/** Where a domain is when it is not here, in words; null when it is. */
+const awayOf = (d) => (d.move && d.move.box ? (d.move.box === "(home)" ? "the Mac it came from" : d.move.box) : null);
+/** A command for the person's own terminal, and a button that copies it. */
+const copyable = (command) => [el("code", {}, command), " ", el("button", { class: "quiet small", type: "button", onclick: async (event) => {
+  try {
+    await navigator.clipboard.writeText(command);
+    event.target.textContent = "Copied";
+  } catch {
+    // (A browser that will not let this page write the clipboard: selected, to copy.)
+    getSelection().selectAllChildren(event.target.previousElementSibling);
+  }
+} }, "Copy")];
+/** The open forms, by domain: the way it would go ("send" or "bring"), and to which box. */
+const moving = new Map();
+const openMove = (d, way) => { moving.set(d.slug, { way, box: state.boxes[0] }); render(); };
+const sendOpen = (d) => d.move.box || d.move.doing || moving.has(d.slug) || !d.repos.length || !state.boxes.length ? null
+  : el("button", { class: "quiet small", type: "button", "data-send": d.slug, title: "Work on it on a Linux machine of yours for a while: what goes, and what stops, is said first", onclick: () => openMove(d, "send") }, `Send to ${state.boxes.length === 1 ? state.boxes[0] : "a box"}...`);
+/** What a move takes and stops, said before the click that begins it: nothing asks later. */
+const moveForm = (d, { way, box }) => {
+  const send = way === "send";
+  const carry = d.move.carry || [];
+  const marked = (s) => carry.includes(`secret:${s.name}`);
+  const names = (list) => [`, the secret${list.length === 1 ? "" : "s"} `, list.map((s, i) => [i ? ", " : "", el("span", { class: "mono" }, s.name)])];
+  const [go, stay] = [d.secrets.filter(marked), d.secrets.filter((s) => !marked(s))];
+  const along = carry.filter((e) => !e.startsWith("!") && !e.startsWith("secret:"));
+  const not = carry.filter((e) => e.startsWith("!"));
+  const agents = (w) => ((w.host.agents || {}).items || []).filter((a) => a.state === "running").map((a) => a.name);
+  const run = d.workspaces.filter((w) => w.host && w.host.status === "running").map((w) => `${w.workspace}${agents(w).length ? ` (with ${agents(w).join(", ")})` : ""}`);
+  const close = () => { moving.delete(d.slug); render(); };
+  return el("form", { class: "move", "data-move-form": way, onsubmit: (event) => { event.preventDefault(); moving.delete(d.slug); act(`move:${d.slug}`, `domain.${way}`, { domain: d.slug, ...(send ? { box } : {}) }); } },
+    send ? el("div", { class: "line" }, el("b", {}, `Send ${d.slug} to `), state.boxes.length === 1 ? el("b", {}, box)
+      : el("select", { "aria-label": "the box", onchange: (event) => { moving.set(d.slug, { way, box: event.target.value }); render(); } }, state.boxes.map((name) => el("option", { value: name, selected: name === box }, name))))
+      : el("div", { class: "line" }, el("b", {}, `Bring ${d.slug} back from ${awayOf(d)}`)),
+    send ? [
+      el("div", { class: "line", "data-goes": "" }, "Goes: its repositories, with what no commit holds yet", d.move.carry ? [along.map((e) => [", ", el("code", {}, e)]), go.length ? names(go) : "", ".", not.length ? [" ", pill(`${not.length} paths left out`, "", not.map((e) => e.slice(1)).join("\n"))] : ""] : ", and a list of yours too long to show here."),
+      el("div", { class: "line", "data-stays": "" }, "Stays: what git ignores", d.move.carry && stay.length ? names(stay) : "", "."),
+      el("div", { class: "line sub" }, "To see or change what goes: ", copyable(`desolate domain ${d.slug} carry`))] : null,
+    el("div", { class: "warnbox" }, el("div", {}, send
+      ? `You can go on working while it is copied. Near the end its workspaces stop for about a minute, which ends the agents and programs running in them; then the workspaces start on ${box}. A devcontainer is built anew there, which takes minutes the first time.`
+      : `Work on ${awayOf(d)} can go on while it is copied. Near the end its workspaces there stop, which ends the agents and programs running in them; about a minute later you can start them here.`),
+      send && run.length ? el("div", { "data-stops": "" }, `Running now: ${run.join(", ")}.`) : null),
+    el("div", { class: "buttons" }, el("button", { type: "submit" }, send ? "Send" : "Bring back"), el("button", { class: "quiet", type: "button", onclick: close }, "Cancel")));
+};
+/** Its place on the card: the move under way, where the domain is, why the last move stopped, and
+ *  the button that goes on from there (pressed again, a move goes on: host/move.ts). */
+const moveBox = (d) => {
+  const m = d.move;
+  if (m && !m.doing && moving.has(d.slug)) return moveForm(d, moving.get(d.slug));
+  if (!m || !(m.doing || m.box || m.failed)) return null;
+  const again = (way) => el("button", { type: "button", disabled: busy.has(`move:${d.slug}`), "data-again": way, onclick: () => act(`move:${d.slug}`, `domain.${way}`, { domain: d.slug, ...(way === "send" ? { box: m.box } : {}) }) }, way === "send" ? "Send again" : "Bring back");
+  const lost = (why) => el("div", { class: "line sub" }, why, copyable(`desolate domain ${d.slug} bring --without-box`));
+  if (m.doing) return el("div", { class: "move", "data-move": "doing" }, el("div", { class: "line" }, `This domain is ${m.doing}. `, m.step === null ? "It was begun in a terminal, or before desolate was last started: how far it is, this page does not know." : m.stage === "going" ? "Its workspaces are stopped for the last of it." : ""),
+    m.step ? el("div", { class: "line sub fit", "data-move-step": "", title: m.step }, m.step) : null);
+  const [words, more, buttons] = m.box === "(home)" ? [`This domain is on ${awayOf(d)}: send it from there.`]
+    : m.stage === "going" ? [`Its move to ${m.box} stopped before all of it was there. Sent again, it goes on from there.`, lost("Or use it here, as it was: "), again("send")]
+    : m.stage === "back" ? [`All of it is back from ${m.box}, which was not told yet. Bring back does that.`, lost(`If ${m.box} is lost: `), again("bring")]
+    : m.box ? [["It is on ", el("b", {}, m.box), m.at ? el("span", { title: new Date(m.at * 1000).toLocaleString() }, `, sent ${ago(new Date(m.at * 1000).toISOString())}`) : "", ". Here its files are as they were when it went."], null,
+        [el("button", { type: "button", "data-bring": d.slug, onclick: () => openMove(d, "bring") }, "Bring back..."), m.failed ? again("send") : null]]
+    : ["It is here, as it was.", null, sendOpen(d)];
+  return el("div", { class: "move", "data-move": m.stage || (m.box ? "away" : "here") },
+    m.failed ? el("div", { "data-move-failed": "" }, el("b", {}, m.failed[0]), el("pre", { class: "mono" }, m.failed.slice(1).join("\n"))) : null,
+    el("div", { class: "line" }, words), more, el("div", { class: "buttons" }, buttons));
+};
+
 const workspaceRow = (d, w) => {
   const host = w.host || {};
   const running = host.status === "running";
@@ -999,9 +1065,10 @@ const workspaceRow = (d, w) => {
   const says = w.says.status;
   const key = `ws:${d.slug}/${w.workspace}`;
   const target = { domain: d.slug, workspace: w.workspace };
-  const [word, colour, explain] = statusOf(w, host, running);
+  const [word, colour, explain] = statusOf(w, host, running, awayOf(d));
   const why = deletable(w, running);
   const merged = allLanded(d, w);
+  const away = awayOf(d);
   const remove = el("span", { class: "tip", title: why.length ? `Not deletable yet: ${why.join("; ")}.` : `Delete ${d.slug}/${w.workspace}: its VM goes, nothing in it is unsaved, and every commit is on the remote. Its branches stay in the domain.` },
     el("button", { class: "quiet danger", disabled: why.length > 0 || busy.has(`rm:${d.slug}/${w.workspace}`), "data-delete": `${d.slug}/${w.workspace}`,
       onclick: () => { if (confirm(`Delete ${d.slug}/${w.workspace}? Its VM is removed. Nothing in it is unsaved, and its commits are on the remote; its branches stay in the domain.`)) act(`rm:${d.slug}/${w.workspace}`, "workspace.remove", target); } }, "Delete"));
@@ -1022,9 +1089,10 @@ const workspaceRow = (d, w) => {
         checkoutAfter(d, w, c)]),
       // What it said of itself: its colour as a dot (the word was the dot again), then its words.
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
-      merged ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
+      away && !d.move.stage ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
+      merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
-      sizeLine(d, w, running, making),
+      sizeLine(d, w, running, making || away),
       agentsLine(d, w, host),
       (host.ports || []).length ? el("div", { class: "line" }, "dev servers: ", host.ports.map((p, i) => [i ? " " : "", el("a", { href: p.url, target: "_blank", rel: "noopener", class: "pill accent", title: `its server on port ${p.port}, at its own name` }, `:${p.port}`)])) : null,
       // A port this Mac holds (another user's program, often, on a shared Mac): the
@@ -1033,7 +1101,7 @@ const workspaceRow = (d, w) => {
       // What else only the host knows of its forwarding (host/forward.ts, notesOf): listeners
       // left out, connections out it refused.
       ...(host.notes || []).map((note) => el("div", { class: "line warn", "data-host-note": "" }, note))),
-    el("div", { class: "buttons" }, making ? null : [
+    el("div", { class: "buttons" }, making || away ? null : [
       running && host.editor ? el("a", { class: "button", href: host.editor, target: "_blank", rel: "noopener", "data-editor": "" }, "Open editor") : null,
       running ? button("Stop", key, "workspace.stop", target, true) : button("Start", key, "workspace.start", target),
       remove]));
@@ -1158,6 +1226,7 @@ const domainCard = (d) => {
   const isFolded = folded.has(foldKey);
   const others = state.repos.filter((r) => !d.repos.includes(r.repo));
   const running = d.workspaces.filter((w) => w.host && w.host.status === "running").length;
+  const away = awayOf(d);
   const head = el("div", { class: "top fold-head", title: isFolded ? "Show this domain" : "", onclick: (event) => { if (!event.target.closest("button, a, input, select, label, .pill[title], [data-goto]")) toggleFold(foldKey); } },
     el("button", { class: "fold", type: "button", "aria-expanded": String(!isFolded), "aria-label": isFolded ? "show this domain" : "hide this domain", onclick: () => toggleFold(foldKey) }),
     // Its name (what commands and workspaces use), then its title if it says more than the
@@ -1166,11 +1235,12 @@ const domainCard = (d) => {
     d.title && d.title !== d.slug && !(d.repos.length === 1 && d.repos[0] === d.title) ? el("span", { class: "domain-title", title: "the domain's title" }, d.title) : null,
     d.home ? pill("home domain", "accent", homeTip(d.home), { "data-home": d.home }) : null,
     el("span", { class: "grow" }),
-    d.building ? pill("building", "blue pulse", "its environment is being built: before its first workspace, and again when the project's devcontainer or desolate's own VM image has changed")
+    d.move && (d.move.doing || away) ? pill(d.move.doing || (d.move.stage === "going" ? `not all on ${away} yet` : d.move.stage ? `back, ${away} not told yet` : `on ${away}`), d.move.doing ? "blue pulse" : d.move.stage ? "orange" : "accent", "where this domain is: below", { "data-away": away || "" })
+      : d.building ? pill("building", "blue pulse", "its environment is being built: before its first workspace, and again when the project's devcontainer or desolate's own VM image has changed")
       : d.workspaces.length ? pill(`${running} of ${d.workspaces.length} running`, running ? "green" : "", "its workspaces: running, of all") : pill("no workspaces", "", "nothing made in it yet"));
   const repos = el("div", { class: "repos" }, d.repos.length ? d.repos.map((r) => pill(r, "repo mono", d.home === r ? homeTip(r) : "a repository of this domain")) : el("span", { class: "sub" }, "No repositories yet."));
   if (isFolded) return el("div", { class: "card", "data-domain": d.slug, "data-folded": "" }, head, repos);
-  const firstOne = !d.building && d.workspaces.length === 0 && d.repos.length > 0;
+  const firstOne = !away && !d.building && d.workspaces.length === 0 && d.repos.length > 0;
   return el("div", { class: "card", "data-domain": d.slug },
     head, repos,
     el("div", { class: "meta" },
@@ -1179,7 +1249,9 @@ const domainCard = (d) => {
       // Secrets are set on the Mac's own page (the approval page's origin), never here: this
       // page is served by the root's ordinary user, which never sees a secret's value.
       state.stack && state.stack.approveHostname
-        ? el("a", { class: "button quiet small", href: `http://${state.stack.approveHostname}:${state.stack.editorPort}/secrets?domain=${encodeURIComponent(d.slug)}`, target: "_blank", rel: "noopener noreferrer", "data-secrets": d.slug, title: "Add, replace, switch off or remove this domain's secrets, on the Mac's own page: the value never passes through the dashboard" }, d.secrets.length ? "Secrets..." : "Add a secret...") : null),
+        ? el("a", { class: "button quiet small", href: `http://${state.stack.approveHostname}:${state.stack.editorPort}/secrets?domain=${encodeURIComponent(d.slug)}`, target: "_blank", rel: "noopener noreferrer", "data-secrets": d.slug, title: "Add, replace, switch off or remove this domain's secrets, on the Mac's own page: the value never passes through the dashboard" }, d.secrets.length ? "Secrets..." : "Add a secret...") : null,
+      d.move && !d.move.failed ? sendOpen(d) : null),
+    moveBox(d),
     el("ul", { class: "rows" },
       // The domain's environment, built once, before its first workspace (host/templates.ts).
       d.building ? el("li", { "data-building": d.slug }, el("span", { class: "dot blue", title: "building" }),
@@ -1190,7 +1262,8 @@ const domainCard = (d) => {
     (state.issues || []).some((i) => i.domain === d.slug && i.state === "published") ? el("div", { class: "line sub", "data-published-issues": "" }, "Issues published lately: ",
       (state.issues || []).filter((i) => i.domain === d.slug && i.state === "published").map((i, n) => [n ? ", " : "", i.url && /^https:\/\/github\.com\//.test(i.url) ? el("a", { href: i.url, target: "_blank", rel: "noopener noreferrer" }, i.title) : i.title])) : null,
     branchList(d),
-    d.repos.length ? el("form", { class: "inline", onsubmit: (event) => { event.preventDefault();
+    // (What is on a box is used there: none of these would be taken here.)
+    away ? null : [d.repos.length ? el("form", { class: "inline", onsubmit: (event) => { event.preventDefault();
       const args = { ...(newWorkspace(d).chosen ? { domain: d.slug, workspace: newWorkspace(d).name, checkouts: newCheckouts(d) } : { domain: d.slug, workspace: event.target.elements.name.value.trim() }), fetch: !noFetch.has(d.slug) };
       event.target.reset(); newNames.delete(d.slug); newEnvs.delete(d.slug); noFetch.delete(d.slug);
       act(key, "workspace.up", args); } },
@@ -1208,7 +1281,7 @@ const domainCard = (d) => {
     d.home ? [el("hr", { class: "split" }), el("div", { class: "inline sub", "data-home-note": "" }, "This is ", el("span", { class: "mono" }, d.home), "'s home domain: it holds that repository alone. ",
       el("button", { class: "quiet small", type: "button", "data-new-domain-with": d.home, onclick: () => openNewDomain([d.home]) }, `New domain with ${d.home}...`), " to work on it with others.")]
       : others.length ? [el("hr", { class: "split" }), el("form", { class: "inline", onsubmit: (event) => { event.preventDefault(); act(`add:${d.slug}`, "domain.add", { domain: d.slug, repo: event.target.elements.repo.value }); } },
-        el("select", { name: "repo", "aria-label": "repository to add" }, others.map((r) => el("option", { value: r.repo }, r.repo))), el("button", { class: "quiet", title: "Its workspaces made from now on have it too (running ones do not)" }, "Add repository"))] : null);
+        el("select", { name: "repo", "aria-label": "repository to add" }, others.map((r) => el("option", { value: r.repo }, r.repo))), el("button", { class: "quiet", title: "Its workspaces made from now on have it too (running ones do not)" }, "Add repository"))] : null]);
 };
 
 // ------------------------------------------------------------------ a new domain
