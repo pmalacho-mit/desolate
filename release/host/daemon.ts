@@ -3323,7 +3323,7 @@ const serving = async () => {
         ],
         {
           stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, DESOLATE_PROGRESS: "1", NO_COLOR: "1" },
+          env: { ...process.env, DESOLATE_PROGRESS: "dashboard", NO_COLOR: "1" },
         },
       );
     } catch (error) {
