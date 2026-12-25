@@ -547,7 +547,7 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
         carriesTo("den", was);
         cut();
       }
-      await page.until(`/running there/.test(${card})`, "it runs there again", 90_000);
+      await page.until(`/^running there/m.test(${card})`, "it runs there again", 90_000);
       assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running/);
       onBox("stop", "dev/w1");
       await page.until(`/it is stopped on den/.test(${card})`, "that it is stopped", 90_000);
