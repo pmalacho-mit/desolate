@@ -18,7 +18,12 @@ chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
 ssh-keyscan -t ed25519 localhost 2>/dev/null >>~/.ssh/known_hosts
 # What the box's own VMs said, if this fails: nothing else of theirs is kept.
-trap '[ $? = 0 ] && [ -z "${MOVE_FILES:-}" ] || { systemctl list-units --all --no-pager "desolate*" "dsl*"; sudo journalctl --no-pager -n 300 -u "desolate*" -u "dsl*"; free -m; df -h /; uptime; }' EXIT
+trap '[ $? = 0 ] && [ -z "${MOVE_FILES:-}" ] || { systemctl list-units --all --no-pager "desolate*" "dsl*"; sudo journalctl --no-pager -n 300 -u "desolate*" -u "dsl*"; bash tests/v3/box/root-logs.sh; free -m; df -h /; uptime; }' EXIT
+# The stand-in root VM reaches no private address, as the real one: on an AWS runner the machine's
+# own resolver is one, and a container is given the machine's.
+had=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+jq '.dns = ["1.1.1.1", "8.8.8.8"]' <<<"$had" | sudo tee /etc/docker/daemon.json >/dev/null
+sudo systemctl restart docker
 docker build -q -t desolate/base:latest -f release/image/Dockerfile release
 if [ -n "${MOVE_PORTS:-}" ]; then
   # Its pages, in this machine's browser (28-box-ports): that alone.
