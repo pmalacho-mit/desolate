@@ -17,18 +17,21 @@ fs.writeFileSync(path.join(den, "box.json"), '{"host":"box.invalid","port":"22",
 fs.mkdirSync(path.join(HOME, "bin"));
 /** What ssh to the box does, in bash: `$last` is the line it is asked to run. */
 const box = (script: string) =>
-  fs.writeFileSync(
-    path.join(HOME, "bin/ssh"),
-    `#!/bin/bash\nfor last; do :; done\n${script}\n`,
-    { mode: 0o755 },
-  );
+  fs.writeFileSync(path.join(HOME, "bin/ssh"), `#!/bin/bash\nfor last; do :; done\n${script}\n`, {
+    mode: 0o755,
+  });
 const env = { ...process.env, DESOLATE_HOME: HOME, PATH: `${HOME}/bin:${process.env.PATH}` };
 /** Some of boxes.ts, in a process of its own; `out` is the command's. */
 const asked = (code: string) => {
   const script = `import * as b from "${release}/host/boxes.ts"; const out = console.log;
     try { ${code} } catch (e) { console.log("desolate: " + e.message + "\\n  fix: " + e.fix); }`;
   const args = ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script];
-  const did = spawnSync(process.execPath, args, { env, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 26 });
+  const did = spawnSync(process.execPath, args, {
+    env,
+    encoding: "utf8",
+    timeout: 60_000,
+    maxBuffer: 1 << 26,
+  });
   return did.stdout + did.stderr;
 };
 const there = (...words: string[]) =>
@@ -80,15 +83,22 @@ it("T1 one that talks without end is stopped; one not reached is said to be, wit
 it("T1 two moves at once bring a box up to date once, with every file of this desolate and no other", () => {
   const got = path.join(HOME, "got");
   fs.mkdirSync(got);
-  box(`case "$last" in *"cat >~/release"*) echo sent >>'${HOME}/sent'; tar -xz -C '${got}' || exit 1; sleep 0.3 ;; *) echo up >>'${HOME}/sent' ;; esac`);
+  box(
+    `case "$last" in *"cat >~/release"*) echo sent >>'${HOME}/sent'; tar -xz -C '${got}' || exit 1; sleep 0.3 ;; *) echo up >>'${HOME}/sent' ;; esac`,
+  );
   assert.equal(
-    asked(`await Promise.all([b.ready("den", out), b.ready("den", out)]);`).split("bringing").length,
+    asked(`await Promise.all([b.ready("den", out), b.ready("den", out)]);`).split("bringing")
+      .length,
     2,
   );
   assert.equal(fs.readFileSync(path.join(HOME, "sent"), "utf8"), "sent\nup\n");
   const names = (dir: string) => execFileSync("find", [".", "-type", "f"], { cwd: dir }).toString();
   const left = /\/(\.git|\.env|\.DS_Store|node_modules)(\/|$)/;
-  const files = (dir: string) => names(dir).split("\n").filter((name) => !left.test(name)).sort();
+  const files = (dir: string) =>
+    names(dir)
+      .split("\n")
+      .filter((name) => !left.test(name))
+      .sort();
   assert.deepEqual(names(got).split("\n").sort(), files(release));
   // What is installed is summed there by a line of setup.sh.
   const setup = fs.readFileSync(path.join(release, "host/box/setup.sh"), "utf8");
