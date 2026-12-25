@@ -18,6 +18,8 @@ net
     c.once("data", (chunk) => {
       const asked = chunk.toString().split("\n")[0];
       fs.appendFileSync(log, `${asked}\n`);
+      // (One port's answer never ends.)
+      if (JSON.parse(asked).to === 20001) return c.write("HTTP/1.1 200 OK\r\n\r\nheld");
       if (JSON.parse(asked).to !== "watch")
         return c.end("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\na lie");
       if (how === "lies") return c.write(said(PORTS));

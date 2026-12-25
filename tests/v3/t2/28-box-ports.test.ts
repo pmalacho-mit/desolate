@@ -468,6 +468,44 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
     await until("here again", async () => /from home/.test(await get(urlOf("here/w1"))));
   });
 
+  it(
+    "a domain that leaves a box which goes on: what was open to it ends, another's there does not",
+    { skip: !!REAL },
+    async () => {
+      const note = path.join(mac.home, "state/moved/here.json");
+      ok(mac.quiet("stop", "here/w1"));
+      try {
+        await lying("lies", async () => {
+          fs.writeFileSync(note, '{"away":"den"}');
+          const [theirs, others] = await Promise.all(
+            ["here/w1", "dev/w1"].map(async (at) => {
+              await until(`the port of ${at}`, () => urlOf(at, 20001));
+              const { host, port } = new URL(urlOf(at, 20001));
+              const socket = net.connect(Number(port), BESIDE, () =>
+                socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n`),
+              );
+              socket.on("error", () => {});
+              let got = "";
+              socket.on("data", (chunk) => (got += chunk));
+              await until(`an answer that does not end, of ${at}`, () => got.endsWith("held"));
+              return socket;
+            }),
+          );
+          fs.rmSync(note);
+          await until("it ends", () => theirs!.destroyed, 5000);
+          assert.ok(!others!.destroyed, "control: the other domain's is as it was");
+          others!.destroy();
+          assert.equal(urlOf("here/w1", 20001), "");
+        });
+      } finally {
+        fs.rmSync(note, { force: true });
+      }
+      ok(mac.quiet("start", "here/w1"));
+      ok(mac.quiet("exec", "here/w1", ...SERVE("home", DEV)));
+      await until("here again", async () => /from home/.test(await get(urlOf("here/w1"))));
+    },
+  );
+
   it("brought home, what was open to the box ends, and the address is this machine's again", async () => {
     const url = urlOf("dev/w1");
     const held = await upgraded(url);
