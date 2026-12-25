@@ -461,9 +461,18 @@ const reach = (box: string, domain: string, out: Out) => {
   );
   const ssh = lines[0]!;
   let turn = 0;
-  // In the background, with none of our pipes: it would hold them open after us.
+  const close = () => {
+    for (const line of lines) spawnSync("ssh", ["-O", "exit", ...line], { stdio: "ignore" });
+  };
+  // (What a move that was killed left open, and this one's however it ends.)
+  close();
+  process.once("exit", close);
+  // In the background, with none of our pipes: it would hold them open after us. (auto, not -M,
+  // which leaves the socket of one that was killed where it is, and then makes none.)
   for (const [n, line] of lines.entries())
-    (n ? spawn : spawnSync)("ssh", ["-MNf", ...line], { stdio: "ignore" });
+    (n ? spawn : spawnSync)("ssh", ["-Nf", "-o", "ControlMaster=auto", ...line], {
+      stdio: "ignore",
+    });
   const line = (op: string, domain: string, ...more: string[]) =>
     `${DESOLATE()} box-end ${quoted([op, domain, version(), ...more])}`;
   return {
@@ -498,9 +507,7 @@ const reach = (box: string, domain: string, out: Out) => {
         );
       return did.code;
     },
-    close: () => {
-      for (const line of lines) spawnSync("ssh", ["-O", "exit", ...line], { stdio: "ignore" });
-    },
+    close,
   };
 };
 type Reach = ReturnType<typeof reach>;

@@ -59,7 +59,7 @@ for last; do :; done
 unset DIE_BEFORE
 # (In a shell of its own: what it sets is the box's.)
 reach() (
-  ${far ? `case " $* " in *" -MNf "*|*" -O exit "*) return 0 ;; esac\n${env}export PATH=${ssh}:$PATH\nexec bash -c "$last"` : `exec /usr/bin/ssh "$@"`}
+  ${far ? `case " $* " in *" -Nf "*|*" -O exit "*) return 0 ;; esac\n${env}export PATH=${ssh}:$PATH\nexec bash -c "$last"` : `exec /usr/bin/ssh "$@"`}
 )
 op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last")
 [ -z "$op" ] || [ ! -e "${ssh}/instead-$op" ] || . "${ssh}/instead-$op"
