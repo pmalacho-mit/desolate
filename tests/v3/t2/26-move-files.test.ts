@@ -254,6 +254,22 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     assert.equal(box("cat acme/web/node_modules/m"), "box\n");
   });
 
+  it("a marked file is no part of what goes from its folder as the rest of the checkout comes", async () => {
+    // The checkout's job reaches zz last, after the marked file has begun to come under another name.
+    repo(`echo 'zz/big' > .gitignore; mkdir -p zz many; touch zz/a
+      for d in $(seq 200); do mkdir many/$d; touch many/$d/{1..100}; done; ${commit}`);
+    assert.equal(await go("send"), "");
+    for (const [from, way] of [
+      [box, "bring"],
+      [mac, "send"],
+    ] as const)
+      for (const _ of [1, 2, 3]) {
+        from("cd acme/web; head -c 150000000 /dev/urandom > zz/big; echo x >> zz/a");
+        assert.equal(await go(way, false, ["acme/web/zz/big"]), "");
+        assert.equal(box("sha256sum < acme/web/zz/big"), mac("sha256sum < acme/web/zz/big"));
+      }
+  });
+
   it("what is carried: nothing left out stays in the copy, nor goes where it would be lost", () => {
     const home = execFileSync("bash", ["-c", "getent passwd desolate | cut -d: -f6"], {
       encoding: "utf8",

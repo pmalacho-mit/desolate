@@ -295,6 +295,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
       const whole = !last && !!there;
       return { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}`, whole, ignored: there?.ignored };
     }),
+    ...(last ? [{ from: `${CARRIED}/` }] : []),
     // (No -p: no guest of the Mac's hypervisor may change the mode of a share's own folder.)
     { from: `${ROOT}/`, rules: `${T}/rest`, as: "-rltOE" },
   ];
@@ -306,8 +307,9 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
         .join(""),
       "latin1",
     );
+  // Last, and alone: a file has another name until all of it is there, and the job of the checkout
+  // it is in deletes what the sending end has not.
   if (last && marked.length) jobs.push({ from: ROOT, only: marked });
-  if (last) jobs.push({ from: `${CARRIED}/` });
   writeJson(`${T}/jobs.json`, jobs);
   console.log(jobs.length);
 };

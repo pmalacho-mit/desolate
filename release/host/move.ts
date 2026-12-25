@@ -362,8 +362,10 @@ export const pass = async (
     const plan = await joined(here(how), list, false, meter);
     jobs = Number(plan.answer);
     if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
-    await work(1); // (the first makes the others' folders)
-    await Promise.all(Array.from({ length: 4 }, () => work(jobs)));
+    // The first and the last are done alone (mover.ts says why).
+    await work(1);
+    await Promise.all(Array.from({ length: 4 }, () => work(jobs - 1)));
+    await work(jobs);
   } finally {
     next = jobs;
     clearInterval(beat);
