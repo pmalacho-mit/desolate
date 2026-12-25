@@ -195,7 +195,7 @@ export const there = async (name: string, args: string[], out: Out, lost: string
     refuse(because(`the box ${name}`, "box", did.stderr), "the same again, once that is right");
   if (json) out(printable(JSON.stringify(JSON.parse(did.stdout)), 1 << 20));
   // (So that the dashboard has it at once, and not when it next looks.)
-  if (verb === "start") await (await import("./daemon-client.ts")).boxAnswers(name);
+  if (verb === "start") await (await import("./daemon-client.ts")).lookAtBox(name);
   return EXIT.ok;
 };
 

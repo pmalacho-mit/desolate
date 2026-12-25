@@ -251,6 +251,12 @@ export const boxAnswers = async (box: string) => {
   await ensureDaemon();
   return (await ask({ op: "box", box })).ok === true;
 };
+/** That the daemon looks at a box now, and not when it next would. One of older code is asked as it
+ *  is: ended for that, it would lose the dashboard's click that this command may be of. */
+export const lookAtBox = async (box: string) => {
+  if (await alive()) await ask({ op: "box", box }).catch(() => {});
+  else await ensureDaemon();
+};
 
 /** Why the daemon could not take the editors' port ("" when it holds it), or null when the
  *  daemon does not answer. Asked without starting a daemon: doctor reports, it does not fix. */

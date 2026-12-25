@@ -560,6 +560,8 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       await page.click(act("start"));
       // (Sooner than it is next looked at, by itself: half a minute.)
       await page.until(`document.querySelector('${act("stop")}')`, "that it runs", 25_000);
+      const states = `[...document.querySelectorAll("#activity-list > li")].filter((li) => /desolate (start|stop) dev\\/w1/.test(li.innerText)).map((li) => li.dataset.actionState).join()`;
+      await page.until(`${states} === "done,done"`, "that both are said to be done", 25_000);
       onBox("exec", "dev/w1", ...SERVE("there", DEV));
       await until("it is back", async () => /from there/.test(await get(urlOf("dev/w1"))));
     },
