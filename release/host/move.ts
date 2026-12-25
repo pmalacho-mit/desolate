@@ -8,7 +8,7 @@
 // The Mac's files stay where they are while the domain is away, and what comes back is put
 // together beside them, so a move that stops anywhere leaves the Mac as it was.
 import { createHash, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -364,7 +364,7 @@ export const pass = async (
     if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
     // The first and the last are done alone (mover.ts says why).
     await work(1);
-    await Promise.all(Array.from({ length: 4 }, () => work(jobs - 1)));
+    await Promise.all(Array.from({ length: BESIDE }, () => work(jobs - 1)));
     await work(jobs);
   } finally {
     next = jobs;
@@ -443,17 +443,26 @@ const version = () =>
     .update(fs.readFileSync(path.join(RELEASE_DIR, "host/move.ts")))
     .digest("hex");
 
+/** How many jobs of a move go side by side. */
+const BESIDE = 4;
 const reach = (box: string, domain: string, out: Out) => {
-  // One connection for all of a move's commands, its own: another costs four trips there and back,
-  // and a session on the box beside it must not end with it. (One domain, one move: its lock.)
-  const ssh = sshTo(box, undefined, `c-${moverVm(domain).slice(-9)}`);
+  // Connections for all of a move's commands, its own: another costs four trips there and back, and
+  // a session on the box beside it must not end with it. (One domain, one move: its lock.) As many
+  // as go side by side, each what goes on it alone: on a line that loses a little, one had 2 Mbit/s
+  // and four had 11. A command whose own is not up yet makes one for itself.
+  const lines = Array.from({ length: BESIDE }, (_, n) =>
+    sshTo(box, undefined, `c${n}-${moverVm(domain).slice(-9)}`),
+  );
+  const ssh = lines[0]!;
+  let turn = 0;
   // In the background, with none of our pipes: it would hold them open after us.
-  spawnSync("ssh", ["-MNf", ...ssh], { stdio: "ignore" });
+  for (const [n, line] of lines.entries())
+    (n ? spawn : spawnSync)("ssh", ["-MNf", ...line], { stdio: "ignore" });
   const line = (op: string, domain: string, ...more: string[]) =>
     `${DESOLATE()} box-end ${quoted([op, domain, version(), ...more])}`;
   return {
     start: (op: string, domain: string, ...more: string[]) =>
-      started("ssh", [...ssh, line(op, domain, ...more)], {}),
+      started("ssh", [...lines[turn++ % BESIDE]!, line(op, domain, ...more)], {}),
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
     ask: async (
       op: string,
@@ -483,14 +492,16 @@ const reach = (box: string, domain: string, out: Out) => {
         );
       return did.code;
     },
-    close: () => spawnSync("ssh", ["-O", "exit", ...ssh], { stdio: "ignore" }),
+    close: () => {
+      for (const line of lines) spawnSync("ssh", ["-O", "exit", ...line], { stdio: "ignore" });
+    },
   };
 };
 type Reach = ReturnType<typeof reach>;
 
-/** A history's packs as large as this go each by itself, on from what the box has of it: one of
- *  300 MB takes ten minutes on a hotel's line, and began anew each time the line went. */
-const LARGE = "8388608c";
+/** A history's packs larger than this go in pieces of it, each on from what the box has of it: one
+ *  of 300 MB takes ten minutes on a hotel's line, and began anew each time the line went. */
+const PIECE = 8 * 1024 * 1024;
 const PACK = /^[\w.-]+\/[\w.-]+\.git\/objects\/pack\/pack-[0-9a-f]+\.[a-z]+$/;
 
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
@@ -509,10 +520,10 @@ const mirrors = async (
     const script = `cd ${guest.mirrors} && while [ $# -gt 0 ]; do ${find} || exit; shift 2; done${then}`;
     return ["bash", "-o", "pipefail", "-c", script, "_", ...each];
   };
-  const large = `-name 'pack-*' -size +${LARGE}`;
+  const large = `-name 'pack-*' -size +${PIECE}c`;
   const sizes = found(
     "-type f -printf '%s %p\\n'",
-    ` | awk '{ s += $1 } $1 > ${parseInt(LARGE)} && $2 ~ /\\/pack-[^\\/]*$/; END { print s + 0 }'`,
+    ` | awk '{ s += $1 } $1 > ${PIECE} && $2 ~ /\\/pack-[^\\/]*$/; END { print s + 0 }'`,
   );
   const lines = (await backend().exec(ROOT_VM, sizes)).stdout.trim().split("\n");
   const all = Number(lines.pop());
@@ -529,21 +540,42 @@ const mirrors = async (
     const { code, said } = await joined(to, from, false, meter);
     if (code !== 0 || (await ended) !== 0) lost(said);
   };
+  const piece = async (name: string, at: number, size: number) => {
+    // (As long as each other, so that their names have the order of what is in them.)
+    const part = `${name}.${String(at).padStart(15, "0")}.part`;
+    const to = box.start("piece", domain, part, `${size}`);
+    // How much of it the box has: a number, or nothing goes.
+    let said = "";
+    to.stderr!.on("data", (chunk: Buffer) => (said = `${said}${chunk}`.slice(-20_000)));
+    const has = await new Promise<number>((done) => {
+      to.stdout!.once("data", (chunk) => done(Number(String(chunk))));
+      to.once("close", () => done(NaN));
+    });
+    if (!Number.isInteger(has) || has < 0 || has > size) lost(said);
+    meter.bytes += has;
+    const rest = 'tail -c "+$2" "$1" | head -c "$3"';
+    const [from, most] = [`${at + has + 1}`, `${size - has}`];
+    if (has === size) to.stdin!.end();
+    else await went(to, ["bash", "-c", rest, "_", `${guest.mirrors}/${name}`, from, most]);
+  };
   try {
     for (const line of lines) {
       const [size, name] = [Number(line.split(" ")[0]), line.slice(line.indexOf(" ") + 1)];
-      const to = box.start("pack", domain, name, `${size}`);
-      // How much of it the box has: a number, or nothing goes.
-      let said = "";
-      to.stderr!.on("data", (chunk: Buffer) => (said = `${said}${chunk}`.slice(-20_000)));
-      const has = await new Promise<number>((done) => {
-        to.stdout!.once("data", (chunk) => done(Number(String(chunk))));
-        to.once("close", () => done(NaN));
-      });
-      if (!Number.isInteger(has) || has < 0 || has > size) lost(said);
-      meter.bytes += has;
-      if (has === size) to.stdin!.end();
-      else await went(to, ["tail", "-c", `+${has + 1}`, `${guest.mirrors}/${name}`]);
+      const read = await backend().exec(ROOT_VM, ["sha256sum", `${guest.mirrors}/${name}`]);
+      const pack = { name, size, sum: read.stdout.slice(0, 64) };
+      if ((await box.ask("pack", domain, pack, [3])) === 0) {
+        meter.bytes += size;
+        continue;
+      }
+      let next = 0;
+      const work = async () => {
+        for (let at = next; at < size; at = next) {
+          next += PIECE;
+          await piece(name, at, Math.min(PIECE, size - at));
+        }
+      };
+      await Promise.all(Array.from({ length: BESIDE }, work));
+      await box.ask("pack", domain, pack);
     }
     await went(
       box.start("mirrors", domain),
@@ -844,13 +876,13 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     b.places
       ? `/desolate/places/${path.basename(fs.readlinkSync(paths.domain(domain)))}/mirrors`
       : guest.mirrors;
-  if (op === "pack") {
+  if (op === "piece") {
     const [name = "", size = ""] = more;
-    if (!PACK.test(name) || !/^\d+$/.test(size)) refuse("which pack?", "send it from the Mac");
-    // How much of it is here is said first; the rest comes, and it has its name once whole. (More
-    // than all of it is two connections' at once: none of that is kept.)
+    if (!PACK.test(name.replace(/\.\d+\.part$/, ""))) refuse("which pack?", "send it from the Mac");
+    // How much of it is here is said first, and the rest comes. (More than all of it is two
+    // connections' at once: none of that is kept.)
     const take =
-      'of() { stat -c %s "$1" 2>/dev/null || echo 0; }; [ "$(of "$1")" != "$2" ] || { echo "$2"; exit; }; p=$1.part; mkdir -p "${1%/*}" && touch "$p" && { [ "$(of "$p")" -le "$2" ] || : >"$p"; } && of "$p" && cat >>"$p" && [ "$(of "$p")" = "$2" ] && mv "$p" "$1"';
+      'of() { stat -c %s "$1"; }; mkdir -p "${1%/*}" && touch "$1" && { [ "$(of "$1")" -le "$2" ] || : >"$1"; } && of "$1" && cat >>"$1" && [ "$(of "$1")" = "$2" ]';
     return through(b.spawn(ROOT_VM, ["bash", "-c", take, "_", `${into()}/${name}`, size]));
   }
   if (op === "mirrors") {
@@ -862,7 +894,24 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
   const given = JSON.parse(text);
-  if (op === "open") {
+  if (op === "pack") {
+    // Here already, or made here of its pieces: 0. Else 3: the pieces, please. (All there and not
+    // what was sent, as after a crash of the box, they are not gone on from.)
+    if (!PACK.test(given.name)) refuse("which pack?", "send it from the Mac");
+    const make = `
+      is() { [ "$(stat -c %s "$1" 2>/dev/null)" = "$2" ]; }
+      if ! is "$1" "$2"; then
+        cat "$1".*.part >"$1.whole" 2>/dev/null
+        is "$1.whole" "$2" || { rm -f "$1.whole"; exit 3; }
+        sha256sum --status -c <<<"$3  $1.whole" || { rm -f "$1".*; echo "not what was sent" >&2; exit 3; }
+        mv "$1.whole" "$1"
+      fi
+      rm -f "$1".*.part`;
+    const args = [`${into()}/${given.name}`, `${given.size}`, given.sum];
+    const made = await b.exec(ROOT_VM, ["bash", "-c", make, "_", ...args]);
+    process.stderr.write(made.stderr);
+    process.exitCode = made.code;
+  } else if (op === "open") {
     if (!known) {
       await b.places?.give(domain);
       await rootctl("domain.create", { slug: domain, title: given.title }, { quiet: true });

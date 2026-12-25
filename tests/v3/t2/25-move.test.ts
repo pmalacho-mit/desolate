@@ -523,7 +523,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     ok(mac.quiet("start", "dev/w1"));
   });
 
-  claim("a line cut on the way there, in a large pack: the next send goes on in it", () => {
+  claim("cut in a large pack on the way there, the next send goes on in it", () => {
     const [mirror, pack] = [path.join(mac.home, "mirrors/acme/widgets.git"), "objects/pack"];
     const work = fs.mkdtempSync(path.join(mac.work, "heavy-"));
     git(work, "init", "--quiet");
@@ -537,16 +537,17 @@ describe("T2 a domain goes to a box and comes back", () => {
       fs.copyFileSync(path.join(work, ".git", file), path.join(mirror, file));
     }
     const has = path.join(ssh, "has");
-    // 12 MB of it go, and the line with them.
-    meddle("pack", `head -c 12000000 | reach "$@" >'${has}'; exit 255`);
+    // Of each piece 5 MB go, and the line with them.
+    meddle("piece", `head -c 5000000 | reach "$@" | tee -a '${has}'; exit 255`);
     const failed = send();
     assert.match(failed.stderr, /the mirrors did not go/);
     assert.match(failed.stderr, /the same again: it goes on/);
-    assert.equal(fs.readFileSync(has, "utf8"), "0\n");
-    meddle("pack", `reach "$@" | tee '${has}'; exit \${PIPESTATUS[0]}`);
+    assert.match(fs.readFileSync(has, "utf8"), /^(0\n)+$/, "control: none of it was there");
+    fs.rmSync(has);
+    meddle("piece", `reach "$@" | tee -a '${has}'; exit \${PIPESTATUS[0]}`);
     ok(send());
-    assert.equal(fs.readFileSync(has, "utf8"), "12000000\n", "what had come was not sent again");
-    meddle("pack", null);
+    assert.match(fs.readFileSync(has, "utf8"), /^5000000$/m, "what had come was not sent again");
+    meddle("piece", null);
     const sum = `sha256sum /desolate/mirrors/acme/widgets.git/${pack}/${name} | cut -c1-64`;
     const was = createHash("sha256").update(fs.readFileSync(path.join(mirror, pack, name)));
     assert.equal(onBox(sum, true).trim(), was.digest("hex"));
