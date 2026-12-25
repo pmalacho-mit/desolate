@@ -518,7 +518,8 @@ type Reach = ReturnType<typeof reach>;
 const PIECE = 8 * 1024 * 1024;
 
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
- *  each one's `since`. One way: what holds the keys here reads nothing of a box. */
+ *  each one's `since`. One way: what holds the keys here reads nothing of a box, but where in a
+ *  piece to go on from, a number this process has checked. */
 const mirrors = async (
   box: Reach,
   domain: string,
