@@ -2759,7 +2759,10 @@ const serving = async () => {
    *  for a while (forward.ts, unasked). (Dropped at once, a port with no name in its protocol
    *  passed for good to another workspace that claimed it meanwhile.) Said once in the log. */
   const missed = async (entry: Entry, error: unknown) => {
-    const why = printable(error instanceof Error ? error.message : String(error), 200);
+    let why = printable(error instanceof Error ? error.message : String(error), 200);
+    // (A line that was cut ends it so too: only when it is opened again is it known which.)
+    if (entry.box && why === WATCH_CLOSED && (runsThere(entry) || entry.missSaid === NOT_THERE))
+      why = "its watch ended";
     if (why !== entry.missSaid) {
       entry.missSaid = why;
       log(`${entry.vm}: its workspace daemon could not be asked: ${why}`);

@@ -473,7 +473,13 @@ const reach = (box: string, domain: string, out: Out) => {
           `the same again, once it is${movedOf(domain).away ? ifLost(domain) : ""}`,
         );
       if (did.code !== 0 && !fine.includes(did.code))
-        refuse(because(`the box ${box}`, "box", did.stderr), fix);
+        refuse(
+          because(`the box ${box}`, "box", did.stderr),
+          // (Its own words say `desolate bootstrap`, which typed here would be this Mac's.)
+          /root is not running/.test(did.stderr)
+            ? `desolate box run ${box} -- bootstrap, then the same again`
+            : fix,
+        );
       return did.code;
     },
     close: () => spawnSync("ssh", ["-O", "exit", ...ssh], { stdio: "ignore" }),

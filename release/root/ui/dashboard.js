@@ -1050,7 +1050,7 @@ const troubleBox = (d) => {
   if (!is) return null;
   return el("div", { class: "warnbox", "data-box": is }, is === "unreached"
     ? [el("div", {}, el("b", {}, `${box} does not answer.`), " It may be off or restarting, or the network between is down. What runs there may still be running. This page tries again by itself, every half minute.")]
-    : [el("div", {}, el("b", {}, `${box} is on, but desolate is not running there.`), " It was probably restarted. Nothing on it starts again by itself, so the agents and programs of this domain are stopped; its files are as they were. In a terminal on this Mac, start desolate there, then each workspace:"),
+    : [el("div", {}, el("b", {}, `${box} is on, but desolate is not running there.`), " It was probably restarted. Nothing on it starts again by itself, so the agents and programs of this domain are stopped; its files are as they were. In a terminal on this Mac, start desolate there (Bring back needs that too), then each workspace:"),
       el("div", { class: "line" }, copyable(`desolate box run ${box} -- bootstrap`)),
       d.workspaces.map((w) => el("div", { class: "line" }, copyable(`desolate box run ${box} -- start ${d.slug}/${w.workspace}`)))]);
 };
