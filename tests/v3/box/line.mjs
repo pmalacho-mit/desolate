@@ -40,6 +40,8 @@ if (serving) {
       }),
     )
     .listen(ctl);
+} else if (args.at(-1) === "true") {
+  process.exit(0);
 } else if (!args.includes("-O")) {
   spawn(process.execPath, [process.argv[1], dir, "--serve", "-o", `ControlPath=${ctl}`], {
     ...{ detached: true, stdio: "ignore" },

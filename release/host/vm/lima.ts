@@ -1495,7 +1495,8 @@ const UNKNOWN_MOST = 3;
  *  with `env`): `dial` a target, `release` what is kept for one, for one VM, or for every VM
  *  (and any an earlier process left), and `exit` a VM's master, as refreshSessions does. The
  *  backend's dial and release are these; a harness makes its own, in a short home. `configOf`:
- *  a VM's connection's configuration, from Lima's own unless said (systemd.ts writes its own). */
+ *  a VM's connection's configuration, from Lima's own unless said (systemd.ts writes its own).
+ *  `far`: over a network, where a wait for the other side is felt. */
 export const channelsIn = (
   lima: string,
   env: () => NodeJS.ProcessEnv,
@@ -1510,6 +1511,7 @@ export const channelsIn = (
         })
       ).stdout,
     ),
+  far = false,
 ) => {
   /** Each VM's connection for channels, as this process knows it: the pid its master gave
    *  when it came up, and each target's forward (by its local socket). `closed` once let go
@@ -1582,6 +1584,14 @@ export const channelsIn = (
         throw new Error(
           `could not open desolate's connection to ${name}: ${printable(check.stderr || check.stdout, 300)}`,
         );
+      // An sshd turns off Nagle's wait on a connection only once a command has run on it. Without
+      // one, each small answer waited there for the last to be acknowledged: 40 writes made 10 ms
+      // apart came in clumps a round trip (90 ms) apart, and a terminal's echo took 187 ms, not 123.
+      if (far)
+        await run("ssh", [...channelArgs(name, dir), "true"], {
+          env: env(),
+          timeoutMs: controlMs,
+        });
     });
     made.up.catch(() => masters.get(name) === made && masters.delete(name));
     masters.set(name, made);

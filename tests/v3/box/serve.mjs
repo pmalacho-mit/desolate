@@ -1,5 +1,5 @@
 // A dev server for the tests of a box's ports (t2/28-box-ports): a page that says whose it is and
-// opens a WebSocket to where it came from, a long answer, and that WebSocket, which says back what
+// opens a WebSocket to where it came from, a long answer, one that drips, and that WebSocket, which says back what
 // it hears. `raw`: a server that speaks first, as a database does.
 import { createHash } from "node:crypto";
 import http from "node:http";
@@ -14,8 +14,13 @@ else {
 const ws = new WebSocket("ws://" + location.host + "/ws");
 ws.onopen = () => ws.send("heard"); ws.onmessage = (e) => (document.title += ": " + e.data);
 </script>`;
+  /** 40 small writes, 10 ms apart. */
+  const drip = (res, i = 0) =>
+    i === 40 ? res.end() : (res.write("."), setTimeout(drip, 10, res, i + 1));
   const server = http.createServer((req, res) =>
-    res.end(req.url === "/long" ? Buffer.alloc(2_000_000, "x") : page),
+    req.url === "/drip"
+      ? drip(res)
+      : res.end(req.url === "/long" ? Buffer.alloc(2_000_000, "x") : page),
   );
   server.on("upgrade", (req, socket) => {
     const accept = createHash("sha1")

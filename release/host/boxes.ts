@@ -63,6 +63,7 @@ export const boxChannels = () =>
         ...Object.entries(optionsOf(name)).map(([key, value]) => `  ${key} "${value}"`),
         "",
       ].join("\n"),
+    true,
   );
 export const BOX_DAEMON = "/var/lib/desolate/.desolate/state/daemon.sock";
 

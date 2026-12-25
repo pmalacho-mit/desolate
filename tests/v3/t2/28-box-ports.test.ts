@@ -385,6 +385,18 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       ];
       for (const rule of rules) assert.equal(tc(rule), 0, rule);
       await take("on the box, 20 ms each way", url);
+      // Small answers come as they are written, not held there until the last is acknowledged
+      // (then these came in ten clumps, a round trip apart: lima.ts, `far`).
+      const { host, port } = new URL(url);
+      const came = await new Promise<number>((resolve) => {
+        let pieces = 0;
+        const socket = net.connect(Number(port), BESIDE, () =>
+          socket.write(`GET /drip HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`),
+        );
+        socket.on("data", () => pieces++);
+        socket.on("close", () => resolve(pieces));
+      });
+      assert.ok(came > 20, `40 writes came in ${came} pieces`);
     } finally {
       tc("qdisc del dev lo root");
     }
