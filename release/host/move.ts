@@ -368,7 +368,8 @@ export const pass = async (
     await work(1);
     if (unmade) {
       await beside(1 + gits!);
-      await joined(there([...MOVER, "fill"]), null, false);
+      const filled = await joined(there([...MOVER, "fill"]), null, false);
+      if (filled.code !== 0) failed(filled.said);
     }
     await beside(jobs - 1);
     await work(jobs);
@@ -532,7 +533,6 @@ const mirrors = async (
     const script = `cd ${guest.mirrors} && while [ $# -gt 0 ]; do ${find} || exit; shift 2; done${then}`;
     return ["bash", "-o", "pipefail", "-c", script, "_", ...each];
   };
-  const large = `-name 'pack-*' -size +${PIECE}c`;
   const sizes = found(
     "-type f -printf '%s %p\\n'",
     ` | awk '{ s += $1 } $1 > ${PIECE} && $2 ~ /\\/pack-[^\\/]*$/; END { print s + 0 }'`,
@@ -570,6 +570,7 @@ const mirrors = async (
     if (has === size) to.stdin!.end();
     else await went(to, ["bash", "-c", rest, "_", `${guest.mirrors}/${name}`, from, most]);
   };
+  let next = 0;
   try {
     for (const line of lines) {
       const [size, name] = [Number(line.split(" ")[0]), line.slice(line.indexOf(" ") + 1)];
@@ -579,7 +580,7 @@ const mirrors = async (
         meter.bytes += size;
         continue;
       }
-      let next = 0;
+      next = 0;
       const work = async () => {
         for (let at = next; at < size; at = next) {
           next += PIECE;
@@ -589,11 +590,15 @@ const mirrors = async (
       await Promise.all(Array.from({ length: BESIDE }, work));
       await box.ask("pack", domain, pack);
     }
+    // (But for those: one that came since, as by a fetch, goes with the refs that need it.)
+    const rest = lines.map((line) => `! -path '${line.slice(line.indexOf(" ") + 1)}'`).join(" ");
     await went(
       box.start("mirrors", domain),
-      found(`! \\( ${large} \\) -print0`, " | tar -c --no-recursion --null -T -"),
+      found(`${rest} -print0`, " | tar -c --no-recursion --null -T -"),
     );
   } finally {
+    // (No piece more, of what goes beside one that failed.)
+    next = Infinity;
     clearInterval(beat);
   }
 };
@@ -898,9 +903,9 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     return through(b.spawn(ROOT_VM, ["bash", "-c", take, "_", `${into()}/${name}`, size]));
   }
   if (op === "mirrors") {
-    // The refs it had go first: one deleted since would stay.
+    // The refs it had go first: one deleted since would stay. (And pieces of a pack that is no more.)
     const unpack =
-      'mkdir -p "$1" && cd "$1" && for r in "${@:2}"; do rm -rf "$r.git/refs" "$r.git/packed-refs"; done && tar -x';
+      'mkdir -p "$1" && cd "$1" && for r in "${@:2}"; do rm -rf "$r.git/refs" "$r.git/packed-refs" "$r.git/objects/pack/"*.part; done && tar -x';
     return through(b.spawn(ROOT_VM, ["bash", "-c", unpack, "_", into(), ...(known?.repos ?? [])]));
   }
   let text = "";
@@ -910,11 +915,12 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     // Here already, or made here of its pieces: 0. Else 3: the pieces, please. (All there and not
     // what was sent, as after a crash of the box, they are not gone on from.)
     const make = `
-      is() { [ "$(stat -c %s "$1" 2>/dev/null)" = "$2" ]; }
-      if ! is "$1" "$2"; then
-        cat "$1".*.part >"$1.whole" 2>/dev/null
-        is "$1.whole" "$2" || { rm -f "$1.whole"; exit 3; }
-        sha256sum --status -c <<<"$3  $1.whole" || { rm -f "$1".*; echo "not what was sent" >&2; exit 3; }
+      sized() { [ "$(stat -c %s "$1" 2>/dev/null)" = "$2" ]; }
+      same() { sha256sum --status -c <<<"$2  $1"; }
+      if ! { sized "$1" "$2" && same "$1" "$3"; }; then
+        ls "$1".*.part >/dev/null 2>&1 || exit 3
+        cat "$1".*.part >"$1.whole" && sized "$1.whole" "$2" || { rm -f "$1.whole"; exit 3; }
+        same "$1.whole" "$3" || { rm -f "$1".*; echo "not what was sent" >&2; exit 3; }
         mv "$1.whole" "$1"
       fi
       rm -f "$1".*.part`;

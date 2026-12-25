@@ -97,7 +97,11 @@ export const rules = (at: string, from: Unit[], to: Unit[]): string[] => {
     ...gone.flatMap((u) => [`R ${whole(u.path)}`, ...above(u.path)]),
     ...ignored(to).map((n) => (n.endsWith("/") ? `P ${whole(n)}` : `P /${literal(n)}`)),
     ...inside(from).map((u) => `- /${literal(u.path)}/`),
-    ...ignored(from).map((n) => `- /${literal(n)}`),
+    // (Of a checkout new to the other end, what is there where a file or a link is ignored here is
+    // what `fill` wrote, and goes: H speaks of the sending end alone.)
+    ...ignored(from).map(
+      (n) => `${n.endsWith("/") || to.some((u) => u.path === at) ? "-" : "H"} /${literal(n)}`,
+    ),
     ...(from.some((u) => u.path === at && u.git) ? ["- /.git/"] : []),
   ];
 };
@@ -147,6 +151,12 @@ declare namespace rules {
       [args: [name: "back\\slash"], expected: "back\\slash"],
       [args: [name: "back\\*"], expected: "back\\\\\\*"],
     ]
+  >;
+  /** a checkout new to the other end: what is there in the place of a file that is ignored here goes */
+  export type New = Expect<
+    Invoke<typeof rules, [at: "a", from: [Unit<"a", false, ["vendor", "out/"]>], to: []]>,
+    "=",
+    ["H /vendor", "- /out/"]
   >;
   export type Folder = Expect<Names<"b\\c/">, "=", ["P /b\\\\c/***"]>;
 }
@@ -322,15 +332,20 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
  *  beside its history, which has them. Its own job brings what differs, or all of it if this
  *  fails. (`name`: as kept has it.) */
 const fill = async (name: string) => {
-  const had = new Set(units(fs.readFileSync(`${KEPT}${name}`, "latin1")).map((u) => u.path));
+  const before = units(fs.readFileSync(`${KEPT}${name}`, "latin1"));
+  const had = new Set(before.map((u) => u.path));
+  // (A repository in a folder ignored here is no part of a move.)
+  const stays = before.flatMap((u) =>
+    u.ignored.filter((n) => n.endsWith("/")).map((n) => `${u.path}/${n}`),
+  );
   const find = [ROOT, "-name", ".git", "-type", "d", "-prune", "-printf", "%P\\0"];
   const { stdout } = spawnSync("find", find, { encoding: "latin1", maxBuffer: LIST_MOST });
-  for (const dot of stdout.split("\0").filter(Boolean)) {
-    const repo = path.dirname(dot);
+  const write = async (repo: string, dot: string) => {
     const trees = [[repo, dot]];
     if (fs.existsSync(at(`${dot}/worktrees`)))
       for (const id of fs.readdirSync(at(`${dot}/worktrees`), "latin1")) {
-        const its = fs.readFileSync(at(`${dot}/worktrees/${id}/gitdir`), "latin1");
+        const file = at(`${dot}/worktrees/${id}/gitdir`);
+        const its = fs.existsSync(file) ? fs.readFileSync(file, "latin1") : "";
         const tree = its.replace(/\/\.git\n$/, "").slice(ROOT.length + 1);
         if (its.startsWith(`${ROOT}/`)) trees.push([tree, `${dot}/worktrees/${id}`]);
       }
@@ -339,7 +354,12 @@ const fill = async (name: string) => {
         await git(repo, ["-c", "checkout.workers=4", "checkout-index", "-a", "-q"], {
           ...(await unfiltered(repo)),
           ...{ GIT_DIR: at(dir!), GIT_WORK_TREE: at(tree!) },
-        }).catch((error: Error) => console.error(error.message.slice(0, 500)));
+        });
+  };
+  for (const dot of stdout.split("\0").filter(Boolean)) {
+    const repo = path.dirname(dot);
+    if (!stays.some((n) => `${repo}/`.startsWith(n)))
+      await write(repo, dot).catch((error) => console.error(String(error).slice(0, 500)));
   }
 };
 

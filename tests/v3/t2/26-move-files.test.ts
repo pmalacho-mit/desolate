@@ -60,7 +60,10 @@ const go = async (way: "send" | "bring", first = false, marked: string[] = []) =
   named ||= randomUUID();
   const mac = (argv: string[]) => spawn("unshare", at("mac", argv));
   const box = (argv: string[]) =>
-    spawn("unshare", at("box", way === "send" && argv.at(-1) === "list" ? [...argv, named] : argv));
+    spawn(
+      "unshare",
+      at("box", way === "send" && /^(list|fill)$/.test(argv.at(-1)!) ? [...argv, named] : argv),
+    );
   const say = (line: string) => void told.push(line);
   for (const name of ["mac", "box"]) execFileSync("bash", ["-c", `rm -rf /ends/${name}/tmp/mover`]);
   try {
@@ -130,6 +133,42 @@ describe("T2 a move's files", { skip: !INSIDE }, () => {
     assert.equal(await go("bring"), "");
     assert.equal(mac("ls acme"), "web\n");
     assert.equal(await go("send"), "");
+  });
+
+  it("a new checkout is written there from its history: its files, and its worktrees', do not go", async () => {
+    const large = "head -c 3000000 /dev/urandom > large";
+    repo(`${large}; ${commit}; git worktree add -q .worktrees/w; echo wip >> .worktrees/w/large
+      touch .git/worktrees/.DS_Store; rm large; echo small > large`);
+    mac(`mkdir -p acme/other; cd acme/other; git init -q; ${large}; ${commit}`);
+    assert.equal(await go("send"), "");
+    const [, size, unit] = /^everything: ([\d.]+) (\w+)/m.exec(told.join("\n"))!;
+    // (Both histories go, here: 6 MB. Their three checkouts are 9 more.)
+    assert.ok(unit === "MiB" && Number(size) < 6.5, `${size} ${unit}`);
+    const sums =
+      "cd acme; sha256sum web/large web/.worktrees/w/large other/large; git -C web status --short";
+    assert.equal(box(sums), mac(sums));
+  });
+
+  it("a folder git has, with what it ignores in its place, is not brought back by that", async () => {
+    repo(`mkdir vendor lib; echo v > vendor/v; echo l > lib/l; ${commit}; printf 'vendor\nlib\n' > .gitignore
+      rm -r vendor lib; ln -s /etc vendor; echo mine > lib`);
+    const seen = "cd acme/web; readlink vendor; cat lib; git status --short";
+    const was = mac(seen);
+    assert.equal(await go("send"), "");
+    assert.equal(box("ls -A acme/web"), ".git\n.gitignore\n");
+    assert.equal(await go("bring"), "");
+    assert.equal(mac(seen), was);
+  });
+
+  it("a repository in what the box ignores is left as it is, whatever new comes beside it", async () => {
+    repo(`echo build/ > .gitignore; ${commit}`);
+    assert.equal(await go("send"), "");
+    box(
+      `mkdir -p acme/web/build/dep; cd acme/web/build/dep; git init -q; echo a > a; ${commit}; rm a`,
+    );
+    mac(`mkdir -p acme/other; cd acme/other; git init -q; echo o > o; ${commit}`);
+    assert.equal(await go("send"), "");
+    assert.equal(box("cat acme/other/o; ls -A acme/web/build/dep"), "o\n.git\n");
   });
 
   it("another file with the same size and date goes", async () => {
