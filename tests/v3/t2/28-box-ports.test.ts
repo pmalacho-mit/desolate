@@ -134,7 +134,7 @@ case " $* " in *"/boxes/"*) ;; *) exec /usr/bin/ssh "$@" ;; esac
 [ ! -e '${ssh}/lost' ] || { echo "ssh: connect to host box.invalid port 22: Operation timed out" >&2; exit 255; }
 case " $* " in
   *"/ch/ssh.config "*) unset NODE_OPTIONS; exec '${process.execPath}' '${FIXTURES}/line.mjs' '${ssh}' "$@" ;;
-  *" -MNf "*|*" -O exit "*) exit 0 ;;
+  *" -Nf "*|*" -O exit "*) exit 0 ;;
 esac
 for last; do :; done
 ${env}export PATH='${ssh}':$PATH

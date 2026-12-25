@@ -121,7 +121,7 @@ describe("T2 whose a domain is", { skip: !INSIDE }, () => {
     fs.writeFileSync(
       "/ends/bin/ssh",
       `#!/bin/bash
-case " $* " in *" -MNf "*|*" -O exit "*) exit 0 ;; esac
+case " $* " in *" -Nf "*|*" -O exit "*) exit 0 ;; esac
 for last; do :; done
 op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last"); echo "$op" >>/ends/asked
 reach() { DESOLATE_HOME=${BOX} bash -c "$last"; }
