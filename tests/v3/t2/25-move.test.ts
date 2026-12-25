@@ -201,6 +201,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     mac.seed("acme/widgets", (dir) => {
       fs.writeFileSync(path.join(dir, "README.md"), "# widgets\n");
       fs.writeFileSync(path.join(dir, "gone.txt"), "deleted on the box\n");
+      fs.writeFileSync(path.join(dir, "large.bin"), randomBytes(3_000_000));
       fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules/\n.env\n*.log\n");
       git(dir, "add", "-A");
       git(dir, "commit", "--quiet", "-m", "seed");
@@ -256,6 +257,9 @@ describe("T2 a domain goes to a box and comes back", () => {
     const was = held();
     const said = ok(send());
     assert.match(said, /secrets that stayed: MOVE-STAYS-KEY/);
+    // Three checkouts, 3 MB each: the box writes them from the history, which went before.
+    const [, size, unit] = /everything: ([\d.]+) (\w+)/.exec(said)!;
+    assert.ok(unit === "KiB" || (unit === "MiB" && Number(size) < 2), `${size} ${unit}`);
     const now = onBox(`cd ${REPO}
       git stash show -p stash@{0} | grep '^+aside'; grep wip README.md; cat .worktrees/one/wip 'odd[1]*?/a b' $'new\nline'
       readlink link; test -x run.sh; cat .env; git -C .worktrees/one status --short; git worktree list | wc -l
@@ -540,7 +544,7 @@ describe("T2 a domain goes to a box and comes back", () => {
     // Of each piece 5 MB go, and the line with them.
     meddle("piece", `head -c 5000000 | reach "$@" | tee -a '${has}'; exit 255`);
     const failed = send();
-    assert.match(failed.stderr, /the mirrors did not go/);
+    assert.match(failed.stderr, /its history did not all go/);
     assert.match(failed.stderr, /the same again: it goes on/);
     assert.match(fs.readFileSync(has, "utf8"), /^(0\n)+$/, "control: none of it was there");
     fs.rmSync(has);

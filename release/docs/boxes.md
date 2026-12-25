@@ -25,7 +25,8 @@ terminal alone: a workspace's data passes through the dashboard, so it may not a
 
 **You can go on working while it goes.** `send` first copies everything as your workspaces run,
 then stops them, copies what changed since, and starts them there. Later trips take only what
-changed. A devcontainer is built anew on the box, which takes its minutes the first time.
+changed. A devcontainer is built anew on the box, which takes its minutes the first time. So does
+a large repository: its history goes first, and how much of it has gone is said on the way.
 
 **Its editor and dev servers open in this Mac's browser**, at the addresses they have at home: on
 the workspace's row of the card, and with `desolate ports` and `desolate editor acme/w1`. Nothing of

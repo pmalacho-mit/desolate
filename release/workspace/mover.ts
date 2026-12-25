@@ -5,7 +5,9 @@
 //   list [<name>]          this end's checkouts, and what git ignores in each, for `plan`; of the end
 //                          that receives, as it was when it was first asked for by this name
 //   plan <send|bring> <last|first> <name> [<marked path>...]    the other end's list on stdin
-//                          prints how many jobs there are: one rsync for each checkout, each .git
+//                          prints how many jobs there are: one rsync for each checkout, each .git;
+//                          how many are a .git's; and how many checkouts `fill` has to write
+//   fill <name>            the checkouts that are new to a box, once each .git is there
 //   client <send|bring> <n>        a job's rsync, over stdin and stdout, to the other end's `server`
 //   stayed                 the largest of what git ignores here, with sizes
 //   arrived                the carried files came whole: each workspace takes them as it starts
@@ -160,12 +162,13 @@ const git = async (dir: string, args: string[], env = {}) => {
   return said.stdout.split("\0").filter(Boolean);
 };
 /** A repository's filters (git-crypt's, nbstripout's), said to be none: git runs them to tell
- *  whether a file changed, which is not asked here, and ends at one whose program is not here. By
+ *  whether a file changed or to write one, which is not asked here, and ends at one whose program
+ *  is not here. By
  *  their names, as a filter is given its files in .git/info/attributes too, which git always reads. */
 const unfiltered = async (dir: string) => {
   const set = (await git(dir, ["config", "--list", "--name-only", "-z"])).flatMap((key) => {
     const [, filter] = /^(filter\.[^]*)\.[^.]*$/.exec(key) ?? [];
-    return filter ? [`${filter}.clean`, `${filter}.process`, `${filter}.required`] : [];
+    return filter ? ["clean", "smudge", "process", "required"].map((k) => `${filter}.${k}`) : [];
   });
   const env = set.flatMap((key, n) => [
     [`GIT_CONFIG_KEY_${n}`, Buffer.from(key, "latin1").toString()],
@@ -292,7 +295,7 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
     // pass, beside which the workspaces run, reads them.
     ...from.map((u, i) => {
       const there = to.find((t) => t.path === u.path);
-      const whole = !last && !!there;
+      const whole = !last && (!!there || u.git || u.worktree);
       return { from: `${ROOT}/${u.path}/`, rules: `${T}/${i}`, whole, ignored: there?.ignored };
     }),
     ...(last ? [{ from: `${CARRIED}/` }] : []),
@@ -311,7 +314,33 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
   // it is in deletes what the sending end has not.
   if (last && marked.length) jobs.push({ from: ROOT, only: marked });
   writeJson(`${T}/jobs.json`, jobs);
-  console.log(jobs.length);
+  const unmade = from.filter((u) => (u.git || u.worktree) && !to.some((t) => t.path === u.path));
+  console.log(jobs.length, gits.length, way === "send" && !last ? unmade.length : 0);
+};
+
+/** Each checkout that was not here, written by git from the .git that came: its files need not come
+ *  beside its history, which has them. Its own job brings what differs, or all of it if this
+ *  fails. (`name`: as kept has it.) */
+const fill = async (name: string) => {
+  const had = new Set(units(fs.readFileSync(`${KEPT}${name}`, "latin1")).map((u) => u.path));
+  const find = [ROOT, "-name", ".git", "-type", "d", "-prune", "-printf", "%P\\0"];
+  const { stdout } = spawnSync("find", find, { encoding: "latin1", maxBuffer: LIST_MOST });
+  for (const dot of stdout.split("\0").filter(Boolean)) {
+    const repo = path.dirname(dot);
+    const trees = [[repo, dot]];
+    if (fs.existsSync(at(`${dot}/worktrees`)))
+      for (const id of fs.readdirSync(at(`${dot}/worktrees`), "latin1")) {
+        const its = fs.readFileSync(at(`${dot}/worktrees/${id}/gitdir`), "latin1");
+        const tree = its.replace(/\/\.git\n$/, "").slice(ROOT.length + 1);
+        if (its.startsWith(`${ROOT}/`)) trees.push([tree, `${dot}/worktrees/${id}`]);
+      }
+    for (const [tree, dir] of trees)
+      if (!had.has(tree!))
+        await git(repo, ["-c", "checkout.workers=4", "checkout-index", "-a", "-q"], {
+          ...(await unfiltered(repo)),
+          ...{ GIT_DIR: at(dir!), GIT_WORK_TREE: at(tree!) },
+        }).catch((error: Error) => console.error(error.message.slice(0, 500)));
+  }
 };
 
 /** What rsync runs to reach the other end: its command line, then its two pipes, on ours. The
@@ -469,6 +498,7 @@ const main = async ([command, ...args]: string[]) => {
     );
   else if (command === "plan")
     await plan(args[0] as Way, args[1] === "last", args[2]!, args.slice(3));
+  else if (command === "fill") await fill(args[0]!);
   else if (command === "client") await client(args[0] as Way, Number(args[1]));
   else if (command === "stayed") {
     const all = (await listed()).flatMap((u) =>

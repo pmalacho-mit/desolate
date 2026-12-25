@@ -360,11 +360,17 @@ export const pass = async (
   };
   try {
     const plan = await joined(here(how), list, false, meter);
-    jobs = Number(plan.answer);
+    const [all, gits, unmade] = plan.answer.split(" ").map(Number);
+    jobs = all!;
     if (plan.code !== 0 || !Number.isInteger(jobs) || jobs > 100_000) failed(plan.said);
+    const beside = (most: number) => Promise.all(Array.from({ length: BESIDE }, () => work(most)));
     // The first and the last are done alone (mover.ts says why).
     await work(1);
-    await Promise.all(Array.from({ length: BESIDE }, () => work(jobs - 1)));
+    if (unmade) {
+      await beside(1 + gits!);
+      await joined(there([...MOVER, "fill"]), null, false);
+    }
+    await beside(jobs - 1);
     await work(jobs);
   } finally {
     next = jobs;
@@ -502,7 +508,6 @@ type Reach = ReturnType<typeof reach>;
 /** A history's packs larger than this go in pieces of it, each on from what the box has of it: one
  *  of 300 MB takes ten minutes on a hotel's line, and began anew each time the line went. */
 const PIECE = 8 * 1024 * 1024;
-const PACK = /^[\w.-]+\/[\w.-]+\.git\/objects\/pack\/pack-[0-9a-f]+\.[a-z]+$/;
 
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
  *  each one's `since`. One way: what holds the keys here reads nothing of a box. */
@@ -533,7 +538,7 @@ const mirrors = async (
     15_000,
   );
   const lost = (said: string) =>
-    refuse(because("the mirrors did not go", "move", said), "the same again: it goes on");
+    refuse(because("its history did not all go", "move", said), "the same again: it goes on");
   const went = async (to: ChildProcess, argv: string[]) => {
     const from = backend().spawn(ROOT_VM, argv);
     const ended = new Promise((done) => from.on("close", done));
@@ -607,7 +612,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     const sent = has === 3 ? [] : (was.repos ?? []);
     await mirrors(box, domain, shown.repos, (repo) => (sent.includes(repo) ? since : 0), out);
     const [here] = await Promise.all([openMover(domain), box.ask("adopt", domain, shown.repos)]);
-    const there: Start = (argv) => box.start(argv === SERVER ? "server" : "list", domain);
+    const there: Start = (argv) => box.start(argv === SERVER ? "server" : argv.at(-1)!, domain);
     // (What stayed is looked at beside the first pass: sizes take a while.)
     const stayed = b.exec(moverVm(domain), [...MOVER, "stayed"], { maxBytes: 65_536 });
     await pass(here, there, "send", false, of("marked"), out);
@@ -866,7 +871,8 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     process.stdin.destroy();
   };
   // (Asked while a send comes, it is this end's own, kept.)
-  if (op === "list") return through(b.spawn(vm, [...MOVER, "list", movedOf(domain).list ?? ""]));
+  if (op === "list" || op === "fill")
+    return through(b.spawn(vm, [...MOVER, op, movedOf(domain).list ?? ""]));
   if (op === "server") return through(b.spawn(vm, SERVER));
   const all = (await rootctl("domain.list", {}, { quiet: true })).domains;
   const known = all.find((d) => d.slug === domain);
@@ -878,7 +884,6 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
       : guest.mirrors;
   if (op === "piece") {
     const [name = "", size = ""] = more;
-    if (!PACK.test(name.replace(/\.\d+\.part$/, ""))) refuse("which pack?", "send it from the Mac");
     // How much of it is here is said first, and the rest comes. (More than all of it is two
     // connections' at once: none of that is kept.)
     const take =
@@ -897,7 +902,6 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
   if (op === "pack") {
     // Here already, or made here of its pieces: 0. Else 3: the pieces, please. (All there and not
     // what was sent, as after a crash of the box, they are not gone on from.)
-    if (!PACK.test(given.name)) refuse("which pack?", "send it from the Mac");
     const make = `
       is() { [ "$(stat -c %s "$1" 2>/dev/null)" = "$2" ]; }
       if ! is "$1" "$2"; then
