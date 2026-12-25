@@ -21,7 +21,7 @@ import { isSlug, parseRepo } from "../shared/names.ts";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, started } from "../shared/run.ts";
 import { printable, printableLines } from "../shared/text.ts";
-import { because, boxesReady, DESOLATE, quoted, ready, sshTo } from "./boxes.ts";
+import { because, boxesReady, DESOLATE, quoted, ready, sshTo, there } from "./boxes.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import {
   backend,
@@ -57,6 +57,8 @@ type Moved = {
   carry?: string[];
   stayed?: string;
   names?: string;
+  /** The VMs of those a send stopped, for the one that goes on from it to start there. */
+  ran?: string[];
 };
 export const FILES = path.join(paths.state, "moved");
 /** `away`, on a box: no box's name (a slug). */
@@ -90,6 +92,12 @@ export const boxWith = (domain: string) => {
 
 const ifLost = (domain: string) =>
   `; or, if that box is lost: desolate domain ${domain} bring --without-box`;
+
+/** The same words asked of the box that has the domain; null: none has. */
+export const elsewhere = async (domain: string, words: string[], out: Out) => {
+  const box = boxWith(domain);
+  return box ? there(box, words, out, ifLost(domain)) : null;
+};
 
 /** A domain that is not here is used by nothing here: work begun on both copies would be lost from
  *  one of them. Asked where a workspace is made, found, started or removed (workspaces.ts) and
@@ -445,12 +453,12 @@ export const takeIn = async ({ domain, workspace, vm }: WorkspacePlan): Promise<
   return did.code === 0 ? "" : `; ${because("what was carried", "carry", did.stderr)}`;
 };
 
-/** Both ends are of one release: their movers and their words to each other are. */
-const version = () =>
-  createHash("sha256")
-    .update(fs.readFileSync(path.join(RELEASE_DIR, "workspace/mover.ts")))
-    .update(fs.readFileSync(path.join(RELEASE_DIR, "host/move.ts")))
-    .digest("hex");
+/** Both ends are of one release: their movers and their words to each other are. (As it was when this
+ *  process began, whose code it speaks of.) */
+const VERSION = createHash("sha256")
+  .update(fs.readFileSync(path.join(RELEASE_DIR, "workspace/mover.ts")))
+  .update(fs.readFileSync(path.join(RELEASE_DIR, "host/move.ts")))
+  .digest("hex");
 
 /** How many jobs of a move go side by side. */
 const BESIDE = 4;
@@ -477,7 +485,7 @@ const reach = (box: string, domain: string, out: Out) => {
       stdio: "ignore",
     });
   const line = (op: string, domain: string, ...more: string[]) =>
-    `${DESOLATE()} box-end ${quoted([op, domain, version(), ...more])}`;
+    `${DESOLATE()} box-end ${quoted([op, domain, VERSION, ...more])}`;
   // (A step says a few lines: more is no box of ours.)
   const step = (op: string, domain: string, input: unknown, lines?: Out) =>
     runStreamed("ssh", [...ssh, line(op, domain)], {
@@ -519,12 +527,18 @@ const PIECE = 8 * 1024 * 1024;
  *  what came since a cut (a fetch, a commit) changes the last pieces alone. Prints each one's file,
  *  size and name. */
 const CUT = `
-  to=$1; shift; rm -rf "$to"; mkdir "$to"; cd ${guest.mirrors}
+  to=$1; shift; cd ${guest.mirrors}; trap '[ $? = 0 ] || rm -rf "$to"' EXIT
   each() { local n; for ((n = 1; n < $#; n += 2)); do found "\${@:n:2}" || return; done; }
-  { found() { find "$2/objects" -type f -newerct "@$1" -printf '%T@ %p\\0'; }
-    each "$@" | sort -zn | cut -zd' ' -f2-
-    found() { find "$2" -path '*/objects/*' -prune -o -print0; }
-    each "$@"; } | tar -c --no-recursion --null -T - | split -b ${PIECE} -a 6 - "$to/"
+  rest() { find "$2" -path "$2/objects/*" -prune -o "\${@:3}"; }
+  refs() { found() { rest "$@" -printf '%p %T@ %s\\n'; }; each "$@" | sha256sum; }
+  # (Again, if a fetch wrote a ref meanwhile: its objects may not be in what was listed before.)
+  now=$(refs "$@"); until [ "$was" = "$now" ]; do
+    was=$now; rm -rf "$to"; mkdir "$to"
+    { found() { find "$2/objects" -type f -newerct "@$1" -printf '%T@ %p\\0'; }
+      each "$@" | sort -zn | cut -zd' ' -f2-
+      found() { rest "$@" -print0; }
+      each "$@"; } | tar -c --no-recursion --null -T - | split -b ${PIECE} -a 6 - "$to/"
+    now=$(refs "$@"); done
   cd "$to"; for f in *; do echo "$f $(stat -c %s "$f") $(sha256sum <"$f")"; done`;
 
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
@@ -537,7 +551,8 @@ const mirrors = async (
   out: Out,
 ) => {
   const b = backend();
-  const at = `/var/tmp/${moverVm(domain)}`;
+  // (On the Mac's disk, not the root VM's own small one, which every domain needs.)
+  const at = `${guest.mirrors}/.cut-${moverVm(domain)}`;
   const each = repos.flatMap((repo) => [`${since(repo)}`, `${repo}.git`]);
   const lost = (said: string) =>
     refuse(because("its history did not all go", "move", said), "the same again: it goes on");
@@ -548,31 +563,33 @@ const mirrors = async (
     return name ? [{ file: file!, size: Number(size), name }] : [];
   });
   const names = pieces.map((p) => p.name);
-  const has = await box.step("has", domain, names);
-  if (has.code !== 0 || !/^[01]*$/.test(has.stdout)) lost(has.stderr);
-  const wanted = pieces.filter((_, n) => has.stdout[n] !== "1");
-  const all = pieces.reduce((sum, p) => sum + p.size, 0);
-  const meter = { bytes: all - wanted.reduce((sum, p) => sum + p.size, 0) };
-  const beat = setInterval(
-    () => out(`  ... its history, ${formatBytes(meter.bytes)} of ${formatBytes(all)}`),
-    15_000,
-  );
-  const work = async () => {
-    for (let p = wanted.shift(); p; p = wanted.shift()) {
-      const from = b.spawn(ROOT_VM, ["cat", `${at}/${p.file}`]);
-      const { code, said } = await joined(box.start("piece", domain, p.name), from, false, meter);
-      if (code !== 0) lost(said);
-    }
-  };
+  let beat: NodeJS.Timeout | undefined;
+  let wanted: typeof pieces = [];
   try {
+    const has = await box.step("has", domain, names);
+    if (has.code !== 0 || !/^[01]*$/.test(has.stdout)) lost(has.stderr);
+    wanted = pieces.filter((_, n) => has.stdout[n] !== "1");
+    const all = pieces.reduce((sum, p) => sum + p.size, 0);
+    const meter = { bytes: all - wanted.reduce((sum, p) => sum + p.size, 0) };
+    beat = setInterval(
+      () => out(`  ... its history, ${formatBytes(meter.bytes)} of ${formatBytes(all)}`),
+      15_000,
+    );
+    const work = async () => {
+      for (let p = wanted.shift(); p; p = wanted.shift()) {
+        const from = b.spawn(ROOT_VM, ["cat", `${at}/${p.file}`]);
+        const { code, said } = await joined(box.start("piece", domain, p.name), from, false, meter);
+        if (code !== 0) lost(said);
+      }
+    };
     await Promise.all(Array.from({ length: BESIDE }, work));
+    await box.ask("mirrors", domain, names);
   } finally {
     // (No piece more, of what goes beside one that failed.)
     wanted.length = 0;
     clearInterval(beat);
+    await b.exec(ROOT_VM, ["rm", "-rf", at]);
   }
-  await box.ask("mirrors", domain, names);
-  await b.exec(ROOT_VM, ["rm", "-rf", at]);
 };
 
 /** What each end does at once; one that fails is told of when neither is at it any more. */
@@ -584,6 +601,7 @@ const both = async <T>(here: Promise<T>, there: Promise<unknown>) => {
 
 const send = async (domain: string, to: string, stop: boolean, out: Out) => {
   const again = `desolate domain ${domain} send --to ${to} --stop`;
+  sshTo(to); // (or there is no such box)
   const { ran, stopped } = await running(domain, stop, again);
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
   const entries = carryOf(domain);
@@ -593,8 +611,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
   const b = backend();
   try {
     // (All of it is there: whether the box heard so, or made all its workspaces, is asked again.)
-    if (movedOf(domain).away && !movedOf(domain).stage)
-      return await handOver(box, domain, ran, out);
+    if (movedOf(domain).away && !movedOf(domain).stage) return await handOver(box, domain, out);
     let at = Math.floor(Date.now() / 1000);
     const was = movedOf(domain);
     note(domain, was.box === to ? {} : { box: to, at: undefined, repos: undefined });
@@ -611,7 +628,8 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     await collect(domain, stopped, of("carried"));
     // From here nothing of it starts here. Stopped before all of it is there, it is here again.
     const paused = Date.now();
-    note(domain, { away: to, stage: "going" });
+    const had = movedOf(domain).ran ?? [];
+    note(domain, { away: to, stage: "going", ran: [...had, ...ran.map((w) => w.vm)] });
     if (ran.length) out(`stopping ${ran.map((w) => w.workspace).join(", ")}`);
     await collect(domain, (await running(domain, true, again)).ran, of("carried"));
     const first = at;
@@ -624,7 +642,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     // theirs. Sent again, it goes on from here.
     note(domain, { ...now, away: to, stage: undefined, at });
     await b.destroy(moverVm(domain));
-    await handOver(box, domain, ran, out, paused);
+    await handOver(box, domain, out, paused);
   } finally {
     stays(domain);
     await b.destroy(moverVm(domain));
@@ -635,13 +653,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
 
 /** The end of a send: the box is told the domain's rules, takes it for its own, and makes its
  *  workspaces. */
-const handOver = async (
-  box: Reach,
-  domain: string,
-  ran: { vm: string }[],
-  out: Out,
-  paused = 0,
-) => {
+const handOver = async (box: Reach, domain: string, out: Out, paused = 0) => {
   const { box: to, at } = movedOf(domain);
   const entries = carryOf(domain);
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
@@ -667,12 +679,13 @@ const handOver = async (
       `secrets that stayed: ${kept.join(", ")} (to take one: desolate domain ${domain} carry add secret:<NAME>)`,
     );
   const plans = shown.workspaces.map(({ workspace, checkouts, env, vm }) => ({
-    ...{ name: workspace, env, held, ran: ran.some((w) => w.vm === vm) },
+    ...{ name: workspace, env, held, ran: (movedOf(domain).ran ?? []).includes(vm) },
     checkouts: checkouts.map((c) =>
       c.kind === "main" ? `${c.repo}=main` : `${c.repo}=worktree:${c.branch}`,
     ),
   }));
   await box.ask("settle", domain, plans, [], `desolate start ${domain}/<workspace>`);
+  note(domain, { ran: undefined });
   if (paused)
     out(`its workspaces could not be used for ${Math.round((Date.now() - paused) / 1000)} s`);
   out(
@@ -768,7 +781,10 @@ const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => 
         }
         return openMover(domain, coming);
       };
-      const mover = await both(made(), box.ask("ready", domain, { stop, box: away }));
+      const ready = () => box.ask("ready", domain, { stop, box: away });
+      // (Refused for want of --stop, it is before a copy of all its files is made.)
+      if (!stop) await ready();
+      const mover = await both(made(), stop ? ready() : Promise.resolve());
       const there: Start = (argv) => box.start(argv === SERVER ? "server" : "list", domain);
       await pass(mover, there, "bring", false, of("marked"), out, kept);
       await box.ask("leave", domain, of("carried"));
@@ -849,7 +865,7 @@ export const moveCommand = async (
 /** The box's end of the above: one step of a move, asked by the Mac over its ssh. */
 export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: Out) => {
   if (!isSlug(domain)) refuse("which domain?", "send it from the Mac", EXIT.usage);
-  if (asked !== version())
+  if (asked !== VERSION)
     refuse("this box's desolate is not the Mac's", "desolate box add, again, on the Mac");
   const b = backend();
   const vm = moverVm(domain);
@@ -884,15 +900,15 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     ...args,
   ];
   if (op === "piece") {
-    // (Of one that did not all come, or came otherwise, nothing is kept.)
-    const take = `mkdir -p "$at"; new=$(mktemp "$at/new.XXXXXX"); trap 'rm -f "$new"' EXIT; cat >"$new"; [ "$(sha256sum <"$new")" = "$1  -" ] || { echo "not what was sent" >&2; exit 1; }; mv "$new" "$at/$1"`;
+    const take = `mkdir -p "$at"; cat >"$at/$1"; [ "$(sha256sum <"$at/$1")" = "$1  -" ] || { echo "not what was sent" >&2; exit 1; }`;
     return through(b.spawn(ROOT_VM, inRoot(take, more[0] ?? "")));
   }
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
   const given = JSON.parse(text);
   if (op === "has") {
-    const look = `while read -r name; do [ -f "$at/$name" ] && printf 1 || printf 0; done`;
+    // (By what is in it: one that did not all come has its name too.)
+    const look = `while read -r name; do [ -f "$at/$name" ] && [ "$(sha256sum <"$at/$name")" = "$name  -" ] && printf 1 || printf 0; done`;
     const had = await b.exec(ROOT_VM, inRoot(look), { input: `${given.join("\n")}\n` });
     process.stdout.write(had.stdout);
     process.exitCode = had.code;

@@ -159,7 +159,8 @@ const main = async () => {
   const say = (line: string) => console.log(line);
   try {
     if (verb === "list") return process.exit();
-    if (verb === "box-end") await (await move()).boxEnd(rest, say);
+    if (verb === "status") say(records().vms[rest[0]!]!.status);
+    else if (verb === "box-end") await (await move()).boxEnd(rest, say);
     else if (verb === "start") await start(rest[0]!, say);
     else if (verb === "running") await (rest[1] === "yes" ? vms.start : vms.stop)(rest[0]!);
     else

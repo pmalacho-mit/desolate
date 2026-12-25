@@ -287,12 +287,13 @@ describe("T2 a domain goes to a box and comes back", () => {
     fs.writeFileSync(path.join(mac.work, "own/f"), "the Mac's");
   });
 
+  /** What only the end that has the domain does. */
+  const unused = () => mac.quiet("domain", "dev", "add", "--repo", "acme/widgets");
+
   claim("away, it is not used here; the command says where it is", () => {
     for (const words of [
-      ["start", "dev/w1"],
       ["up", "dev"],
       ["up", "dev", "--name", "w2", "--checkout", "acme/widgets=main"],
-      ["exec", "dev/w1", "--", "true"],
       ["resize", "dev/w1", "--cpus", "2"],
       ["rm", "dev/w1"],
       ["rm", "dev", "--discard"],
@@ -350,7 +351,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       assert.match(failed.stderr, said, what);
       assert.doesNotMatch(failed.stdout + failed.stderr, /\x1b|\x07/, what);
       assert.deepEqual(held(), was, what);
-      assert.equal(mac.quiet("start", "dev/w1").code, 75, `${what}: still away`);
+      assert.equal(unused().code, 75, `${what}: still away`);
     }
   });
 
@@ -403,7 +404,7 @@ describe("T2 a domain goes to a box and comes back", () => {
         meddle("server", null);
         assert.ok(!mover(), "stopped by hand, it takes its mover with it");
       }
-      const next = mac.quiet("start", "dev/w1");
+      const next = unused();
       assert.equal(next.code, 75, what);
       assert.match(next.stderr, /fix: .*desolate domain dev bring; or, if that box is lost/, what);
     }
@@ -458,7 +459,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       fs.rmSync(once, { force: true });
       died(killed, what);
       const use = ["exec", "dev/w1", "--vm", "--", "true"];
-      const here = mac.quiet(...use).stderr;
+      const here = unused().stderr;
       const there = mac.quiet("box", "run", "den", "--", ...use).stderr;
       const away = [here, there].map((said) =>
         /the domain dev (is on|is on its way|was being)/.test(said),
@@ -747,7 +748,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       await gone("[data-action='workspace.start']");
       await page.click(`${CARD} [data-again=send]`);
       await shows("[data-move=away]");
-      assert.equal(mac.quiet("start", "dev/w1").code, 75);
+      assert.equal(unused().code, 75);
       // All of it back, and the box not told: the button does only that.
       meddle("gone", "exit 1");
       await page.click(`${CARD} [data-bring]`);

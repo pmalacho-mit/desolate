@@ -29,6 +29,8 @@ export type StreamOptions = {
   lines?: (line: string) => void;
   /** The most kept of what it says, both streams together (RUN_MAX unless given). */
   maxBytes?: number;
+  /** The most milliseconds it is given: then it is stopped. */
+  timeout?: number;
 };
 
 /** `run`, streamed. The answer is `run`'s: the exit code and both streams, a failure an
@@ -44,6 +46,7 @@ export const runStreamed = (
     // (Its pipes, asked for, which `started` gives a child that could not start too.)
     const child = started(command, args, {
       env: options.env ?? process.env,
+      timeout: options.timeout,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
     let stdout = "";

@@ -10,8 +10,7 @@ import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
 import { isSlug, parseRepo } from "../shared/names.ts";
 import { printable } from "../shared/text.ts";
-import { there } from "./boxes.ts";
-import { boxWith, refuseAway } from "./move.ts";
+import { elsewhere, refuseAway } from "./move.ts";
 import { guest, paths } from "./paths.ts";
 import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
@@ -1386,8 +1385,7 @@ export const domainCommand = async (
       { quiet: true },
     );
     // (Kept here, which the next send goes by, and used where the domain is.)
-    const box = change && boxWith(first);
-    if (box) await there(box, ["domain", first, "net", action!, ...rest], out);
+    if (change) await elsewhere(first, ["domain", first, "net", action!, ...rest], out);
     // The services on the Mac it reaches, from the Mac's own file: never the root's word.
     const { all, error } = readRules();
     const local = all.get(first) ?? new Map<string, number>();

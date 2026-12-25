@@ -179,6 +179,9 @@ reach
           kept("stopped");
           assert.notEqual(whose(), "mac,box", what);
           ok(way[verb]());
+          // (Stopped by the one that was killed, it is started there by the one that goes on.)
+          if (verb === "send" && steps.send.indexOf(step) >= steps.send.indexOf("mirrors 2"))
+            assert.match(run(BOX, "status vm-w1").said, /^running$/m, what);
           assert.equal(whose(), verb === "send" ? "box" : "mac", what);
           assert.equal(files(verb === "send" ? BOX : MAC, "cat acme/web/work"), "work", what);
           // The other way on, with no box to ask: the Mac has it, with all that it has had.
@@ -192,6 +195,22 @@ reach
           assert.equal(has, verb === "send" || op === "gone", what);
         }
     }
+  });
+
+  it("a piece of its history that is damaged there is sent again; nothing cut from it is left here", () => {
+    // (A branch whose name has a folder of git's own in it goes too.)
+    const ref = "mirrors/acme/web.git/refs/heads/new/objects/one";
+    fs.mkdirSync(path.dirname(`${MAC}/${ref}`), { recursive: true });
+    fs.writeFileSync(`${MAC}/${ref}`, "made up\n");
+    meddle("mirrors", "echo no >&2; exit 1");
+    assert.notEqual(send().code, 0);
+    nothing();
+    assert.deepEqual(fs.readdirSync(`${MAC}/mirrors`), ["acme"]);
+    const pieces = `${BOX}/mirrors/.pieces`;
+    const [piece] = fs.readdirSync(pieces);
+    execFileSync("sudo", ["truncate", "-s", "10", `${pieces}/${piece}`]);
+    ok(send());
+    assert.equal(fs.readFileSync(`${BOX}/${ref}`, "utf8"), "made up\n");
   });
 
   it("told to end as the last of it went, it is here, and what is done here then goes too", async () => {

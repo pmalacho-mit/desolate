@@ -144,8 +144,9 @@ const main = async (argv: string[]): Promise<number> => {
   // What is asked of a workspace whose domain is on a box is asked there.
   if (["start", "stop", "exec", "agent"].includes(verb)) {
     const target = String(read().positionals[verb === "agent" ? 1 : 0] ?? "");
-    const box = (await import("./move.ts")).boxWith(target.split("/")[0]!);
-    if (box) return (await import("./boxes.ts")).there(box, [verb, ...rest], out);
+    const { elsewhere } = await import("./move.ts");
+    const code = await elsewhere(target.split("/")[0]!, [verb, ...rest], out);
+    if (code !== null) return code;
   }
   if (verb === "bootstrap") {
     const { values } = read();
