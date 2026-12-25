@@ -12,6 +12,7 @@ import {
   editorHostPort,
   ROOT_HOSTNAME,
 } from "../shared/names.ts";
+import { hostnameOf } from "../shared/gate.ts";
 import { greetingIs, LIMIT } from "../shared/sniff.ts";
 import type { Sniffed } from "../shared/sniff.ts";
 import { define, ports, valueOf } from "../shared/settings.ts";
@@ -32,6 +33,7 @@ import type {
   askedTls,
   heldByColima,
   helloTo,
+  judged,
   nameOf,
   portRange,
   rawOwnerAmong,
@@ -294,6 +296,96 @@ declare namespace nameless {
   >;
 }
 
+/** Whether a request opens a WebSocket for a page that is not of its workspace's domain. No browser
+ *  asks a server before it lets any page open one and read it, so it is refused here, whoever's page
+ *  it is (`Origin: null`, a sandboxed frame's, is no one's). What is not a browser says no Origin. A
+ *  head too long to have been read whole may say either further on: refused too. */
+const strangersSocket = (head: Buffer, domain: string, workspaces: Iterable<Routable>) => {
+  const [said = "", rest] = head.toString("latin1").split(/\r?\n\r?\n/, 2);
+  const all = [...workspaces];
+  const lines = said.split(/\r?\n/);
+  const origins = lines
+    .filter((line) => /^origin:/i.test(line))
+    .map((line) => line.slice(7).trim());
+  return (
+    rest === undefined ||
+    (lines.some((line) => /^upgrade:/i.test(line)) &&
+      origins.some((origin) => byName(all, hostnameOf(origin, true))?.entry.domain !== domain))
+  );
+};
+
+declare namespace strangersSocket {
+  /** a page of the domain's own, any of its workspaces', and what says no Origin: not a stranger's */
+  export type Own = Table<
+    typeof judged,
+    [
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://dev-w1-HEX.localhost:5173\r\n\r\n",
+        ],
+        expected: false,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://dev-w2-HEX.localhost:8080\r\n\r\n",
+        ],
+        expected: false,
+      ],
+      [
+        args: [judge: typeof strangersSocket, headers: "Upgrade: websocket\r\n\r\n"],
+        expected: false,
+      ],
+    ]
+  >;
+  /** another domain's, a website's, no one's, one of two; and a head cut before it said */
+  export type Strangers = Table<
+    typeof judged,
+    [
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://other-w1-HEX.localhost:5173\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: https://example.com\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "origin: null\r\nupgrade: websocket\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://dev-w1-HEX.localhost:5173\r\nOrigin: null\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [args: [judge: typeof strangersSocket, headers: "Upgrade: websocket\r\n"], expected: true],
+    ]
+  >;
+  /** any other request is the server's own to judge: a browser asks it before a page reads one */
+  export type Request = Table<
+    typeof judged,
+    [
+      [
+        args: [judge: typeof strangersSocket, headers: "Origin: https://example.com\r\n\r\n"],
+        expected: false,
+      ],
+    ]
+  >;
+}
+
 /** Where an inbound connection goes: closed, told where to go, refused with an HTTP answer,
  *  piped to a workspace with what it said, or (silent, on a raw port) handed to the port's
  *  first workspace with its greeting held back (serve() does that part, with spokeAsBrowser). */
@@ -360,6 +452,12 @@ const inboundRoute = <E extends Routable>(
             text: `desolate: nothing is listening on port ${port} in ${target.entry.domain}/${target.entry.workspace}.\n`,
           }
         : { to: "close" };
+    if (sniffed.kind === "http" && strangersSocket(head, target.entry.domain, workspaces))
+      return {
+        to: "refuse",
+        status: "403 Forbidden",
+        text: `desolate: a WebSocket of ${target.entry.domain}/${target.entry.workspace} opens only for a page of the domain ${target.entry.domain} (or its request's headers were over ${LIMIT / 1024} KiB).\n`,
+      };
     return { to: "pipe", entry: target.entry };
   }
   // No name in the protocol (bytes that cannot be HTTP or TLS: shared/sniff.ts): on a port

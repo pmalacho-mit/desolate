@@ -186,6 +186,17 @@ export const helloTo = (name: string | null) => {
 export const asked = (text: string) => said(text).sniffed;
 /** `text`, its names written as above, as bytes. */
 export const wire = (text: string) => Buffer.from(named(text), "latin1");
+/** What `judge` (forward.ts, strangersSocket) says of a request to workspace w1 of domain dev, beside
+ *  w2 of it and w1 of domain other, with `headers` after its Host (names written as above). */
+export const judged = (
+  judge: (head: Buffer, domain: string, workspaces: Iterable<ReturnType<typeof ws>>) => boolean,
+  headers: string,
+) =>
+  judge(
+    wire(`GET /ws HTTP/1.1\r\nHost: dev-w1-HEX.localhost:5173\r\n${headers}`),
+    "dev",
+    ["dev/w1", "dev/w2", "other/w1"].map((at) => ws(at, [5173])),
+  );
 /** What a line reader (daemon.ts, lineReader) gave of `chunks`, handed it one at a time: the
  *  lines, and the error it stopped at, if it did. */
 export const linesInPieces = (

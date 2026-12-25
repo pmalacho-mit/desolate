@@ -101,7 +101,9 @@ run in that domain's workspace on your Mac when you next use Claude Code there.
 
 Its pages in your browser are the box's to write, each at the address of its own workspace, as a
 workspace's are at home: another workspace's pages, the dashboard and the approval page are other
-sites to them. What the box says of a workspace is taken as numbers alone: which ports, and the
+sites to them, and another domain's WebSockets are refused them. As any site you open can, they can
+send your other dev servers a request whose answer they cannot read, unless that server lets any
+site read it (CORS): do not leave an untrusted box's pages open beside a server that acts on one. What the box says of a workspace is taken as numbers alone: which ports, and the
 word that opens the editor. It has no way to call the Mac, and none to its root. What its pages
 left in the browser (cookies, storage, a service worker) stays at that address when the domain is
 home again: if you no longer trust the box, clear the site's data for it.

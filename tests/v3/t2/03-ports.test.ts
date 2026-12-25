@@ -192,6 +192,38 @@ else {
     assert.match(upgrade, /ping/, "bytes flow both ways after the upgrade");
   });
 
+  it("a WebSocket opens for a page of its domain's own, and for no other page", async () => {
+    const [one, two] = ["web/one", "web/two"].map((at) => hostOf(urlOf(at, 5173)!));
+    const openedBy = (origin: string) =>
+      new Promise<string>((resolve) => {
+        const socket = net.connect(5173, "127.0.0.1", () =>
+          socket.write(
+            `GET /hmr HTTP/1.1\r\nHost: ${two}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: ${origin}\r\n\r\n`,
+          ),
+        );
+        let said = "";
+        socket.on("data", (chunk) => {
+          said += chunk;
+          if (said.includes("hmr:")) socket.destroy();
+        });
+        socket.on("error", () => {});
+        socket.on("close", () => resolve(said));
+        setTimeout(() => socket.destroy(), 5000);
+      });
+    for (const own of [`http://${two}`, `http://${one}`])
+      assert.match(await openedBy(own), /hmr:two/, `control: ${own}`);
+    for (const other of [
+      "http://other-w1-abc123.localhost:5173",
+      "https://example.com",
+      "null",
+      `http://${one}.example.com`,
+    ]) {
+      const said = await openedBy(other);
+      assert.match(said, /^HTTP\/1\.1 403 Forbidden\r\n/, `${other}: ${said}`);
+      assert.doesNotMatch(said, /hmr:/, "it did not reach the server");
+    }
+  });
+
   it("past what a workspace carries in at once, a connection in is refused, and said; another workspace's still answer", async () => {
     stack.step("the bound on connections in");
     const one = hostOf(urlOf("web/one", 5173)!);
