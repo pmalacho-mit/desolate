@@ -329,7 +329,10 @@ export const holdWatch = (watch: {
         applying = applying.then(() => (closed ? undefined : watch.line(reply))).catch(end);
       }
     });
-    held.on("error", end);
+    // (Closed with our first line unread, it ends in one of these instead, by a race.)
+    held.on("error", (error: NodeJS.ErrnoException) =>
+      end(["ECONNRESET", "EPIPE"].includes(error.code!) ? new Error(WATCH_CLOSED) : error),
+    );
     held.on("end", () => end(new Error(WATCH_CLOSED)));
     held.on("close", () => end(new Error(WATCH_CLOSED)));
     held.write(watch.first());
