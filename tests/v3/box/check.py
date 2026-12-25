@@ -249,10 +249,10 @@ def step_start():
 def seed(repo, files):
     """A made-up repository's mirror, where a domain's place has them; as desolate's user."""
     src = f"/var/tmp/seed/{repo}"
-    run(f"rm -rf {src} {src}.git; mkdir -p {src}; chown -R {D}: /var/tmp/seed")
+    run(f"rm -rf {src} {src}.git; mkdir -p {src}; chown -R {D}:{D} /var/tmp/seed")
     for name, text in files.items():
         write(f"{src}/{name}", text, owner=D)
-    run(f"chown -R {D}: {src}")
+    run(f"chown -R {D}:{D} {src}")
     git = "git -c user.name=made-up -c user.email=made-up@example.invalid -c init.defaultBranch=main"
     code, out = run(f"cd {src} && {git} init -q && {git} add -A && {git} commit -q -m 'A made-up start' && git clone -q --mirror {src} {src}.git && git -C {src}.git remote remove origin", D)
     assert code == 0, out
@@ -432,7 +432,7 @@ def step_day():
 
 # --------------------------------------------------------------------------------- guarantees
 def fill(d):
-    run(f"mkdir -p {d}/sub; cd {d}; echo made-up one >existing.txt; echo made-up two >keep.txt; echo made-up >delete-me.txt; echo made-up >rename-me.txt; echo made-up >sub/inner.txt; chown -R dsl-files: {d}")
+    run(f"mkdir -p {d}/sub; cd {d}; echo made-up one >existing.txt; echo made-up two >keep.txt; echo made-up >delete-me.txt; echo made-up >rename-me.txt; echo made-up >sub/inner.txt; chown -R dsl-files:dsl-files {d}")
 
 
 def manifest(d):
@@ -459,7 +459,7 @@ def step_guarantees():
     write(f"{ETC}/desolate-ws-02@01.service.d/90-control.conf", f"[Service]\nPrivateNetwork=no\nExecStart=\nExecStart=/usr/local/libexec/desolate/run-vm-control.sh\nBindReadOnlyPaths=\n{binds}\n")
     script = open("/usr/local/libexec/desolate/run-vm.sh").read()
     write("/usr/local/libexec/desolate/run-vm-control.sh", re.sub(r"(?m)^(held NoNewPrivs|\[ \"\$\(sed).*\n", "", script), 0o755)
-    run(f"mkdir -p /srv/box-swap/cache /srv/box-other; echo made-up other >/srv/box-other/theirs; chmod 777 /srv/box-other; chown -R {D}: /srv/box-swap; systemctl daemon-reload")
+    run(f"mkdir -p /srv/box-swap/cache /srv/box-other; echo made-up other >/srv/box-other/theirs; chmod 777 /srv/box-other; chown -R {D}:{D} /srv/box-swap; systemctl daemon-reload")
     code, out = desolate("stop", "acme/w1")
     swaps = {"02": "/srv/box-swap/cache", "01": f"{files}/01/cache", "01 by its view": f"{MINE}/domains/01/cache", "01's folder by its view": f"{MINE}/domains/01"}
     swapped = {k: run(f"mv -T {p} {p}.real && ln -s /srv/box-other {p}", D)[0] == 0 for k, p in swaps.items()}
@@ -592,7 +592,7 @@ def step_guarantees():
         # What a VM leaves for desolate: a link there leads nowhere.
         out_dir = f"{S}/vm/01-01/out"
         write("/var/lib/desolate/its-own", "made-up private\n", 0o600, owner=D)
-        run(f"ln -s /var/lib/desolate/its-own {out_dir}/note; ln -s ../../root/out/ssh.sock {out_dir}/other.sock; chown -h dsl-0101: {out_dir}/note {out_dir}/other.sock")
+        run(f"ln -s /var/lib/desolate/its-own {out_dir}/note; ln -s ../../root/out/ssh.sock {out_dir}/other.sock; chown -h dsl-0101:dsl-0101 {out_dir}/note {out_dir}/other.sock")
         for kind, at in [("held", f"{MINE}/vm/01-01/out"), ("control", out_dir)]:
             code, out = run(f"cat {at}/note", D)
             (held if kind == "held" else control)(f"{kind}.out.a-link", (code != 0) == (kind == "held"), out)
@@ -609,7 +609,7 @@ def step_guarantees():
 # -------------------------------------------------------------------------------------- leave
 def step_leave():
     with part("rm"):
-        run("touch /srv/desolate/vm/01-01/state/left && chown dsl-0101: /srv/desolate/vm/01-01/state/left")
+        run("touch /srv/desolate/vm/01-01/state/left && chown dsl-0101:dsl-0101 /srv/desolate/vm/01-01/state/left")
         code, out = desolate("rm", "acme/w1")
         works("rm", code == 0 and os.listdir(f"{S}/vm/01-01/state") == [] and os.listdir(f"{S}/vm/01-01/conf") == [], last(out))
         works("rm.keeps-the-checkout", os.path.exists(f"{HOME}/domains/acme/repos/made-up/app/more.txt"))
