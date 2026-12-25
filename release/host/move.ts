@@ -21,8 +21,7 @@ import { isSlug, parseRepo } from "../shared/names.ts";
 import type { WorkspacePlan } from "../shared/plan.ts";
 import { run, started } from "../shared/run.ts";
 import { printable, printableLines } from "../shared/text.ts";
-import { boxesReady, DESOLATE, quoted, sshTo } from "./boxes.ts";
-import { because as shown } from "./failures.ts";
+import { because, boxesReady, DESOLATE, quoted, ready, sshTo } from "./boxes.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import {
   backend,
@@ -38,9 +37,6 @@ import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.
 import type { emptyHome, writeState } from "../.harness/home.ts";
 
 type Out = (line: string) => void;
-/** `because`, each line of the other end's, or of a file's name, marked as said by another: one that
- *  begins as desolate's own ("desolate: ", "  fix: ") is not read for it, here or on the card. */
-const because = (...of: Parameters<typeof shown>) => shown(...of).replaceAll("\n", "\n  | ");
 /** A program started at one end, its three pipes here. */
 type Start = (argv: string[]) => ChildProcess;
 
@@ -85,6 +81,12 @@ export const awayOn = (box: string) =>
     .filter((file) => file.endsWith(".json"))
     .map((file) => file.slice(0, -".json".length))
     .filter((domain) => movedOf(domain).away === box);
+
+/** The box a domain is on, all of it, to be asked what is asked of its workspaces; or null. */
+export const boxWith = (domain: string) => {
+  const { away, stage } = isSlug(domain) ? movedOf(domain) : ({} as Moved);
+  return away && away !== HOME && !stage ? away : null;
+};
 
 const ifLost = (domain: string) =>
   `; or, if that box is lost: desolate domain ${domain} bring --without-box`;
@@ -368,7 +370,7 @@ export const pass = async (
     await work(1);
     if (unmade) {
       await beside(1 + gits!);
-      const filled = await joined(there([...MOVER, "fill"]), null, false);
+      const filled = await joined(there([...MOVER, "fill"]), here([...MOVER, "unmade"]), false);
       if (filled.code !== 0) failed(filled.said);
     }
     await beside(jobs - 1);
@@ -476,9 +478,15 @@ const reach = (box: string, domain: string, out: Out) => {
     });
   const line = (op: string, domain: string, ...more: string[]) =>
     `${DESOLATE()} box-end ${quoted([op, domain, version(), ...more])}`;
+  // (A step says a few lines: more is no box of ours.)
+  const step = (op: string, domain: string, input: unknown, lines?: Out) =>
+    runStreamed("ssh", [...ssh, line(op, domain)], {
+      ...{ input: JSON.stringify(input), lines, maxBytes: 1 << 20 },
+    });
   return {
     start: (op: string, domain: string, ...more: string[]) =>
       started("ssh", [...lines[turn++ % BESIDE]!, line(op, domain, ...more)], {}),
+    step,
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
     ask: async (
       op: string,
@@ -487,25 +495,15 @@ const reach = (box: string, domain: string, out: Out) => {
       fine: number[] = [],
       fix = "the same again, once that is right",
     ) => {
-      const did = await runStreamed("ssh", [...ssh, line(op, domain)], {
-        input: JSON.stringify(input),
-        lines: (text) => text.trim() && out(`  ${box}: ${printable(text, 500)}`),
-        // (A step says a few lines: more is no box of ours.)
-        maxBytes: 1 << 20,
-      });
+      const show = (text: string) => text.trim() && out(`  ${box}: ${printable(text, 500)}`);
+      const did = await step(op, domain, input, show);
       if (did.code === 255)
         refuse(
           because(`the box ${box} was not reached`, "box", did.stderr),
           `the same again, once it is${movedOf(domain).away ? ifLost(domain) : ""}`,
         );
       if (did.code !== 0 && !fine.includes(did.code))
-        refuse(
-          because(`the box ${box}`, "box", did.stderr),
-          // (Its own words say `desolate bootstrap`, which typed here would be this Mac's.)
-          /root is not running/.test(did.stderr)
-            ? `desolate box run ${box} -- bootstrap, then the same again`
-            : fix,
-        );
+        refuse(because(`the box ${box}`, "box", did.stderr), fix);
       return did.code;
     },
     close,
@@ -513,13 +511,24 @@ const reach = (box: string, domain: string, out: Out) => {
 };
 type Reach = ReturnType<typeof reach>;
 
-/** A history's packs larger than this go in pieces of it, each on from what the box has of it: one
- *  of 300 MB takes ten minutes on a hotel's line, and began anew each time the line went. */
+/** What goes of the mirrors goes in pieces of this size, each named by its sha256: a box is sent
+ *  those it has not got. (A history of 300 MB takes ten minutes on a hotel's line, and began anew
+ *  each time the line went.) */
 const PIECE = 8 * 1024 * 1024;
+/** In the root VM: a tar of what goes, cut into pieces. The objects are first, the oldest before:
+ *  what came since a cut (a fetch, a commit) changes the last pieces alone. Prints each one's file,
+ *  size and name. */
+const CUT = `
+  to=$1; shift; rm -rf "$to"; mkdir "$to"; cd ${guest.mirrors}
+  each() { local n; for ((n = 1; n < $#; n += 2)); do found "\${@:n:2}" || return; done; }
+  { found() { find "$2/objects" -type f -newerct "@$1" -printf '%T@ %p\\0'; }
+    each "$@" | sort -zn | cut -zd' ' -f2-
+    found() { find "$2" -path '*/objects/*' -prune -o -print0; }
+    each "$@"; } | tar -c --no-recursion --null -T - | split -b ${PIECE} -a 6 - "$to/"
+  cd "$to"; for f in *; do echo "$f $(stat -c %s "$f") $(sha256sum <"$f")"; done`;
 
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
- *  each one's `since`. One way: what holds the keys here reads nothing of a box, but where in a
- *  piece to go on from, a number this process has checked. */
+ *  each one's `since`. One way: what holds the keys here reads nothing of a box. */
 const mirrors = async (
   box: Reach,
   domain: string,
@@ -527,81 +536,50 @@ const mirrors = async (
   since: (repo: string) => number,
   out: Out,
 ) => {
+  const b = backend();
+  const at = `/var/tmp/${moverVm(domain)}`;
   const each = repos.flatMap((repo) => [`${since(repo)}`, `${repo}.git`]);
-  /** What goes, by find in each mirror: `what` of it, then `then`. */
-  const found = (what: string, then: string) => {
-    const find = `find "$2" \\( ! -path '*/objects/*' -o -type f -newerct "@$1" \\) ${what}`;
-    const script = `cd ${guest.mirrors} && while [ $# -gt 0 ]; do ${find} || exit; shift 2; done${then}`;
-    return ["bash", "-o", "pipefail", "-c", script, "_", ...each];
-  };
-  const sizes = found(
-    "-type f -printf '%s %p\\n'",
-    ` | awk '{ s += $1 } $1 > ${PIECE} && $2 ~ /\\/pack-[^\\/]*$/; END { print s + 0 }'`,
-  );
-  const lines = (await backend().exec(ROOT_VM, sizes)).stdout.trim().split("\n");
-  const all = Number(lines.pop());
-  const meter = { bytes: 0 };
+  const lost = (said: string) =>
+    refuse(because("its history did not all go", "move", said), "the same again: it goes on");
+  const cut = await b.exec(ROOT_VM, ["bash", "-eo", "pipefail", "-c", CUT, "_", at, ...each]);
+  if (cut.code !== 0) lost(cut.stderr);
+  const pieces = cut.stdout.split("\n").flatMap((line) => {
+    const [file, size, name] = line.split(" ");
+    return name ? [{ file: file!, size: Number(size), name }] : [];
+  });
+  const names = pieces.map((p) => p.name);
+  const has = await box.step("has", domain, names);
+  if (has.code !== 0 || !/^[01]*$/.test(has.stdout)) lost(has.stderr);
+  const wanted = pieces.filter((_, n) => has.stdout[n] !== "1");
+  const all = pieces.reduce((sum, p) => sum + p.size, 0);
+  const meter = { bytes: all - wanted.reduce((sum, p) => sum + p.size, 0) };
   const beat = setInterval(
     () => out(`  ... its history, ${formatBytes(meter.bytes)} of ${formatBytes(all)}`),
     15_000,
   );
-  const lost = (said: string) =>
-    refuse(because("its history did not all go", "move", said), "the same again: it goes on");
-  const went = async (to: ChildProcess, argv: string[]) => {
-    const from = backend().spawn(ROOT_VM, argv);
-    const ended = new Promise((done) => from.on("close", done));
-    const { code, said } = await joined(to, from, false, meter);
-    if (code !== 0 || (await ended) !== 0) lost(said);
-  };
-  const piece = async (name: string, at: number, size: number) => {
-    // (As long as each other, so that their names have the order of what is in them.)
-    const part = `${name}.${String(at).padStart(15, "0")}.part`;
-    const to = box.start("piece", domain, part, `${size}`);
-    // How much of it the box has: a number, or nothing goes.
-    let said = "";
-    to.stderr!.on("data", (chunk: Buffer) => (said = `${said}${chunk}`.slice(-20_000)));
-    const has = await new Promise<number>((done) => {
-      to.stdout!.once("data", (chunk) => done(Number(String(chunk))));
-      to.once("close", () => done(NaN));
-    });
-    if (!Number.isInteger(has) || has < 0 || has > size) lost(said);
-    meter.bytes += has;
-    const rest = 'tail -c "+$2" "$1" | head -c "$3"';
-    const [from, most] = [`${at + has + 1}`, `${size - has}`];
-    if (has === size) to.stdin!.end();
-    else await went(to, ["bash", "-c", rest, "_", `${guest.mirrors}/${name}`, from, most]);
-  };
-  let next = 0;
-  try {
-    for (const line of lines) {
-      const [size, name] = [Number(line.split(" ")[0]), line.slice(line.indexOf(" ") + 1)];
-      const read = await backend().exec(ROOT_VM, ["sha256sum", `${guest.mirrors}/${name}`]);
-      const pack = { name, size, sum: read.stdout.slice(0, 64) };
-      if ((await box.ask("pack", domain, pack, [3])) === 0) {
-        meter.bytes += size;
-        continue;
-      }
-      next = 0;
-      const work = async () => {
-        for (let at = next; at < size; at = next) {
-          next += PIECE;
-          await piece(name, at, Math.min(PIECE, size - at));
-        }
-      };
-      await Promise.all(Array.from({ length: BESIDE }, work));
-      await box.ask("pack", domain, pack);
+  const work = async () => {
+    for (let p = wanted.shift(); p; p = wanted.shift()) {
+      const from = b.spawn(ROOT_VM, ["cat", `${at}/${p.file}`]);
+      const { code, said } = await joined(box.start("piece", domain, p.name), from, false, meter);
+      if (code !== 0) lost(said);
     }
-    // (But for those: one that came since, as by a fetch, goes with the refs that need it.)
-    const rest = lines.map((line) => `! -path '${line.slice(line.indexOf(" ") + 1)}'`).join(" ");
-    await went(
-      box.start("mirrors", domain),
-      found(`${rest} -print0`, " | tar -c --no-recursion --null -T -"),
-    );
+  };
+  try {
+    await Promise.all(Array.from({ length: BESIDE }, work));
   } finally {
     // (No piece more, of what goes beside one that failed.)
-    next = Infinity;
+    wanted.length = 0;
     clearInterval(beat);
   }
+  await box.ask("mirrors", domain, names);
+  await b.exec(ROOT_VM, ["rm", "-rf", at]);
+};
+
+/** What each end does at once; one that fails is told of when neither is at it any more. */
+const both = async <T>(here: Promise<T>, there: Promise<unknown>) => {
+  await Promise.allSettled([here, there]);
+  await there;
+  return here;
 };
 
 const send = async (domain: string, to: string, stop: boolean, out: Out) => {
@@ -610,6 +588,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
   const entries = carryOf(domain);
   const of = (kind: string) => entries.filter((e) => kindOf(e) === kind);
+  await ready(to, out, movedOf(domain).away ? ifLost(domain) : "");
   const box = reach(to, domain, out);
   const b = backend();
   try {
@@ -624,7 +603,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     // (One that was not in the last send is new to the box, however old its objects are.)
     const sent = has === 3 ? [] : (was.repos ?? []);
     await mirrors(box, domain, shown.repos, (repo) => (sent.includes(repo) ? since : 0), out);
-    const [here] = await Promise.all([openMover(domain), box.ask("adopt", domain, shown.repos)]);
+    const here = await both(openMover(domain), box.ask("adopt", domain, shown.repos));
     const there: Start = (argv) => box.start(argv === SERVER ? "server" : argv.at(-1)!, domain);
     // (What stayed is looked at beside the first pass: sizes take a while.)
     const stayed = b.exec(moverVm(domain), [...MOVER, "stayed"], { maxBytes: 65_536 });
@@ -693,12 +672,11 @@ const handOver = async (
       c.kind === "main" ? `${c.repo}=main` : `${c.repo}=worktree:${c.branch}`,
     ),
   }));
-  const start = `desolate box run ${to} -- start ${domain}/<workspace>`;
-  await box.ask("settle", domain, plans, [], start);
+  await box.ask("settle", domain, plans, [], `desolate start ${domain}/<workspace>`);
   if (paused)
     out(`its workspaces could not be used for ${Math.round((Date.now() - paused) / 1000)} s`);
   out(
-    `next: desolate box run ${to} -- exec ${domain}/<workspace> -- <command>\n      desolate domain ${domain} bring     back to this Mac`,
+    `next: desolate exec ${domain}/<workspace> -- <command>     there, as here\n      desolate domain ${domain} bring     back to this Mac`,
   );
 };
 
@@ -722,27 +700,21 @@ const cleared = async (domain: string) => {
   await run("rm", ["-rf", old]);
 };
 
-/** A folder's copy, sharing its blocks until one is changed (APFS): in one call for the whole of
- *  it, which `cp` has no flag for (8.8 s where `cp -c` took 42, 228,000 files), then by `cp`. */
-const cloned = async (domain: string) => {
+/** The domain's files, copied for what comes to be put in: a folder's copy shares its blocks until
+ *  one is changed (APFS). */
+const copied = async (domain: string) => {
   const [from, half] = [inDomain(domain, "repos"), inDomain(domain, "repos.half")];
-  const script = `ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "int"]]); function run(a) { return $.clonefile(a[0], a[1], 1) }`;
-  const mac = process.platform === "darwin";
   const copy = async () => {
     aside(domain, "repos.half");
-    const did = mac && (await run("osascript", ["-l", "JavaScript", "-e", script, from, half]));
-    if (did && did.stdout.trim() === "0") return "";
-    aside(domain, "repos.half");
-    const copied = await run("cp", [mac ? "-cRP" : "-a", from, half]);
-    return copied.code === 0 ? "" : copied.stderr || "cp";
+    return run("cp", [process.platform === "darwin" ? "-cRP" : "-a", from, half]);
   };
-  let wrong = await copy();
-  if (wrong) {
+  let did = await copy();
+  if (did.code !== 0) {
     await opened(from);
-    wrong = await copy();
+    did = await copy();
   }
-  if (wrong)
-    refuse(because("the domain's files were not copied", "move", wrong), "desolate doctor");
+  if (did.code !== 0)
+    refuse(because("the domain's files were not copied", "move", did.stderr), "desolate doctor");
   fs.renameSync(half, inDomain(domain, "repos.coming"));
 };
 
@@ -781,17 +753,22 @@ const bring = async (domain: string, stop: boolean, lost: boolean, out: Out) => 
     aside(domain, "repos.coming", "repos.half");
     return void (await cleared(domain));
   }
+  await ready(away!, out, ifLost(domain));
   const box = reach(away!, domain, out);
   try {
     if (stage !== "back") {
-      await box.ask("ready", domain, { stop, box: away });
-      let kept = list;
-      if (!kept || !fs.existsSync(inDomain(domain, "repos.coming"))) {
-        note(domain, { list: (kept = randomUUID()) });
-        aside(domain, "repos.coming");
-        await cloned(domain);
-      }
-      const mover = await openMover(domain, inDomain(domain, "repos.coming"));
+      const coming = inDomain(domain, "repos.coming");
+      const goesOn = list && fs.existsSync(coming);
+      const kept = goesOn ? list : randomUUID();
+      const made = async () => {
+        if (!goesOn) {
+          note(domain, { list: kept });
+          aside(domain, "repos.coming");
+          await copied(domain);
+        }
+        return openMover(domain, coming);
+      };
+      const mover = await both(made(), box.ask("ready", domain, { stop, box: away }));
       const there: Start = (argv) => box.start(argv === SERVER ? "server" : "list", domain);
       await pass(mover, there, "bring", false, of("marked"), out, kept);
       await box.ask("leave", domain, of("carried"));
@@ -884,8 +861,8 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     process.stdin.destroy();
   };
   // (Asked while a send comes, it is this end's own, kept.)
-  if (op === "list" || op === "fill")
-    return through(b.spawn(vm, [...MOVER, op, movedOf(domain).list ?? ""]));
+  if (op === "list") return through(b.spawn(vm, [...MOVER, "list", movedOf(domain).list ?? ""]));
+  if (op === "fill") return through(b.spawn(vm, [...MOVER, "fill"]));
   if (op === "server") return through(b.spawn(vm, SERVER));
   const all = (await rootctl("domain.list", {}, { quiet: true })).domains;
   const known = all.find((d) => d.slug === domain);
@@ -895,40 +872,36 @@ export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: O
     b.places
       ? `/desolate/places/${path.basename(fs.readlinkSync(paths.domain(domain)))}/mirrors`
       : guest.mirrors;
+  /** The pieces of what comes for its mirrors, until all have (`mirrors`, above). */
+  const inRoot = (script: string, ...args: string[]) => [
+    "bash",
+    "-eo",
+    "pipefail",
+    "-c",
+    `at="$1/.pieces"; shift; ${script}`,
+    "_",
+    into(),
+    ...args,
+  ];
   if (op === "piece") {
-    const [name = "", size = ""] = more;
-    // How much of it is here is said first, and the rest comes. (More than all of it is two
-    // connections' at once: none of that is kept.)
-    const take =
-      'of() { stat -c %s "$1"; }; mkdir -p "${1%/*}" && touch "$1" && { [ "$(of "$1")" -le "$2" ] || : >"$1"; } && of "$1" && cat >>"$1" && [ "$(of "$1")" = "$2" ]';
-    return through(b.spawn(ROOT_VM, ["bash", "-c", take, "_", `${into()}/${name}`, size]));
-  }
-  if (op === "mirrors") {
-    // The refs it had go first: one deleted since would stay. (And pieces of a pack that is no more.)
-    const unpack =
-      'mkdir -p "$1" && cd "$1" && for r in "${@:2}"; do rm -rf "$r.git/refs" "$r.git/packed-refs" "$r.git/objects/pack/"*.part; done && tar -x';
-    return through(b.spawn(ROOT_VM, ["bash", "-c", unpack, "_", into(), ...(known?.repos ?? [])]));
+    // (Of one that did not all come, or came otherwise, nothing is kept.)
+    const take = `mkdir -p "$at"; new=$(mktemp "$at/new.XXXXXX"); trap 'rm -f "$new"' EXIT; cat >"$new"; [ "$(sha256sum <"$new")" = "$1  -" ] || { echo "not what was sent" >&2; exit 1; }; mv "$new" "$at/$1"`;
+    return through(b.spawn(ROOT_VM, inRoot(take, more[0] ?? "")));
   }
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
   const given = JSON.parse(text);
-  if (op === "pack") {
-    // Here already, or made here of its pieces: 0. Else 3: the pieces, please. (All there and not
-    // what was sent, as after a crash of the box, they are not gone on from.)
-    const make = `
-      sized() { [ "$(stat -c %s "$1" 2>/dev/null)" = "$2" ]; }
-      same() { sha256sum --status -c <<<"$2  $1"; }
-      if ! { sized "$1" "$2" && same "$1" "$3"; }; then
-        ls "$1".*.part >/dev/null 2>&1 || exit 3
-        cat "$1".*.part >"$1.whole" && sized "$1.whole" "$2" || { rm -f "$1.whole"; exit 3; }
-        same "$1.whole" "$3" || { rm -f "$1".*; echo "not what was sent" >&2; exit 3; }
-        mv "$1.whole" "$1"
-      fi
-      rm -f "$1".*.part`;
-    const args = [`${into()}/${given.name}`, `${given.size}`, given.sum];
-    const made = await b.exec(ROOT_VM, ["bash", "-c", make, "_", ...args]);
-    process.stderr.write(made.stderr);
-    process.exitCode = made.code;
+  if (op === "has") {
+    const look = `while read -r name; do [ -f "$at/$name" ] && printf 1 || printf 0; done`;
+    const had = await b.exec(ROOT_VM, inRoot(look), { input: `${given.join("\n")}\n` });
+    process.stdout.write(had.stdout);
+    process.exitCode = had.code;
+  } else if (op === "mirrors") {
+    // The refs it had go first: one deleted since would stay.
+    const unpack = `cd "$at/.."; for r in "$@"; do rm -rf "$r.git/refs" "$r.git/packed-refs"; done; while read -r name; do cat "$at/$name"; done | tar -x; rm -rf "$at"`;
+    const input = `${given.join("\n")}\n`;
+    const made = await b.exec(ROOT_VM, inRoot(unpack, ...(known?.repos ?? [])), { input });
+    if (made.code !== 0) refuse(because("its history", "move", made.stderr), "the same again");
   } else if (op === "open") {
     if (!known) {
       await b.places?.give(domain);

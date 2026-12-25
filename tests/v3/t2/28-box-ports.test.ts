@@ -11,6 +11,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { releaseSum } from "../../../release/host/boxes.ts";
 import { workspaceVmName } from "../../../release/shared/names.ts";
 import { findChrome, openBrowser } from "../lib/browser.ts";
 import { bootstrap, git, newStack } from "../lib/harness.ts";
@@ -146,7 +147,10 @@ exec bash -c "$last"
   for (const box of ["den", "fen"]) {
     const at = path.join(mac.home, "state/boxes", box);
     fs.mkdirSync(at, { recursive: true });
-    fs.writeFileSync(path.join(at, "box.json"), '{"host":"box.invalid","port":"22","target":"x"}');
+    fs.writeFileSync(
+      path.join(at, "box.json"),
+      JSON.stringify({ host: "box.invalid", port: "22", target: "x", release: releaseSum() }),
+    );
   }
 };
 
@@ -521,7 +525,7 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
   );
 
   it(
-    "a box that restarted is said to have, with what starts it again; a workspace only stopped there is not",
+    "a box that restarted is said to have, and is started from the page; a workspace only stopped there is not",
     { skip: !!REAL },
     async () => {
       const page = await browser!.tab(JSON.parse(ok(mac.quiet("ui", "--json"))).dashboard);
@@ -537,11 +541,11 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
           90_000,
         );
         const said = await page.evaluate<string>(card);
-        assert.match(said, /box run den -- bootstrap[^]*box run den -- start dev\/w1/);
+        assert.match(said, /Start a workspace, below/);
         assert.match(said, /stopped there/);
         assert.match(
           ok(mac.quiet("ports")),
-          /not running \(it was restarted\?\): .*-- bootstrap, then/,
+          /not running \(it was restarted\?\): desolate start dev\/w1/,
         );
       } finally {
         carriesTo("den", was);
@@ -549,10 +553,13 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       }
       await page.until(`/^running there/m.test(${card})`, "it runs there again", 90_000);
       assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running/);
-      onBox("stop", "dev/w1");
-      await page.until(`/it is stopped on den/.test(${card})`, "that it is stopped", 90_000);
-      assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running|bootstrap/);
-      onBox("start", "dev/w1");
+      const act = (what: string) => `[data-workspace="dev/w1"] [data-action="workspace.${what}"]`;
+      await page.click(act("stop"));
+      await page.until(`/^stopped there/m.test(${card})`, "that it is stopped", 90_000);
+      assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running/);
+      await page.click(act("start"));
+      // (Sooner than it is next looked at, by itself: half a minute.)
+      await page.until(`document.querySelector('${act("stop")}')`, "that it runs", 25_000);
       onBox("exec", "dev/w1", ...SERVE("there", DEV));
       await until("it is back", async () => /from there/.test(await get(urlOf("dev/w1"))));
     },

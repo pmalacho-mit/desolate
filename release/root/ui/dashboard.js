@@ -1050,9 +1050,7 @@ const troubleBox = (d) => {
   if (!is) return null;
   return el("div", { class: "warnbox", "data-box": is }, is === "unreached"
     ? [el("div", {}, el("b", {}, `${box} does not answer.`), " It may be off or restarting, or the network between is down. What runs there may still be running. This page tries again by itself, every half minute.")]
-    : [el("div", {}, el("b", {}, `${box} is on, but desolate is not running there.`), " It was probably restarted. Nothing on it starts again by itself, so the agents and programs of this domain are stopped; its files are as they were. In a terminal on this Mac, start desolate there (Bring back needs that too), then each workspace:"),
-      el("div", { class: "line" }, copyable(`desolate box run ${box} -- bootstrap`)),
-      d.workspaces.map((w) => el("div", { class: "line" }, copyable(`desolate box run ${box} -- start ${d.slug}/${w.workspace}`)))]);
+    : [el("div", {}, el("b", {}, `${box} is on, but desolate is not running there.`), " It was probably restarted. Nothing on it starts again by itself, so the agents and programs of this domain are stopped; its files are as they were. Start a workspace, below: that starts desolate there too, which takes a minute.")]);
 };
 /** Its place on the card: the move under way, where the domain is, why the last move stopped, and
  *  the button that goes on from there (pressed again, a move goes on: host/move.ts). */
@@ -1093,6 +1091,8 @@ const workspaceRow = (d, w) => {
   const why = deletable(w, running);
   const merged = allLanded(d, w);
   const away = awayOf(d);
+  // Whether the box it is on can be asked to start or stop it.
+  const asked = away && !d.move.stage && !d.move.doing && ["running", "stopped", "off"].includes(host.there);
   const remove = el("span", { class: "tip", title: why.length ? `Not deletable yet: ${why.join("; ")}.` : `Delete ${d.slug}/${w.workspace}: its VM goes, nothing in it is unsaved, and every commit is on the remote. Its branches stay in the domain.` },
     el("button", { class: "quiet danger", disabled: why.length > 0 || busy.has(`rm:${d.slug}/${w.workspace}`), "data-delete": `${d.slug}/${w.workspace}`,
       onclick: () => { if (confirm(`Delete ${d.slug}/${w.workspace}? Its VM is removed. Nothing in it is unsaved, and its commits are on the remote; its branches stay in the domain.`)) act(`rm:${d.slug}/${w.workspace}`, "workspace.remove", target); } }, "Delete"));
@@ -1113,9 +1113,6 @@ const workspaceRow = (d, w) => {
         checkoutAfter(d, w, c)]),
       // What it said of itself: its colour as a dot (the word was the dot again), then its words.
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
-      away && !d.move.stage && state.boxes.includes(away) && (host.there === "running" || !host.there) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
-      // (Also one whose token was retired: a start there makes it again.)
-      away && !d.move.stage && state.boxes.includes(away) && !host.editor && !boxTrouble(d) ? el("div", { class: "line sub", "data-start-there": key }, host.there === "stopped" ? `it is stopped on ${away}, and nothing starts it there by itself. To start it: ` : `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
       merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
       sizeLine(d, w, running, making || away),
@@ -1127,7 +1124,10 @@ const workspaceRow = (d, w) => {
       // What else only the host knows of its forwarding (host/forward.ts, notesOf): listeners
       // left out, connections out it refused.
       ...(host.notes || []).map((note) => el("div", { class: "line warn", "data-host-note": "" }, note))),
-    el("div", { class: "buttons" }, !making && (running || away) && host.editor ? el("a", { class: "button", href: host.editor, target: "_blank", rel: "noopener", "data-editor": "" }, "Open editor") : null, making || away ? null : [
+    el("div", { class: "buttons" }, !making && (running || away) && host.editor ? el("a", { class: "button", href: host.editor, target: "_blank", rel: "noopener", "data-editor": "" }, "Open editor") : null, making ? null : away ? [
+      // (One that runs there with no editor heard of: its token was retired, and a start makes it again.)
+      asked && (host.there !== "running" || !host.editor) ? button("Start", key, "workspace.start", target) : null,
+      asked && host.there === "running" ? button("Stop", key, "workspace.stop", target, true) : null] : [
       running ? button("Stop", key, "workspace.stop", target, true) : button("Start", key, "workspace.start", target),
       remove]));
 };

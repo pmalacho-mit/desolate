@@ -60,10 +60,7 @@ const go = async (way: "send" | "bring", first = false, marked: string[] = []) =
   named ||= randomUUID();
   const mac = (argv: string[]) => spawn("unshare", at("mac", argv));
   const box = (argv: string[]) =>
-    spawn(
-      "unshare",
-      at("box", way === "send" && /^(list|fill)$/.test(argv.at(-1)!) ? [...argv, named] : argv),
-    );
+    spawn("unshare", at("box", way === "send" && argv.at(-1) === "list" ? [...argv, named] : argv));
   const say = (line: string) => void told.push(line);
   for (const name of ["mac", "box"]) execFileSync("bash", ["-c", `rm -rf /ends/${name}/tmp/mover`]);
   try {

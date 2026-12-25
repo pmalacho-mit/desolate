@@ -6,8 +6,8 @@
 //                          that receives, as it was when it was first asked for by this name
 //   plan <send|bring> <last|first> <name> [<marked path>...]    the other end's list on stdin
 //                          prints how many jobs there are: one rsync for each checkout, each .git;
-//                          how many are a .git's; and how many checkouts `fill` has to write
-//   fill <name>            the checkouts that are new to a box, once each .git is there
+//                          how many are a .git's; and how many checkouts are new to the other end
+//   unmade | fill          those, by name; and each written there, once its .git is there
 //   client <send|bring> <n>        a job's rsync, over stdin and stdout, to the other end's `server`
 //   stayed                 the largest of what git ignores here, with sizes
 //   arrived                the carried files came whole: each workspace takes them as it starts
@@ -31,6 +31,8 @@ const T = "/tmp/mover";
 /** A checkout, by its path under /workspaces; `ignored`, git's own list of what it ignores
  *  there. Names are bytes, a character each (latin1): git's and rsync's, whatever they hold. */
 export type Unit = { path: string; worktree: boolean; git: boolean; ignored: string[] };
+/** Where git has each of this end's: its .git, or a worktree's folder in its repository's. */
+const gitdirs = new Map<string, string>();
 
 export const written = (units: Unit[]) =>
   units
@@ -175,8 +177,8 @@ const git = async (dir: string, args: string[], env = {}) => {
  *  whether a file changed or to write one, which is not asked here, and ends at one whose program
  *  is not here. By
  *  their names, as a filter is given its files in .git/info/attributes too, which git always reads. */
-const unfiltered = async (dir: string) => {
-  const set = (await git(dir, ["config", "--list", "--name-only", "-z"])).flatMap((key) => {
+const unfiltered = async (dir: string, its = {}) => {
+  const set = (await git(dir, ["config", "--list", "--name-only", "-z"], its)).flatMap((key) => {
     const [, filter] = /^(filter\.[^]*)\.[^.]*$/.exec(key) ?? [];
     return filter ? ["clean", "smudge", "process", "required"].map((k) => `${filter}.${k}`) : [];
   });
@@ -184,7 +186,7 @@ const unfiltered = async (dir: string) => {
     [`GIT_CONFIG_KEY_${n}`, Buffer.from(key, "latin1").toString()],
     [`GIT_CONFIG_VALUE_${n}`, key.endsWith("required") ? "false" : ""],
   ]);
-  return Object.fromEntries([...env, ["GIT_CONFIG_COUNT", String(set.length)]]);
+  return { ...its, ...Object.fromEntries([...env, ["GIT_CONFIG_COUNT", String(set.length)]]) };
 };
 const at = (name: string) => Buffer.from(`${ROOT}/${name}`, "latin1").toString();
 
@@ -210,6 +212,7 @@ const listed = async (): Promise<Unit[]> => {
     const worktree = whose ? fs.existsSync(whose) : /(?<!\/modules)\/worktrees\/[^/]+$/.test(to);
     const unit: Unit = { path: name, worktree, git: dot.isDirectory(), ignored: [] };
     found.push(unit);
+    gitdirs.set(name, unit.git ? `${ROOT}/${name}/.git` : Buffer.from(to).toString("latin1"));
     // One its repository no longer has is a worktree still, and is to go: it was removed at the
     // other end, and .git came first.
     if (worktree && !whose) return;
@@ -325,41 +328,22 @@ const plan = async (way: Way, last: boolean, name: string, marked: string[]) => 
   if (last && marked.length) jobs.push({ from: ROOT, only: marked });
   writeJson(`${T}/jobs.json`, jobs);
   const unmade = from.filter((u) => (u.git || u.worktree) && !to.some((t) => t.path === u.path));
+  writeJson(
+    `${T}/unmade.json`,
+    unmade.map((u) => [u.path, gitdirs.get(u.path)]),
+  );
   console.log(jobs.length, gits.length, way === "send" && !last ? unmade.length : 0);
 };
 
-/** Each checkout that was not here, written by git from the .git that came: its files need not come
+/** Each checkout that is new here, written by git from the .git that came: its files need not come
  *  beside its history, which has them. Its own job brings what differs, or all of it if this
- *  fails. (`name`: as kept has it.) */
-const fill = async (name: string) => {
-  const before = units(fs.readFileSync(`${KEPT}${name}`, "latin1"));
-  const had = new Set(before.map((u) => u.path));
-  // (A repository in a folder ignored here is no part of a move.)
-  const stays = before.flatMap((u) =>
-    u.ignored.filter((n) => n.endsWith("/")).map((n) => `${u.path}/${n}`),
-  );
-  const find = [ROOT, "-name", ".git", "-type", "d", "-prune", "-printf", "%P\\0"];
-  const { stdout } = spawnSync("find", find, { encoding: "latin1", maxBuffer: LIST_MOST });
-  const write = async (repo: string, dot: string) => {
-    const trees = [[repo, dot]];
-    if (fs.existsSync(at(`${dot}/worktrees`)))
-      for (const id of fs.readdirSync(at(`${dot}/worktrees`), "latin1")) {
-        const file = at(`${dot}/worktrees/${id}/gitdir`);
-        const its = fs.existsSync(file) ? fs.readFileSync(file, "latin1") : "";
-        const tree = its.replace(/\/\.git\n$/, "").slice(ROOT.length + 1);
-        if (its.startsWith(`${ROOT}/`)) trees.push([tree, `${dot}/worktrees/${id}`]);
-      }
-    for (const [tree, dir] of trees)
-      if (!had.has(tree!))
-        await git(repo, ["-c", "checkout.workers=4", "checkout-index", "-a", "-q"], {
-          ...(await unfiltered(repo)),
-          ...{ GIT_DIR: at(dir!), GIT_WORK_TREE: at(tree!) },
-        });
-  };
-  for (const dot of stdout.split("\0").filter(Boolean)) {
-    const repo = path.dirname(dot);
-    if (!stays.some((n) => `${repo}/`.startsWith(n)))
-      await write(repo, dot).catch((error) => console.error(String(error).slice(0, 500)));
+ *  fails. */
+const fill = async () => {
+  for (const [tree, dir] of JSON.parse(fs.readFileSync(0, "utf8")) as [string, string][]) {
+    const its = { GIT_DIR: Buffer.from(dir, "latin1").toString(), GIT_WORK_TREE: at(tree) };
+    await unfiltered(tree, its)
+      .then((env) => git(tree, ["-c", "checkout.workers=4", "checkout-index", "-a", "-q"], env))
+      .catch((error) => console.error(String(error).slice(0, 500)));
   }
 };
 
@@ -518,7 +502,8 @@ const main = async ([command, ...args]: string[]) => {
     );
   else if (command === "plan")
     await plan(args[0] as Way, args[1] === "last", args[2]!, args.slice(3));
-  else if (command === "fill") await fill(args[0]!);
+  else if (command === "fill") await fill();
+  else if (command === "unmade") process.stdout.write(fs.readFileSync(`${T}/unmade.json`));
   else if (command === "client") await client(args[0] as Way, Number(args[1]));
   else if (command === "stayed") {
     const all = (await listed()).flatMap((u) =>

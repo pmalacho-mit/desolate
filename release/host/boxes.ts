@@ -3,20 +3,27 @@
 // ssh; after that it is reached with a key made for it here, and the host key it had that once,
 // and with nothing else of the person's.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { EXIT, meant, refuse } from "../shared/exit.ts";
 import { readJson, writeJson } from "../shared/json.ts";
 import { isSlug } from "../shared/names.ts";
-import { printableLines } from "../shared/text.ts";
+import { printable, printableLines } from "../shared/text.ts";
+import { because as shown } from "./failures.ts";
 import { paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt } from "./retired.ts";
 import { attachFiltered } from "./vm/attach.ts";
 import { channelsIn } from "./vm/lima.ts";
+import { runStreamed } from "./vm/stream.ts";
 import type { Expect, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
 
 type Out = (line: string) => void;
-type Box = { host: string; port: string; target: string };
+/** `release`: which desolate it was last brought up to. */
+type Box = { host: string; port: string; target: string; release?: string };
+/** `because`, each line of the other end's, or of a file's name, marked as said by another: one that
+ *  begins as desolate's own ("desolate: ", "  fix: ") is not read for it, here or on the card. */
+export const because = (...of: Parameters<typeof shown>) => shown(...of).replaceAll("\n", "\n  | ");
 
 const DIR = path.join(paths.state, "boxes");
 const at = (name: string, file: string) => path.join(DIR, name, file);
@@ -61,6 +68,8 @@ export const boxChannels = () =>
       [
         `Host lima-${name}`,
         ...Object.entries(optionsOf(name)).map(([key, value]) => `  ${key} "${value}"`),
+        // (An editor's page is 30 MB of scripts as its server sends it, a third of that so.)
+        "  Compression yes",
         "",
       ].join("\n"),
     true,
@@ -83,6 +92,82 @@ declare namespace quoted {
  *  so that one started there is made after that (retired.ts). */
 export const DESOLATE = () => `${retiredAt() ? `DESOLATE_RETIRED=${retiredAt()} ` : ""}desolate`;
 
+/** What a box said, a line each, marked as its own; but for each thing its doctor found right. */
+const said = (name: string, out: Out) => (line: string) =>
+  /^\s*(ok\s|$)/.test(line) || out(`  ${name}: ${printable(line, 500)}`);
+/** A command there, its lines shown as they come (few: more is no box of ours), or why it failed. */
+const told = async (name: string, command: string, out: Out, stdinFrom?: string) => {
+  const how = { lines: said(name, out), maxBytes: 1 << 20, stdinFrom };
+  return runStreamed("ssh", [...sshTo(name), command], how);
+};
+
+const inRelease = (dir: string) =>
+  (fs.readdirSync(dir, { recursive: true }) as string[])
+    .filter((file) => !file.startsWith(".git/") && fs.lstatSync(path.join(dir, file)).isFile())
+    .sort();
+const sumOf = (dir: string, named = "") => {
+  const sum = createHash("sha256");
+  for (const file of inRelease(dir))
+    sum.update(named && `${file}\0`).update(fs.readFileSync(path.join(dir, file)));
+  return sum.digest("hex");
+};
+/** This desolate: every file of it. */
+export const releaseSum = () => sumOf(RELEASE_DIR, "named");
+/** What setup.sh installs, as it says it (`cat * | sha256sum`). */
+export const setupSum = () => sumOf(path.join(RELEASE_DIR, "host/box"));
+
+const packed = (name: string) => {
+  const archive = at(name, "release.tar.gz");
+  const did = spawnSync("tar", ["-czf", archive, "--exclude", "./.git", "-C", RELEASE_DIR, "."], {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
+  if (did.status !== 0) refuse(because("desolate was not packed", "tar", `${did.stderr}`), "df -h");
+  return archive;
+};
+
+/** A box's desolate, up: after a restart nothing runs there. (Two asked at once are one's turn.) */
+const UP = `flock ~/.up sh -c 'desolate list >/dev/null 2>&1 || desolate bootstrap'`;
+
+/** The box ready to be asked for a move: its desolate up, and brought up to this Mac's if it is
+ *  not, as desolate's own user there, with no sudo, unless what that installs has changed. The
+ *  workspaces there run on. `lost`: what else there is to do, if it is not reached. */
+export const ready = async (name: string, out: Out, lost = "") => {
+  const [is, box] = [releaseSum(), boxOf(name)];
+  const old = box?.release !== is;
+  if (old) out(`bringing desolate on ${name} up to this Mac's (minutes, if its VMs' base is new)`);
+  const archive = old ? packed(name) : undefined;
+  // (A line that goes leaves half an archive, which is not opened.)
+  const put = `[ "$(cut -d' ' -f3 /usr/local/share/desolate/setup)" = ${setupSum()} ] || exit 9; cat >~/release && tar -tzf ~/release >/dev/null && tar -xzf ~/release -C /srv/desolate/release && rm ~/release && desolate bootstrap`;
+  const did = await told(name, old ? put : UP, out, archive);
+  if (archive) fs.rmSync(archive);
+  if (did.code === 255)
+    refuse(
+      because(`the box ${name} was not reached`, "box", did.stderr),
+      `the same again, once it is${lost}`,
+    );
+  if (old && did.code === 9)
+    refuse(
+      `this desolate sets a box up otherwise than ${name} was, which takes your sudo there`,
+      `desolate box add ${name} ${box!.target}, then the same again`,
+    );
+  if (did.code !== 0)
+    refuse(because(`desolate on ${name} did not come up`, "box", did.stderr), "the same again");
+  if (old) writeJson(at(name, "box.json"), { ...boxOf(name), release: is });
+};
+
+/** What is asked of a workspace whose domain is on a box (move.ts `boxWith`), asked there by the
+ *  same words. */
+export const there = async (name: string, args: string[], out: Out) => {
+  if (args[0] === "exec" || args[0] === "agent") return run(name, args);
+  const starts = args[0] === "start";
+  const did = await told(name, `${starts ? `${UP} && ` : ""}${DESOLATE()} ${quoted(args)}`, out);
+  if (did.code !== 0)
+    refuse(because(`the box ${name}`, "box", did.stderr), "the same again, once that is right");
+  // (So that the dashboard has it at once, and not when it next looks.)
+  if (starts) await (await import("./daemon-client.ts")).boxAnswers(name);
+  return EXIT.ok;
+};
+
 /** The person's own ssh, but with none of their agent or display to use from there. */
 const ALONE = ["-a", "-x"];
 const add = async (name: string, target: string, out: Out) => {
@@ -94,15 +179,7 @@ const add = async (name: string, target: string, out: Out) => {
     spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "desolate", "-f", key]);
   const failed = () => refuse(`${target} was not set up`, `desolate box add ${name} ${target}`);
   out(`sending desolate to ${target}, as you`);
-  const archive = at(name, "release.tar.gz");
-  const packed = spawnSync(
-    "tar",
-    ["-czf", archive, "--exclude", "./.git", "-C", RELEASE_DIR, "."],
-    {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    },
-  );
-  if (packed.status !== 0) failed();
+  const archive = packed(name);
   const file = fs.openSync(archive, "r");
   const unpack =
     "rm -rf ~/desolate-setup && mkdir ~/desolate-setup && tar -xz -C ~/desolate-setup && cat /etc/ssh/ssh_host_ed25519_key.pub";
@@ -118,7 +195,6 @@ const add = async (name: string, target: string, out: Out) => {
   const pub = fs.readFileSync(`${key}.pub`, "utf8").trim();
   const setup = [
     "cd ~/desolate-setup && sudo bash host/box/setup.sh",
-    "sudo tar -c . | sudo -u desolate tar -x -C /srv/desolate/release",
     "sudo -u desolate mkdir -p -m 700 /var/lib/desolate/.ssh",
     `echo 'restrict,pty,port-forwarding ${pub}' | sudo -u desolate tee /var/lib/desolate/.ssh/authorized_keys >/dev/null`,
   ].join(" && ");
@@ -127,8 +203,7 @@ const add = async (name: string, target: string, out: Out) => {
   const told = (word: string) => new RegExp(`^${word} (.+)$`, "m").exec(real)![1]!;
   fs.writeFileSync(at(name, "host"), `box ${hostKey![0]}\n`);
   writeJson(at(name, "box.json"), { host: told("hostname"), port: told("port"), target });
-  out("making its VMs' base, and starting it: some minutes the first time");
-  if ((await run(name, ["bootstrap"])) !== 0) failed();
+  await ready(name, out);
   if (!(await (await import("./daemon-client.ts")).boxAnswers(name)))
     out(
       `! its editors and dev servers will not open in this Mac's browser: what desolate runs on ${name} was not reached through its sshd. If /etc/ssh/sshd_config there has AllowStreamLocalForwarding or DisableForwarding, change that, then the same again`,

@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { releaseSum } from "../../../release/host/boxes.ts";
 import { workspaceVmName } from "../../../release/shared/names.ts";
 import { findChrome, openBrowser } from "../lib/browser.ts";
 import { bootstrap, git, newStack } from "../lib/harness.ts";
@@ -221,7 +222,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       fs.mkdirSync(at, { recursive: true });
       fs.writeFileSync(
         path.join(at, "box.json"),
-        '{"host":"box.invalid","port":"22","target":"x"}',
+        JSON.stringify({ host: "box.invalid", port: "22", target: "x", release: releaseSum() }),
       );
     }
     ok(mac.quiet("clone", "acme/widgets", "--no-domain"));
@@ -292,7 +293,6 @@ describe("T2 a domain goes to a box and comes back", () => {
       ["up", "dev"],
       ["up", "dev", "--name", "w2", "--checkout", "acme/widgets=main"],
       ["exec", "dev/w1", "--", "true"],
-      ["agent", "start", "dev/w1", "--", "true"],
       ["resize", "dev/w1", "--cpus", "2"],
       ["rm", "dev/w1"],
       ["rm", "dev", "--discard"],
@@ -306,7 +306,18 @@ describe("T2 a domain goes to a box and comes back", () => {
         /the domain dev is on the box den\n {2}fix: desolate box run den --/,
       );
     }
-    assert.equal(mac.quiet("list").code, 0, "control: what does not use it still runs");
+    assert.match(ok(mac.quiet("list")), /dev\/w1 {2}on den /, "control: this runs here");
+    // What is asked of its workspace is asked there, by the same words.
+    const where = ["exec", "dev/w1", "--vm", "--", "cat", "/proc/sys/kernel/random/boot_id"];
+    const there = ok(mac.quiet("box", "run", "den", "--", ...where));
+    assert.equal(ok(mac.quiet(...where)), there);
+    assert.equal(mac.quiet("exec", "dev/w1", "--vm", "--", "sh", "-c", "exit 7").code, 7);
+    ok(mac.quiet("stop", "dev/w1"));
+    assert.notEqual(mac.quiet(...where).code, 0, "control: it was stopped there");
+    assert.match(ok(mac.quiet("start", "dev/w1")), /^ {2}den: workspace dev\/w1 is up/m);
+    ok(mac.quiet("domain", "dev", "net", "allow", "away.example.com"));
+    for (const at of [[], ["box", "run", "den", "--"]])
+      assert.match(ok(mac.quiet(...at, "domain", "dev", "net")), /away\.example\.com/);
   });
 
   claim("a line cut anywhere, or a box that lies, leaves the Mac's copy as it was", () => {
@@ -540,17 +551,22 @@ describe("T2 a domain goes to a box and comes back", () => {
       const file = path.join(pack, name.replace(".pack", end));
       fs.copyFileSync(path.join(work, ".git", file), path.join(mirror, file));
     }
-    const has = path.join(ssh, "has");
-    // Of each piece 5 MB go, and the line with them.
-    meddle("piece", `head -c 5000000 | reach "$@" | tee -a '${has}'; exit 255`);
+    const log = path.join(ssh, "pieces");
+    const whole = `echo piece >> '${log}'; reach "$@"; code=$?; touch '${log}.done'; exit $code`;
+    // One piece goes, and then of the others half, and the line with it.
+    meddle(
+      "piece",
+      `mkdir '${log}.one' 2>/dev/null && { ${whole}; }; until [ -e '${log}.done' ]; do sleep 0.1; done; head -c 4000000 | reach "$@"; exit 255`,
+    );
     const failed = send();
     assert.match(failed.stderr, /its history did not all go/);
     assert.match(failed.stderr, /the same again: it goes on/);
-    assert.match(fs.readFileSync(has, "utf8"), /^(0\n)+$/, "control: none of it was there");
-    fs.rmSync(has);
-    meddle("piece", `reach "$@" | tee -a '${has}'; exit \${PIPESTATUS[0]}`);
+    fs.rmSync(log);
+    meddle("piece", whole);
     ok(send());
-    assert.match(fs.readFileSync(has, "utf8"), /^5000000$/m, "what had come was not sent again");
+    const went = fs.readFileSync(log, "utf8").trim().split("\n").length;
+    // (20 MB are three pieces, and the last pass is one more.)
+    assert.equal(went, 3, "the one that had come was not sent again");
     meddle("piece", null);
     const sum = `sha256sum /desolate/mirrors/acme/widgets.git/${pack}/${name} | cut -c1-64`;
     const was = createHash("sha256").update(fs.readFileSync(path.join(mirror, pack, name)));
@@ -614,7 +630,7 @@ describe("T2 a domain goes to a box and comes back", () => {
       fs.renameSync(boxes!, aside!);
       await gone(SEND);
       await shows('[aria-label="workspace name"]');
-      await gone("[data-move], [data-move-form], [data-there], [data-away]");
+      await gone("[data-move], [data-move-form], [data-away]");
       fs.renameSync(aside!, boxes!);
       await shows(SEND);
       for (const [kind, args] of [
@@ -669,12 +685,8 @@ describe("T2 a domain goes to a box and comes back", () => {
       await shows(DOING, 1);
       hold(false);
       await shows("[data-move=away]");
-      // What would be refused here is not offered; what works there is said, and works.
-      await gone('[data-action], [data-delete], [data-resize], [aria-label="workspace name"]');
-      const there = /desolate (box run den -- exec dev\/w1 -- bash)/.exec(
-        await words("[data-there]"),
-      );
-      ok(mac.quiet(...(there?.[1] ?? "").split(" ")));
+      // What would be refused here is not offered.
+      await gone('[data-delete], [data-resize], [aria-label="workspace name"]');
       onBox(`cat ${REPO}/page.txt; echo back > ${REPO}/page.txt`);
       await page.click(`${CARD} [data-bring]`);
       assert.match(await words("[data-move-form] .warnbox"), /workspaces there stop/);

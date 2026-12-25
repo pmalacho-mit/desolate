@@ -488,7 +488,7 @@ export const saidThere = (is: ReturnType<typeof whereabouts>, box: string, at: s
     ? `it runs on the box ${box}`
     : is === "unreached" || is === "asked"
       ? `it is on the box ${box}, which ${is === "asked" ? "has not answered yet" : "does not answer"}`
-      : `it is on the box ${box}, ${is === "off" ? `where desolate is not running (it was restarted?): desolate box run ${box} -- bootstrap, then` : "where it is stopped:"} desolate box run ${box} -- start ${at}`;
+      : `it is on the box ${box}, ${is === "off" ? "where desolate is not running (it was restarted?)" : "where it is stopped"}: desolate start ${at}`;
 
 /** A page's request that throws is that request's 500, logged: never the daemon's end (it
  *  carries every workspace's editor, ports and link). */
@@ -3559,6 +3559,9 @@ const serving = async () => {
             30_000,
           );
           if (![...entries.values()].some((e) => e.box === box)) boxes.release(String(box));
+          // (Something was just started there: those not heard from are asked again now.)
+          followedBoxes = "[]";
+          void followBoxes().catch(() => {});
           reply = { ok: said !== null };
         } else if (request.op === "editor") {
           // Whether this daemon holds its port, on both loopback addresses: cheap, for the

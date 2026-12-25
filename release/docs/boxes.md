@@ -8,18 +8,23 @@ key, so commit there, and offer the branch here once the domain is home.
 ```bash
 desolate box add den you@192.168.1.20            # once: sets the machine up, over your own ssh
 desolate domain acme send --to den --stop        # its workspaces are stopped here, and start there
-desolate box run den -- exec acme/w1 -- claude --continue   # the box's own desolate, on this terminal
+desolate exec acme/w1 -- claude --continue        # runs there, on this terminal
 desolate domain acme bring --stop                # back, with what was done there
 ```
 
 `box add` needs Ubuntu 24.04 or newer on x86_64, with KVM, and your sudo there (it asks for
 your password in your own terminal). After that the Mac reaches the box with a key of its own.
-Run it again after you update desolate on the Mac: both ends must be of one version.
+Both ends must be of one version: after you update desolate on the Mac, the next `send` or `bring`
+brings the box's up to it, and says when that needs `box add` once more (your sudo there).
+
+**`exec`, `agent`, `start`, `stop` and `domain acme net` are the same words as at home**: for a
+domain that is on a box they run there. What else would use it is refused, and says where it is.
+`desolate box run den -- ...` gives the box's own desolate any command.
 
 Once there is a box, the **dashboard** does the last two as well: a domain's card has
 **Send to den...**, which says what goes, what stays and what is stopped before you press Send; how
-far a move is, one begun in a terminal too; where the domain is and the command that works there;
-and **Bring back...**. A move that stopped says why on the card, and the button there goes on with
+far a move is, one begun in a terminal too; where the domain is, with **Start** and **Stop** for its
+workspaces there; and **Bring back...**. A move that stopped says why on the card, and the button there goes on with
 it. Adding a box, changing what goes along, marking a secret and `--without-box` are for your
 terminal alone: a workspace's data passes through the dashboard, so it may not ask for those.
 
@@ -33,8 +38,8 @@ the workspace's row of the card, and with `desolate ports` and `desolate editor 
 the box is open on its network for it: the Mac reaches them over its one ssh connection, which it
 holds while a domain is there. When the line goes, the pages stop and come back with it, by
 themselves. A server that speaks first and names nobody (a database) is reached on the Mac at its
-port only while no workspace on the Mac has that port. Until `desolate box run den -- start acme/w1`
-has run there, there is no editor. If the box's sshd forbids it (`AllowStreamLocalForwarding` or
+port only while no workspace on the Mac has that port. Until
+`desolate start acme/w1` has started it there, there is no editor. If the box's sshd forbids it (`AllowStreamLocalForwarding` or
 `DisableForwarding`), `box add` says so, and only this does not work. A box set up before this
 needs `box add` once more.
 
@@ -50,9 +55,8 @@ it replaced stays in `repos.before` until the next `send`. What is left on the b
 its disk: `desolate rm acme/w1`, then `desolate rm acme --discard`, there.
 
 **If the box restarts**, nothing on it starts again by itself: its workspaces, and the agents in
-them, stay stopped, with their files as they were. The dashboard and `desolate ports` say so, with
-the two commands for a terminal on your Mac: `desolate box run den -- bootstrap`, then `desolate box
-run den -- start acme/w1` for each workspace. While the box does not answer at all, they say that
+them, stay stopped, with their files as they were. The dashboard and `desolate ports` say so.
+**Start** on the dashboard, or `desolate start acme/w1`, starts desolate there too. While the box does not answer at all, they say that
 instead: it may only be the line, and the work there may be going on.
 
 **If the box is lost**, `desolate domain acme bring --without-box` gives you this Mac's copy again

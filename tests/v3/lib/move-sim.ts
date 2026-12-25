@@ -70,11 +70,11 @@ const vms = {
     records((r) => delete r.vms[name]);
   },
   spawn: (name: string, argv: string[]) => inVm(name, argv, name === ROOT_VM),
-  exec: async (name: string, argv: string[], options: { root?: boolean } = {}) => {
+  exec: async (name: string, argv: string[], options: { root?: boolean; input?: string } = {}) => {
     if (argv.join().includes("drop_caches")) return { code: 0, stdout: "", stderr: "" };
     while (process.env.SLOW && argv.includes("stayed") && !fs.existsSync(dying)) await waits(20);
-    const child = inVm(name, argv, options.root ?? false);
-    child.stdin.end();
+    const child = inVm(name, argv, options.root ?? name === ROOT_VM);
+    child.stdin.end(options.input ?? "");
     let [stdout, stderr] = ["", ""];
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
@@ -158,6 +158,7 @@ const main = async () => {
   const [verb, ...rest] = process.argv.slice(2);
   const say = (line: string) => console.log(line);
   try {
+    if (verb === "list") return process.exit();
     if (verb === "box-end") await (await move()).boxEnd(rest, say);
     else if (verb === "start") await start(rest[0]!, say);
     else if (verb === "running") await (rest[1] === "yes" ? vms.start : vms.stop)(rest[0]!);

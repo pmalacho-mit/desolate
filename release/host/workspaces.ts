@@ -42,7 +42,7 @@ import {
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
-import { forgetMoves, namesOf, refuseAway } from "./move.ts";
+import { boxWith, forgetMoves, namesOf, refuseAway } from "./move.ts";
 import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
@@ -1117,6 +1117,8 @@ export const list = async (out: Out, json: boolean, only?: string) => {
     // Its environment, while it is built for its first workspace (templates.ts): planned
     // as a workspace named "template" meanwhile, and not one.
     building: d.workspaces.some((w) => w.workspace === "template"),
+    // The box it is on (move.ts), where its workspaces are, whatever is said of those here.
+    ...((box) => box && { box })(boxWith(d.slug)),
     workspaces: d.workspaces
       .filter((w) => w.workspace !== "template")
       .map((w) => ({
@@ -1161,7 +1163,7 @@ export const list = async (out: Out, json: boolean, only?: string) => {
     else if (d.workspaces.length === 0) out(`  (no workspaces: desolate up ${d.domain})`);
     for (const w of d.workspaces)
       out(
-        `  ${d.domain}/${w.workspace}  ${w.status}${w.isolated ? "" : "  [not isolated]"}  ${w.checkouts.map((c) => `${c.repo}@${c.now}`).join(", ")}${w.size ? `  (${w.size.cpus} CPU, ${Math.round(w.size.memoryMiB / 1024)} GiB)` : ""}  ${w.startedBy ? `started by ${w.startedBy}${w.outlived ? " (removed since: this one outlived it)" : ""}` : "started by you"}`,
+        `  ${d.domain}/${w.workspace}  ${d.box ? `on ${d.box}` : w.status}${w.isolated ? "" : "  [not isolated]"}  ${w.checkouts.map((c) => `${c.repo}@${c.now}`).join(", ")}${w.size ? `  (${w.size.cpus} CPU, ${Math.round(w.size.memoryMiB / 1024)} GiB)` : ""}  ${w.startedBy ? `started by ${w.startedBy}${w.outlived ? " (removed since: this one outlived it)" : ""}` : "started by you"}`,
       );
   }
 };

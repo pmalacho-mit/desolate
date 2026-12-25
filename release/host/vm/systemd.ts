@@ -9,7 +9,6 @@
 // (`create`). desolate reads nothing of a VM's but its out/, where no link is followed
 // (host/box/ready.sh); whether it runs is systemd's word, never Lima's files.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { refuse } from "../../shared/exit.ts";
@@ -18,9 +17,10 @@ import { withLock } from "../../shared/lock.ts";
 import { isSlug, repoId, rootVmName } from "../../shared/names.ts";
 import { ended, run, sleep, started } from "../../shared/run.ts";
 import { valueOf } from "../../shared/settings.ts";
+import { setupSum } from "../boxes.ts";
 import { because } from "../failures.ts";
 import { imageFingerprint } from "../image.ts";
-import { guest, INSTANCE, paths, RELEASE_DIR } from "../paths.ts";
+import { guest, INSTANCE, paths } from "../paths.ts";
 import { attachFiltered } from "./attach.ts";
 import {
   BASE_DISK_GIB,
@@ -41,7 +41,6 @@ const S = "/srv/desolate";
 /** desolate's views of what is in S: its domains and clones as its own files, and the VMs'
  *  folders with no link followed. */
 const MINE = "/run/desolate/mine";
-const BOX = path.join(RELEASE_DIR, "host", "box");
 /** The setup, as a person runs it: never the box's copy, which desolate's user can write. */
 const SETUP = "sudo bash host/box/setup.sh, from a copy of desolate's release that is yours";
 const BASE = `dsl-${INSTANCE}-base`;
@@ -302,14 +301,11 @@ export const systemdBackend = (): Backend => {
       const add = (name: string, wrong: string | null | undefined, ok: string, fix = SETUP) =>
         checks.push({ name, ok: !wrong, detail: wrong || ok, fix });
       const [D, V, setup] = (readText("/usr/local/share/desolate/setup") ?? "").trim().split(" ");
-      const ours = createHash("sha256");
-      for (const file of fs.readdirSync(BOX).sort())
-        ours.update(fs.readFileSync(path.join(BOX, file)));
       add(
         "this machine is set up for desolate's VMs",
         !setup
           ? "it was not"
-          : setup !== ours.digest("hex")
+          : setup !== setupSum()
             ? "what is installed is not what this desolate would install"
             : null,
         `${D} domains, ${V} VMs of each`,

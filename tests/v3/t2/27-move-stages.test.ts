@@ -11,15 +11,11 @@ const INSIDE = process.env.MOVE_ENDS === "1";
 if (!INSIDE)
   it("T2 whose a domain is as it moves, between two ends in a container", () => {
     const at = (dir: string) => path.resolve(import.meta.dirname, dir);
-    const mounts = [
-      "-v",
-      `${at("../../../release")}:/desolate/release:ro`,
-      "-v",
-      `${at("..")}:/h:ro`,
-    ];
-    // (As the user whose the files are: root may open what is shut to all.)
+    const mounts = ["-v", `${at("../../../release")}:/release:ro`, "-v", `${at("..")}:/h:ro`];
+    // (As the user whose the files are: root may open what is shut to all. Its code is a copy: a box
+    // is brought up to each change of it, and one made as this runs is no part of the test.)
     const run = `useradd -m desolate 2>/dev/null; echo 'ALL ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/t
-      mkdir -p /workspaces /desolate/cache /desolate/mirrors /ends; chown desolate /ends
+      cp -r /release /desolate/release; mkdir -p /workspaces /desolate/cache /desolate/mirrors /ends; chown desolate /ends
       exec setpriv --reuid=desolate --regid=desolate --clear-groups env HOME=/ends MOVE_ENDS=1 node --disable-warning=ExperimentalWarning --test /h/t2/27-move-stages.test.ts`;
     const did = spawnSync(
       "docker",
@@ -94,7 +90,8 @@ const kept = (name: string, back = false) => {
 };
 
 describe("T2 whose a domain is", { skip: !INSIDE }, () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    const { releaseSum } = await import("/desolate/release/host/boxes.ts" as string);
     const root = { root: { status: "running", labels: {}, shares: {} as Record<string, string> } };
     const ends = (end: string) => ({
       domains: {},
@@ -106,8 +103,11 @@ describe("T2 whose a domain is", { skip: !INSIDE }, () => {
       fs.writeFileSync(`${end}/records.json`, JSON.stringify(ends(end)));
     }
     fs.mkdirSync(`${MAC}/state/boxes/den`, { recursive: true });
-    fs.writeFileSync(`${MAC}/state/boxes/den/box.json`, '{"host":"x","port":"22","target":"x"}');
-    fs.mkdirSync(`${MAC}/mirrors/acme/web.git`, { recursive: true });
+    fs.writeFileSync(
+      `${MAC}/state/boxes/den/box.json`,
+      JSON.stringify({ host: "x", port: "22", target: "x", release: releaseSum() }),
+    );
+    fs.mkdirSync(`${MAC}/mirrors/acme/web.git/objects`, { recursive: true });
     fs.mkdirSync(`${MAC}/domains/acme/repos/acme/web`, { recursive: true });
     fs.mkdirSync(`${MAC}/domains/acme/cache/carried`, { recursive: true });
     const checkouts = [{ repo: "acme/web", kind: "main" }];
@@ -123,7 +123,7 @@ describe("T2 whose a domain is", { skip: !INSIDE }, () => {
       `#!/bin/bash
 case " $* " in *" -Nf "*|*" -O exit "*) exit 0 ;; esac
 for last; do :; done
-op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last"); echo "$op" >>/ends/asked
+op=$(sed -n "s/^desolate box-end '\\([a-z]*\\)'.*/\\1/p" <<<"$last"); [ -z "$op" ] || echo "$op" >>/ends/asked
 reach() { DESOLATE_HOME=${BOX} bash -c "$last"; }
 [ ! -e /ends/lost ] || exit 255
 [ ! -e /ends/instead-$op ] || . /ends/instead-$op
@@ -148,6 +148,8 @@ reach
     const steps = {
       send: [
         "open 1",
+        "has 1",
+        "piece 1",
         "mirrors 1",
         "adopt 1",
         "list 1",
@@ -383,7 +385,7 @@ reach
     const { code, said } = send();
     assert.notEqual(code, 0);
     assert.match(said, /acme\/w1 did not start: no room for it/);
-    assert.match(said, /fix: desolate box run den -- start acme\/<workspace>/);
+    assert.match(said, /fix: desolate start acme\/<workspace>/);
     fs.rmSync(`${BOX}/no-start`);
     ok(run(BOX, "start acme/w1"));
     assert.ok(!holds(MAC));
