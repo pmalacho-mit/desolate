@@ -188,6 +188,16 @@ const numberOf = (domain: string): string | null => {
 const domainsHere = () =>
   (fs.existsSync(paths.domains) ? fs.readdirSync(paths.domains) : []).filter(numberOf);
 
+/** What a place holds of its domain, gone. */
+const empty = (n: string) => {
+  for (const folder of ["repos", "outbox", "inbox", "cache", "mirrors", "root"])
+    emptied(`${MINE}/domains/${n}/${folder}`);
+};
+const emptied = (folder: string) => {
+  for (const entry of fs.readdirSync(folder))
+    fs.rmSync(path.join(folder, entry), { recursive: true, force: true });
+};
+
 /** One change of the places at a time, on this machine. */
 const placing = <T>(step: () => Promise<T> | T) =>
   withLock(path.join(paths.state, "places.lock"), async () => step());
@@ -578,10 +588,12 @@ export const systemdBackend = (): Backend => {
         const n = numberOf(domain);
         if (!n) return;
         await show("off", [domain]);
-        for (const folder of ["repos", "outbox", "inbox", "cache", "mirrors", "root"])
-          for (const entry of fs.readdirSync(`${MINE}/domains/${n}/${folder}`))
-            fs.rmSync(`${MINE}/domains/${n}/${folder}/${entry}`, { recursive: true, force: true });
+        empty(n);
         fs.unlinkSync(paths.domain(domain));
+      },
+      clear() {
+        fs.readdirSync(`${MINE}/domains`).forEach(empty);
+        emptied(`${MINE}/clones`);
       },
     },
   };

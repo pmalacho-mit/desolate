@@ -941,6 +941,7 @@ export const destroy = async (options: { all: boolean }, out: Out): Promise<stri
     await b.destroy(vm.name);
   }
   if (options.all) {
+    b.places?.clear();
     fs.rmSync(paths.home, { recursive: true, force: true });
     out(`  - ${paths.home}`);
   } else {

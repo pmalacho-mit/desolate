@@ -647,7 +647,7 @@ def step_leave():
         shutil.move("/root/desolate.conf", "/etc/needrestart/conf.d/desolate.conf")
     with part("destroy"):
         code, out = desolate("destroy", "--all")
-        left = run(f"find {S}/vm -mindepth 3 ! -name emptied; ls -A {HOME}; ps -eo user:20,args | grep -E '^(dsl-|desolate )' | head")[1]
+        left = run(f"find {S}/vm -mindepth 3 ! -name emptied; find {S}/files/domains -mindepth 3 | head; find {S}/files/clones -mindepth 1 | head; ls -A {HOME}; ps -eo user:20,args | grep -E '^(dsl-|desolate )' | head")[1]
         works("destroy", code == 0 and not re.search(r"dsl-|^/srv", left, re.M), last(out, 300) + left)
 
 
