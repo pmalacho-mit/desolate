@@ -554,10 +554,11 @@ describe("T2 a domain goes to a box and comes back", () => {
     }
     const log = path.join(ssh, "pieces");
     const whole = `echo piece >> '${log}'; reach "$@"; code=$?; touch '${log}.done'; exit $code`;
-    // One piece goes, and then of the others half, and the line with it.
+    // One piece goes, and then of the others a part, and the line with it. (Less than the last
+    // piece, which is 3 MB: that came whole, and was rightly not sent again.)
     meddle(
       "piece",
-      `mkdir '${log}.one' 2>/dev/null && { ${whole}; }; until [ -e '${log}.done' ]; do sleep 0.1; done; head -c 4000000 | reach "$@"; exit 255`,
+      `mkdir '${log}.one' 2>/dev/null && { ${whole}; }; until [ -e '${log}.done' ]; do sleep 0.1; done; head -c 1000000 | reach "$@"; exit 255`,
     );
     const failed = send();
     assert.match(failed.stderr, /its history did not all go/);
