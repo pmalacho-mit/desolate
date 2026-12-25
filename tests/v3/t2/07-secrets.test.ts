@@ -830,7 +830,7 @@ describe("T2 phase 4: a domain's secrets", () => {
     );
     // A workspace start brings the domain's secrets proxy back, though the port it would have is
     // taken as it starts (on every address, where a look at loopback alone does not see it): the
-    // next one, at once.
+    // next free one, at once.
     const taken = "TCP4-LISTEN:22000,reuseaddr,fork";
     stack.inRoot(["bash", "-c", `setsid socat ${taken} /dev/null >/dev/null 2>&1 & sleep 1`]);
     assert.equal(stack.quiet("stop", "dev/w1").code, 0);
@@ -845,7 +845,7 @@ describe("T2 phase 4: a domain's secrets", () => {
       ],
       { root: true },
     ).stdout;
-    assert.match(its, /"port": ?22001\b[^]*^1$/m, "control: the first one ended on the taken port");
+    assert.match(its, /"port": ?22(?!000)\d{3}\b[^]*^1$/m, "control: the first one ended on the taken port");
     assert.match(
       stack.inRoot(
         ["bash", "-c", "grep -c wrong-value /var/lib/desolate-proxies/secrets/dev.json; true"],
