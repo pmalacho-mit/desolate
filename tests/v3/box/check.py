@@ -249,7 +249,7 @@ def step_start():
 def seed(repo, files):
     """A made-up repository's mirror, where a domain's place has them; as desolate's user."""
     src = f"/var/tmp/seed/{repo}"
-    run(f"rm -rf {src}; mkdir -p {src}; chown -R {D}: /var/tmp/seed")
+    run(f"rm -rf {src} {src}.git; mkdir -p {src}; chown -R {D}: /var/tmp/seed")
     for name, text in files.items():
         write(f"{src}/{name}", text, owner=D)
     run(f"chown -R {D}: {src}")
