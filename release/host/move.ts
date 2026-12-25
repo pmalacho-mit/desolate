@@ -449,10 +449,11 @@ const reach = (box: string, domain: string, out: Out) => {
   const ssh = sshTo(box, undefined, `c-${moverVm(domain).slice(-9)}`);
   // In the background, with none of our pipes: it would hold them open after us.
   spawnSync("ssh", ["-MNf", ...ssh], { stdio: "ignore" });
-  const line = (op: string, domain: string) =>
-    `${DESOLATE()} box-end ${quoted([op, domain, version()])}`;
+  const line = (op: string, domain: string, ...more: string[]) =>
+    `${DESOLATE()} box-end ${quoted([op, domain, version(), ...more])}`;
   return {
-    start: (op: string, domain: string) => started("ssh", [...ssh, line(op, domain)], {}),
+    start: (op: string, domain: string, ...more: string[]) =>
+      started("ssh", [...ssh, line(op, domain, ...more)], {}),
     /** One step there, its lines shown; `fine`, exit codes that are answers. */
     ask: async (
       op: string,
@@ -487,6 +488,11 @@ const reach = (box: string, domain: string, out: Out) => {
 };
 type Reach = ReturnType<typeof reach>;
 
+/** A history's packs as large as this go each by itself, on from what the box has of it: one of
+ *  300 MB takes ten minutes on a hotel's line, and began anew each time the line went. */
+const LARGE = "8388608c";
+const PACK = /^[\w.-]+\/[\w.-]+\.git\/objects\/pack\/pack-[0-9a-f]+\.[a-z]+$/;
+
 /** The mirrors, from this root VM to the box's: all but the objects, and the objects made since
  *  each one's `since`. One way: what holds the keys here reads nothing of a box. */
 const mirrors = async (
@@ -494,15 +500,58 @@ const mirrors = async (
   domain: string,
   repos: string[],
   since: (repo: string) => number,
+  out: Out,
 ) => {
-  const pack = `cd ${guest.mirrors} && while [ $# -gt 0 ]; do find "$2" \\( ! -path '*/objects/*' -o -type f -newerct "@$1" \\) -print0 || exit; shift 2; done | tar -c --no-recursion --null -T -`;
   const each = repos.flatMap((repo) => [`${since(repo)}`, `${repo}.git`]);
-  const from = backend().spawn(ROOT_VM, ["bash", "-o", "pipefail", "-c", pack, "_", ...each]);
-  const to = box.start("mirrors", domain);
-  const ended = new Promise((done) => from.on("close", done));
-  const { code, said } = await joined(to, from, false);
-  if (code !== 0 || (await ended) !== 0)
+  /** What goes, by find in each mirror: `what` of it, then `then`. */
+  const found = (what: string, then: string) => {
+    const find = `find "$2" \\( ! -path '*/objects/*' -o -type f -newerct "@$1" \\) ${what}`;
+    const script = `cd ${guest.mirrors} && while [ $# -gt 0 ]; do ${find} || exit; shift 2; done${then}`;
+    return ["bash", "-o", "pipefail", "-c", script, "_", ...each];
+  };
+  const large = `-name 'pack-*' -size +${LARGE}`;
+  const sizes = found(
+    "-type f -printf '%s %p\\n'",
+    ` | awk '{ s += $1 } $1 > ${parseInt(LARGE)} && $2 ~ /\\/pack-[^\\/]*$/; END { print s + 0 }'`,
+  );
+  const lines = (await backend().exec(ROOT_VM, sizes)).stdout.trim().split("\n");
+  const all = Number(lines.pop());
+  const meter = { bytes: 0 };
+  const beat = setInterval(
+    () => out(`  ... its history, ${formatBytes(meter.bytes)} of ${formatBytes(all)}`),
+    15_000,
+  );
+  const lost = (said: string) =>
     refuse(because("the mirrors did not go", "move", said), "the same again: it goes on");
+  const went = async (to: ChildProcess, argv: string[]) => {
+    const from = backend().spawn(ROOT_VM, argv);
+    const ended = new Promise((done) => from.on("close", done));
+    const { code, said } = await joined(to, from, false, meter);
+    if (code !== 0 || (await ended) !== 0) lost(said);
+  };
+  try {
+    for (const line of lines) {
+      const [size, name] = [Number(line.split(" ")[0]), line.slice(line.indexOf(" ") + 1)];
+      const to = box.start("pack", domain, name, `${size}`);
+      // How much of it the box has: a number, or nothing goes.
+      let said = "";
+      to.stderr!.on("data", (chunk: Buffer) => (said = `${said}${chunk}`.slice(-20_000)));
+      const has = await new Promise<number>((done) => {
+        to.stdout!.once("data", (chunk) => done(Number(String(chunk))));
+        to.once("close", () => done(NaN));
+      });
+      if (!Number.isInteger(has) || has < 0 || has > size) lost(said);
+      meter.bytes += has;
+      if (has === size) to.stdin!.end();
+      else await went(to, ["tail", "-c", `+${has + 1}`, `${guest.mirrors}/${name}`]);
+    }
+    await went(
+      box.start("mirrors", domain),
+      found(`! \\( ${large} \\) -print0`, " | tar -c --no-recursion --null -T -"),
+    );
+  } finally {
+    clearInterval(beat);
+  }
 };
 
 const send = async (domain: string, to: string, stop: boolean, out: Out) => {
@@ -524,7 +573,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     const has = await box.ask("open", domain, { title: shown.title, since, to }, [3]);
     // (One that was not in the last send is new to the box, however old its objects are.)
     const sent = has === 3 ? [] : (was.repos ?? []);
-    await mirrors(box, domain, shown.repos, (repo) => (sent.includes(repo) ? since : 0));
+    await mirrors(box, domain, shown.repos, (repo) => (sent.includes(repo) ? since : 0), out);
     const [here] = await Promise.all([openMover(domain), box.ask("adopt", domain, shown.repos)]);
     const there: Start = (argv) => box.start(argv === SERVER ? "server" : "list", domain);
     // (What stayed is looked at beside the first pass: sizes take a while.)
@@ -538,7 +587,7 @@ const send = async (domain: string, to: string, stop: boolean, out: Out) => {
     await collect(domain, (await running(domain, true, again)).ran, of("carried"));
     const first = at;
     at = Math.floor(Date.now() / 1000);
-    await mirrors(box, domain, shown.repos, () => first);
+    await mirrors(box, domain, shown.repos, () => first, out);
     await pass(here, there, "send", true, of("marked"), out);
     const now = { stayed: printableLines((await stayed).stdout.trim()), repos: shown.repos };
     await alone(domain, again);
@@ -771,7 +820,7 @@ export const moveCommand = async (
 };
 
 /** The box's end of the above: one step of a move, asked by the Mac over its ssh. */
-export const boxEnd = async ([op, domain = "", asked]: string[], out: Out) => {
+export const boxEnd = async ([op, domain = "", asked, ...more]: string[], out: Out) => {
   if (!isSlug(domain)) refuse("which domain?", "send it from the Mac", EXIT.usage);
   if (asked !== version())
     refuse("this box's desolate is not the Mac's", "desolate box add, again, on the Mac");
@@ -790,14 +839,25 @@ export const boxEnd = async ([op, domain = "", asked]: string[], out: Out) => {
   const all = (await rootctl("domain.list", {}, { quiet: true })).domains;
   const known = all.find((d) => d.slug === domain);
   if (!known && op !== "open") refuse(`there is no domain ${domain} here`, "send it from the Mac");
+  // (On a box each domain's mirrors are in its numbered place, which its name leads to.)
+  const into = () =>
+    b.places
+      ? `/desolate/places/${path.basename(fs.readlinkSync(paths.domain(domain)))}/mirrors`
+      : guest.mirrors;
+  if (op === "pack") {
+    const [name = "", size = ""] = more;
+    if (!PACK.test(name) || !/^\d+$/.test(size)) refuse("which pack?", "send it from the Mac");
+    // How much of it is here is said first; the rest comes, and it has its name once whole. (More
+    // than all of it is two connections' at once: none of that is kept.)
+    const take =
+      'of() { stat -c %s "$1" 2>/dev/null || echo 0; }; [ "$(of "$1")" != "$2" ] || { echo "$2"; exit; }; p=$1.part; mkdir -p "${1%/*}" && touch "$p" && { [ "$(of "$p")" -le "$2" ] || : >"$p"; } && of "$p" && cat >>"$p" && [ "$(of "$p")" = "$2" ] && mv "$p" "$1"';
+    return through(b.spawn(ROOT_VM, ["bash", "-c", take, "_", `${into()}/${name}`, size]));
+  }
   if (op === "mirrors") {
-    // (On a box each domain's mirrors are in its numbered place, which its name leads to.)
-    const place = b.places && path.basename(fs.readlinkSync(paths.domain(domain)));
-    const into = place ? `/desolate/places/${place}/mirrors` : guest.mirrors;
     // The refs it had go first: one deleted since would stay.
     const unpack =
       'mkdir -p "$1" && cd "$1" && for r in "${@:2}"; do rm -rf "$r.git/refs" "$r.git/packed-refs"; done && tar -x';
-    return through(b.spawn(ROOT_VM, ["bash", "-c", unpack, "_", into, ...(known?.repos ?? [])]));
+    return through(b.spawn(ROOT_VM, ["bash", "-c", unpack, "_", into(), ...(known?.repos ?? [])]));
   }
   let text = "";
   for await (const chunk of process.stdin) text += chunk;

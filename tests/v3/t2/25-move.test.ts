@@ -4,7 +4,7 @@
 // `desolate box add`, and the stand-in only stands between (.github/workflows/linux-box.yml).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -519,6 +519,37 @@ describe("T2 a domain goes to a box and comes back", () => {
     heard = beside("open", "true");
     ok(send());
     assert.equal(heard(), "", "control: undisturbed, it goes");
+    ok(bring());
+    ok(mac.quiet("start", "dev/w1"));
+  });
+
+  claim("a line cut on the way there, in a large pack: the next send goes on in it", () => {
+    const [mirror, pack] = [path.join(mac.home, "mirrors/acme/widgets.git"), "objects/pack"];
+    const work = fs.mkdtempSync(path.join(mac.work, "heavy-"));
+    git(work, "init", "--quiet");
+    fs.writeFileSync(path.join(work, "heavy.bin"), randomBytes(20_000_000));
+    git(work, "add", "-A");
+    git(work, "commit", "--quiet", "-m", "heavy");
+    git(work, "repack", "-q", "-a", "-d");
+    const name = fs.readdirSync(path.join(work, ".git", pack)).find((n) => n.endsWith(".pack"))!;
+    for (const end of [".idx", ".pack"]) {
+      const file = path.join(pack, name.replace(".pack", end));
+      fs.copyFileSync(path.join(work, ".git", file), path.join(mirror, file));
+    }
+    const has = path.join(ssh, "has");
+    // 12 MB of it go, and the line with them.
+    meddle("pack", `head -c 12000000 | reach "$@" >'${has}'; exit 255`);
+    const failed = send();
+    assert.match(failed.stderr, /the mirrors did not go/);
+    assert.match(failed.stderr, /the same again: it goes on/);
+    assert.equal(fs.readFileSync(has, "utf8"), "0\n");
+    meddle("pack", `reach "$@" | tee '${has}'; exit \${PIPESTATUS[0]}`);
+    ok(send());
+    assert.equal(fs.readFileSync(has, "utf8"), "12000000\n", "what had come was not sent again");
+    meddle("pack", null);
+    const sum = `sha256sum /desolate/mirrors/acme/widgets.git/${pack}/${name} | cut -c1-64`;
+    const was = createHash("sha256").update(fs.readFileSync(path.join(mirror, pack, name)));
+    assert.equal(onBox(sum, true).trim(), was.digest("hex"));
     ok(bring());
     ok(mac.quiet("start", "dev/w1"));
   });
