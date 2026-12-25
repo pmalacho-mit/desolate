@@ -845,7 +845,11 @@ describe("T2 phase 4: a domain's secrets", () => {
       ],
       { root: true },
     ).stdout;
-    assert.match(its, /"port": ?22(?!000)\d{3}\b[^]*^1$/m, "control: the first one ended on the taken port");
+    assert.match(
+      its,
+      /"port": ?22(?!000)\d{3}\b[^]*^1$/m,
+      "control: the first one ended on the taken port",
+    );
     assert.match(
       stack.inRoot(
         ["bash", "-c", "grep -c wrong-value /var/lib/desolate-proxies/secrets/dev.json; true"],
