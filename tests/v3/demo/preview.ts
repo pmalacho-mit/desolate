@@ -61,7 +61,10 @@ const MOVES: Record<string, object> = {
   here: { ...HOME, carry: [...CARRY, "~/notes", "secret:STRIPE_KEY"] },
   sending: { ...HOME, doing: "being sent to den", step: "... 12 of 40 parts, 1.2 GiB" },
   terminal: { ...HOME, doing: "being moved" },
-  away: SENT,
+  away: { ...SENT, there: "running" },
+  stopped: { ...SENT, there: "stopped" },
+  off: { ...SENT, there: "off" },
+  unreached: { ...SENT, there: "unreached" },
   going: { ...SENT, stage: "going" },
   back: { ...SENT, stage: "back" },
   failed: { ...HOME, failed: LINE_WENT },
@@ -76,7 +79,15 @@ const state = () => {
   const domains = now.domains.map((d: object, i: number) => ({ ...d, move: moves(i) }));
   // (On a box, none of its workspaces runs here.)
   if (move && "at" in move && move.at)
-    for (const w of domains[0].workspaces) w.host = { ...w.host, status: "stopped", ports: [] };
+    for (const w of domains[0].workspaces) {
+      w.host = {
+        ...w.host,
+        status: "stopped",
+        ports: [],
+        there: "there" in move ? move.there : undefined,
+      };
+      if (w.host.there !== "running") delete w.host.editor;
+    }
   return { ...now, boxes, domains };
 };
 

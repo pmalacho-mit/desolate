@@ -317,7 +317,9 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       await sleep(3000);
       assert.doesNotMatch(await get(url), /from there/, "control: it is away");
       assert.match(await get(urlOf("here/w1")), /from home/);
-      assert.match(ok(mac.quiet("ports")), /den, where it is not running, or which has not/);
+      await until("it is said not to answer", () =>
+        /den, which does not answer/.test(ok(mac.quiet("ports"))),
+      );
       const refused = mac.quiet("editor", "dev/w1");
       assert.equal(refused.code, 75, refused.stdout);
       assert.match(refused.stderr, /the domain dev is on the box den/);
@@ -503,6 +505,44 @@ describe("T2 a box's editor and dev servers, in this machine's browser", () => {
       ok(mac.quiet("start", "here/w1"));
       ok(mac.quiet("exec", "here/w1", ...SERVE("home", DEV)));
       await until("here again", async () => /from home/.test(await get(urlOf("here/w1"))));
+    },
+  );
+
+  it(
+    "a box that restarted is said to have, with what starts it again; a workspace only stopped there is not",
+    { skip: !!REAL },
+    async () => {
+      const page = await browser!.tab(JSON.parse(ok(mac.quiet("ui", "--json"))).dashboard);
+      const card = `(document.querySelector('[data-domain="dev"]')?.innerText ?? "")`;
+      const was = fs.readFileSync(path.join(ssh, "at-den"), "utf8");
+      // Reached, and nothing behind its daemon's socket, as after a restart.
+      carriesTo("den", path.join(ssh, "nobody.sock"));
+      cut();
+      try {
+        await page.until(
+          `/desolate is not running there/.test(${card})`,
+          "the card says so",
+          90_000,
+        );
+        const said = await page.evaluate<string>(card);
+        assert.match(said, /box run den -- bootstrap[^]*box run den -- start dev\/w1/);
+        assert.match(said, /stopped there/);
+        assert.match(
+          ok(mac.quiet("ports")),
+          /not running \(it was restarted\?\): .*-- bootstrap, then/,
+        );
+      } finally {
+        carriesTo("den", was);
+        cut();
+      }
+      await page.until(`/running there/.test(${card})`, "it runs there again", 90_000);
+      assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running/);
+      onBox("stop", "dev/w1");
+      await page.until(`/it is stopped on den/.test(${card})`, "that it is stopped", 90_000);
+      assert.doesNotMatch(await page.evaluate<string>(card), /desolate is not running|bootstrap/);
+      onBox("start", "dev/w1");
+      onBox("exec", "dev/w1", ...SERVE("there", DEV));
+      await until("it is back", async () => /from there/.test(await get(urlOf("dev/w1"))));
     },
   );
 

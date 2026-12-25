@@ -899,8 +899,14 @@ const statusOf = (w, host, running, away) => {
   if (w.doing) return [w.doing, "blue pulse", "the dashboard's action is at it; the step it is at is below"];
   if (w.state === "planned" && !running) return ["not made yet", "gray", "planned, but its VM was never made: Start makes it"];
   if (running) return ["running", "green", "its VM is running"];
-  if (away && host.there) return ["running there", "green", `it runs on ${away}`];
-  if (host.status === "stopped" && away) return ["stopped here", "gray", `its domain is on ${away}: it is not running there, or ${away} has not answered`];
+  if (away && host.there) return {
+    running: ["running there", "green", `it runs on ${away}`],
+    stopped: ["stopped there", "gray", `it is stopped on ${away}: nothing starts it there by itself`],
+    off: ["stopped there", "orange", `desolate is not running on ${away}, so nor is this`],
+    unreached: ["not known", "orange", `${away} does not answer: it may still be running there`],
+    asked: ["not known yet", "gray", `${away} has not answered yet`],
+  }[host.there];
+  if (host.status === "stopped" && away) return ["stopped here", "gray", `its domain is on ${away}`];
   if (host.status === "stopped") return ["stopped", "gray", "its VM is stopped: its files are kept, and Start brings it back"];
   return [host.status || w.state, host.status ? "red" : "gray", "what its VM says it is"];
 };
@@ -994,6 +1000,9 @@ const agentsLine = (d, w, host) => {
 // ---- a domain on a box, or on its way there or back (host/move.ts)
 /** Where a domain is when it is not here, in words; null when it is. */
 const awayOf = (d) => (d.move && d.move.box ? (d.move.box === "(home)" ? "the Mac it came from" : d.move.box) : null);
+/** What is wrong with the box a domain is on, by its workspaces: "off" (reached, and desolate is not
+ *  running there), "unreached", or null. */
+const boxTrouble = (d) => (d.move && !d.move.doing && !d.move.stage && d.workspaces.map((w) => (w.host || {}).there).find((is) => is === "off" || is === "unreached")) || null;
 /** A command for the person's own terminal, and a button that copies it. */
 const copyable = (command) => [el("code", {}, command), " ", el("button", { class: "quiet small", type: "button", onclick: async (event) => {
   try {
@@ -1030,10 +1039,20 @@ const moveForm = (d, { way, box }) => {
       el("div", { class: "line", "data-stays": "" }, "Stays: what git ignores", d.move.carry && stay.length ? names(stay) : "", "."),
       el("div", { class: "line sub" }, "To see or change what goes: ", copyable(`desolate domain ${d.slug} carry`))] : null,
     el("div", { class: "warnbox" }, el("div", {}, send
-      ? `You can go on working while it is copied. Near the end its workspaces stop for about a minute, which ends the agents and programs running in them; then those that ran start on ${box}. A devcontainer is built anew there, which takes minutes the first time.`
+      ? `You can go on working while it is copied. Near the end its workspaces stop for about a minute, which ends the agents and programs running in them; then those that ran start on ${box}. A devcontainer is built anew there, which takes minutes the first time. If ${box} restarts while it is there, nothing on it starts again by itself: its card here says so, and how to start it.`
       : `Work on ${awayOf(d)} can go on while it is copied. Near the end its workspaces there stop, which ends the agents and programs running in them; about a minute later you can start them here.`),
       send && run.length ? el("div", { "data-stops": "" }, `Running now: ${run.join(", ")}.`) : null),
     el("div", { class: "buttons" }, el("button", { type: "submit" }, send ? "Send" : "Bring back"), el("button", { class: "quiet", type: "button", onclick: close }, "Cancel")));
+};
+/** A box that restarted, or that does not answer: what that means for what ran there, and what to do. */
+const troubleBox = (d) => {
+  const [is, box] = [boxTrouble(d), d.move.box];
+  if (!is) return null;
+  return el("div", { class: "warnbox", "data-box": is }, is === "unreached"
+    ? [el("div", {}, el("b", {}, `${box} does not answer.`), " It may be off or restarting, or the network between is down. What runs there may still be running. This page tries again by itself, every half minute.")]
+    : [el("div", {}, el("b", {}, `${box} is on, but desolate is not running there.`), " It was probably restarted. Nothing on it starts again by itself, so the agents and programs of this domain are stopped; its files are as they were. In a terminal on this Mac, start desolate there, then each workspace:"),
+      el("div", { class: "line" }, copyable(`desolate box run ${box} -- bootstrap`)),
+      d.workspaces.map((w) => el("div", { class: "line" }, copyable(`desolate box run ${box} -- start ${d.slug}/${w.workspace}`)))]);
 };
 /** Its place on the card: the move under way, where the domain is, why the last move stopped, and
  *  the button that goes on from there (pressed again, a move goes on: host/move.ts). */
@@ -1057,7 +1076,7 @@ const moveBox = (d) => {
     : ["It is here, as it was.", null, sendOpen(d)];
   return el("div", { class: "move", "data-move": m.stage || (m.box ? "away" : "here") },
     m.failed ? el("div", { "data-move-failed": "" }, el("b", {}, m.failed[0]), el("pre", { class: "mono" }, m.failed.slice(1).join("\n"))) : null,
-    el("div", { class: "line" }, words), more, el("div", { class: "buttons" }, buttons));
+    el("div", { class: "line" }, words), troubleBox(d), more, el("div", { class: "buttons" }, buttons));
 };
 
 const workspaceRow = (d, w) => {
@@ -1094,9 +1113,9 @@ const workspaceRow = (d, w) => {
         checkoutAfter(d, w, c)]),
       // What it said of itself: its colour as a dot (the word was the dot again), then its words.
       says ? el("div", { class: "line", "data-says": says.color }, el("span", { class: `said ${says.color}`, title: `its status: ${says.color} (desolate status set)` }), says.message) : null,
-      away && !d.move.stage && state.boxes.includes(away) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
+      away && !d.move.stage && state.boxes.includes(away) && (host.there === "running" || !host.there) ? el("div", { class: "line", "data-there": key }, `on ${away}: `, copyable(`desolate box run ${d.move.box} -- exec ${d.slug}/${w.workspace} -- bash`)) : null,
       // (Also one whose token was retired: a start there makes it again.)
-      away && !d.move.stage && state.boxes.includes(away) && !host.editor ? el("div", { class: "line sub", "data-start-there": key }, `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
+      away && !d.move.stage && state.boxes.includes(away) && !host.editor && !boxTrouble(d) ? el("div", { class: "line sub", "data-start-there": key }, host.there === "stopped" ? `it is stopped on ${away}, and nothing starts it there by itself. To start it: ` : `no editor of it was heard of on ${away}; to start it there: `, copyable(`desolate box run ${d.move.box} -- start ${d.slug}/${w.workspace}`)) : null,
       merged && !away ? el("div", { class: "line sub", "data-done": "" }, `Its work is merged: carry on in it as each checkout says, or ${running ? "Stop frees its memory, and " : ""}Delete removes it.`) : null,
       host.devcontainer ? el("div", { class: "line" }, pill(/^FAILED/.test(host.devcontainer) ? "devcontainer failed" : "devcontainer", /^FAILED/.test(host.devcontainer) ? "red" : "", "the project's devcontainer, in its VM"), " ", host.devcontainer.replace(/^up \(/, "(")) : null,
       sizeLine(d, w, running, making || away),
@@ -1241,7 +1260,7 @@ const domainCard = (d) => {
     d.title && d.title !== d.slug && !(d.repos.length === 1 && d.repos[0] === d.title) ? el("span", { class: "domain-title", title: "the domain's title" }, d.title) : null,
     d.home ? pill("home domain", "accent", homeTip(d.home), { "data-home": d.home }) : null,
     el("span", { class: "grow" }),
-    d.move && (d.move.doing || away) ? pill(d.move.doing || (d.move.stage === "going" ? `not all on ${away} yet` : d.move.stage ? `back, ${away} not told yet` : `on ${away}`), d.move.doing ? "blue pulse" : d.move.stage ? "orange" : "accent", "where this domain is: below", { "data-away": away || "" })
+    d.move && (d.move.doing || away) ? pill(d.move.doing || (d.move.stage === "going" ? `not all on ${away} yet` : d.move.stage ? `back, ${away} not told yet` : { off: `on ${away}, where desolate is not running`, unreached: `on ${away}, which does not answer` }[boxTrouble(d)] || `on ${away}`), d.move.doing ? "blue pulse" : d.move.stage || boxTrouble(d) ? "orange" : "accent", "where this domain is: below", { "data-away": away || "" })
       : d.building ? pill("building", "blue pulse", "its environment is being built: before its first workspace, and again when the project's devcontainer or desolate's own VM image has changed")
       : d.workspaces.length ? pill(`${running} of ${d.workspaces.length} running`, running ? "green" : "", "its workspaces: running, of all") : pill("no workspaces", "", "nothing made in it yet"));
   const repos = el("div", { class: "repos" }, d.repos.length ? d.repos.map((r) => pill(r, "repo mono", d.home === r ? homeTip(r) : "a repository of this domain")) : el("span", { class: "sub" }, "No repositories yet."));

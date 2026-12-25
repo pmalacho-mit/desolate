@@ -330,8 +330,8 @@ export const holdWatch = (watch: {
       }
     });
     held.on("error", end);
-    held.on("end", () => end(new Error("its watch closed")));
-    held.on("close", () => end(new Error("its watch closed")));
+    held.on("end", () => end(new Error(WATCH_CLOSED)));
+    held.on("close", () => end(new Error(WATCH_CLOSED)));
     held.write(watch.first());
   };
   start();
@@ -441,6 +441,51 @@ type Entry = Registered & {
   carried: Record<Way, number>;
   refused: Record<Way, { count: number; at: string; why: string; logged: number }>;
 };
+
+/** A watch that ended without a word: of a box, one that was reached, with no daemon behind the
+ *  socket. */
+const WATCH_CLOSED = "its watch closed";
+/** What a box's daemon answers for a workspace that is not up there. */
+const NOT_THERE = "it does not run there";
+
+/** Of a workspace on a box, by the last that was heard: it runs there; it is `stopped`; the box is
+ *  reached and desolate is `off` there, as after a restart (nothing on a box starts by itself); or
+ *  the box is `unreached`; `asked` until it has said anything. */
+export const whereabouts = (runs: boolean, missed: string) =>
+  runs
+    ? "running"
+    : missed === NOT_THERE
+      ? "stopped"
+      : missed === WATCH_CLOSED
+        ? "off"
+        : missed
+          ? "unreached"
+          : "asked";
+
+declare namespace whereabouts {
+  /** a line that has gone is never said to be a box that restarted, nor the other way round */
+  export type Says = Table<
+    typeof whereabouts,
+    [
+      [args: [runs: true, missed: ""], expected: "running"],
+      [args: [runs: false, missed: "it does not run there"], expected: "stopped"],
+      [args: [runs: false, missed: "its watch closed"], expected: "off"],
+      [
+        args: [runs: false, missed: "could not open desolate's connection to den"],
+        expected: "unreached",
+      ],
+      [args: [runs: false, missed: ""], expected: "asked"],
+    ]
+  >;
+}
+
+/** The same in a sentence, with the command that starts it there (desolate ports). */
+export const saidThere = (is: ReturnType<typeof whereabouts>, box: string, at: string) =>
+  is === "running"
+    ? `it runs on the box ${box}`
+    : is === "unreached" || is === "asked"
+      ? `it is on the box ${box}, which ${is === "asked" ? "has not answered yet" : "does not answer"}`
+      : `it is on the box ${box}, ${is === "off" ? `where desolate is not running (it was restarted?): desolate box run ${box} -- bootstrap, then` : "where it is stopped:"} desolate box run ${box} -- start ${at}`;
 
 /** A page's request that throws is that request's 500, logged: never the daemon's end (it
  *  carries every workspace's editor, ports and link). */
@@ -2768,6 +2813,7 @@ const serving = async () => {
     });
   /** Whether a workspace on a box runs there, as far as the last that was heard says. */
   const runsThere = (entry: Entry) => entry.answeredAt > 0 && entry.missSaid === "";
+  const thereOf = (entry: Entry) => whereabouts(runsThere(entry), entry.missSaid);
   const editorOf = (entry: Entry) =>
     entry.box && !runsThere(entry)
       ? undefined
@@ -3092,9 +3138,7 @@ const serving = async () => {
   const view = (): PortView[] =>
     portsView(
       [...entries.values()].map((entry) => {
-        const there = runsThere(entry)
-          ? `it runs on the box ${entry.box}`
-          : `it is on the box ${entry.box}, where it is not running, or which has not answered`;
+        const there = saidThere(thereOf(entry), entry.box, `${entry.domain}/${entry.workspace}`);
         return { ...entry, notes: [...(entry.box ? [there] : []), ...notesOf(entry)] };
       }),
       hostHeld,
@@ -3159,7 +3203,7 @@ const serving = async () => {
         ...(entry
           ? {
               devcontainer: entry.devcontainer || undefined,
-              ...(entry.box ? { there: runsThere(entry) } : {}),
+              ...(entry.box ? { there: thereOf(entry) } : {}),
               editor: editorOf(entry),
               ports: [...entry.listeners]
                 .sort((x, y) => x - y)
@@ -3498,7 +3542,7 @@ const serving = async () => {
             return carry(found.entry, "in", connection, open, buffer.subarray(end + 1), false);
           }
           if (request.to !== "watch") return void connection.destroy();
-          reply = { ok: false, error: "it does not run there" };
+          reply = { ok: false, error: NOT_THERE };
         } else if (request.op === "box") {
           // Whether a box's daemon answers over its connection (`box add` asks).
           const { box } = request as { box?: unknown };

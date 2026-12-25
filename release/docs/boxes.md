@@ -48,6 +48,12 @@ box has it. What comes back is put together beside them and takes their place on
 it replaced stays in `repos.before` until the next `send`. What is left on the box can go, to free
 its disk: `desolate rm acme/w1`, then `desolate rm acme --discard`, there.
 
+**If the box restarts**, nothing on it starts again by itself: its workspaces, and the agents in
+them, stay stopped, with their files as they were. The dashboard and `desolate ports` say so, with
+the two commands for a terminal on your Mac: `desolate box run den -- bootstrap`, then `desolate box
+run den -- start acme/w1` for each workspace. While the box does not answer at all, they say that
+instead: it may only be the line, and the work there may be going on.
+
 **If the box is lost**, `desolate domain acme bring --without-box` gives you this Mac's copy again
 as it was when you sent it, or with what had all come back; it says which, and when that was. What
 was done on the box since is not in it. If

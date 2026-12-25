@@ -89,6 +89,9 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: docker build -q -t desolate/base:latest -f release/image/Dockerfile release
       - run: tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts tests/v3/t2/27-move-stages.test.ts
+      # (Its box a stand-in: one that restarted, one that lies.)
+      - run: tests/v3/run.sh t2 tests/v3/t2/28-box-ports.test.ts
+        if: ${{ !cancelled() }}
 
   units:
     runs-on: ubuntu-24.04
