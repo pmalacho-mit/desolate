@@ -26,6 +26,7 @@ import {
   backendKind,
   config,
   ensureHome,
+  guestUid,
   pinForge,
   ROOT_VM,
   rootctl,
@@ -148,10 +149,9 @@ const startRootServices = async () => {
   // The root's settings, as the person stored them on the Mac, before what reads them starts.
   const { passInward } = await import("./settings.ts");
   await passInward(ROOT_VM, "root");
-  const uid = process.getuid!();
   const result = await backend().exec(
     ROOT_VM,
-    ["bash", `${guest.release}/root/start.sh`, String(uid)],
+    ["bash", `${guest.release}/root/start.sh`, guestUid(ROOT_VM)],
     { root: true, timeoutMs: 120_000 },
   );
   // start.sh changes the root's user's groups (out of any that could become root): what the
@@ -179,7 +179,7 @@ const installApprover = async (): Promise<boolean> => {
   fs.rmSync(path.join(paths.state, "host-token"), { force: true });
   const put =
     'put() { new=$(cat); if [ "$new" = "$(cat "$1" 2>/dev/null)" ]; then echo same; else printf "%s\\n" "$new" >"$1.new" && chown "root:$3" "$1.new" && chmod "$2" "$1.new" && mv "$1.new" "$1" && echo changed; fi; }; install -d -m 0755 -o root -g root /etc/desolate; ';
-  const group = `$(id -gn "$(getent passwd ${process.getuid!()} | cut -d: -f1)")`;
+  const group = `$(id -gn "$(getent passwd ${guestUid(ROOT_VM)} | cut -d: -f1)")`;
   const installed = async (file: string, mode: string, input: string) => {
     const result = await backend().exec(ROOT_VM, ["bash", "-c", `${put}put ${file} ${mode}`], {
       root: true,
@@ -941,6 +941,7 @@ export const destroy = async (options: { all: boolean }, out: Out): Promise<stri
     await b.destroy(vm.name);
   }
   if (options.all) {
+    b.places?.clear();
     fs.rmSync(paths.home, { recursive: true, force: true });
     out(`  - ${paths.home}`);
   } else {

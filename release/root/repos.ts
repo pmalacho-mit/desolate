@@ -349,7 +349,19 @@ export const downstreamCheck = async (repo: Repo, commit: string): Promise<strin
   return downstreamRefusal((args) => git(clonePath(repo), args), commit, tips);
 };
 
+/** A Linux box (vm/systemd.ts) holds no key and asks no forge: what a fetch, an offer and a push
+ *  are answered there. Null on a Mac. */
+export const boxRefuses = () =>
+  fs.existsSync("/desolate/places")
+    ? {
+        error: "this is a box, which holds no key: nothing is fetched, offered or pushed from here",
+        fix: "commit it: every branch goes home with the domain, and is offered there",
+      }
+    : null;
+
 const fetchNow = async (repo: Repo, log: (line: string) => void, signal?: AbortSignal) => {
+  const box = boxRefuses();
+  if (box) refuse(box.error, box.fix);
   const record = recordOf(repo);
   const mirror = mirrorPath(repo);
   const url = fetchUrl(repo, record);
@@ -537,6 +549,27 @@ export const ensureClone = async (repo: Repo, defaultBranch: string | null): Pro
       throw new Error(`cannot check out ${defaultBranch} in the root clone: ${gitSaid(out)}`);
   }
   return fresh;
+};
+
+/** A repository whose mirror was brought here by the host (a Linux box: vm/systemd.ts), taken as
+ *  cloned: with no key, so that nothing here fetches or pushes it, and its root clone made. */
+export const adopt = async (repo: Repo) => {
+  const head = await git(mirrorPath(repo), ["symbolic-ref", "--short", "HEAD"]);
+  if (head.code !== 0)
+    refuse(
+      `what is here as ${repoId(repo)}'s mirror is not one: ${gitSaid(head)}`,
+      `bring it again with its domain`,
+    );
+  const defaultBranch = isBranch(head.stdout.trim()) ? head.stdout.trim() : null;
+  // (Cloned is said once the root clone is there too, as fetchNow says it.)
+  const said = (fetchedAt: string | null) => {
+    const record = { pushable: false, anonymous: false, defaultBranch, fetchedAt };
+    save({ repos: { ...registry().repos, [repoId(repo)]: record } });
+  };
+  said(null);
+  await ensureClone(repo, defaultBranch);
+  said(new Date().toISOString());
+  return { repo: repoId(repo), defaultBranch };
 };
 
 export const list = () =>

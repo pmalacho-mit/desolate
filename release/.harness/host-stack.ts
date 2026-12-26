@@ -81,7 +81,7 @@ const noVm = () => {
     get: (target, name) =>
       name in target
         ? target[name as string]
-        : name === "then"
+        : name === "then" || name === "places" // (a Mac's backend: no numbered places)
           ? undefined
           : () => {
               throw new Error(`no VM in an in-source test (${String(name)})`);

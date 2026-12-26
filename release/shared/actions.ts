@@ -118,6 +118,14 @@ export const HOST_ACTIONS: Record<string, Build> = {
     isSlug(a.domain) && a.repo !== undefined && parseRepo(a.repo)
       ? ["domain", a.domain, "add", "--repo", a.repo]
       : null,
+  // To a box and back (host/move.ts), stopping its workspaces, as the page says first. Nothing
+  // here adds a box, changes what goes along, marks a secret or gives a box up: those are for the
+  // person's own terminal, as a domain's data passes through whoever asks here.
+  "domain.send": (a) =>
+    isSlug(a.domain) && isSlug(a.box)
+      ? ["domain", a.domain, "send", "--to", a.box, "--stop"]
+      : null,
+  "domain.bring": (a) => (isSlug(a.domain) ? ["domain", a.domain, "bring", "--stop"] : null),
   // A workspace's own requests (shared/spawn.ts), queued by the root, never by a click: the
   // host's daemon runs one only after checking its signature against the asking
   // workspace's key (host/spawn.ts). The command is argv after `--`, never read by a shell.
@@ -332,6 +340,14 @@ declare namespace hostArgv {
         ],
         expected: ["resize", "dev/w1", "--cpus", "4", "--memory", "16384m", "--disk", "60g"],
       ],
+      [
+        args: [kind: "domain.send", args: { domain: "dev"; box: "den" }],
+        expected: ["domain", "dev", "send", "--to", "den", "--stop"],
+      ],
+      [
+        args: [kind: "domain.bring", args: { domain: "dev" }],
+        expected: ["domain", "dev", "bring", "--stop"],
+      ],
     ]
   >;
   /** nothing else: a kind not on the list (an object's own keys included), a name that is not
@@ -382,6 +398,22 @@ declare namespace hostArgv {
       [
         args: [kind: "workspace.resize", args: { domain: "dev"; workspace: "w1"; cpus: "4" }],
         expected: null,
+      ],
+    ]
+  >;
+  /** a move's other words are a terminal's: a box is only named, never added, removed or given
+   *  up, and what goes along is not changed from here (control: Kinds, above) */
+  export type NotAMove = Table<
+    typeof hostArgv,
+    [
+      [args: [kind: "domain.send", args: { domain: "dev" }], expected: null],
+      [args: [kind: "domain.send", args: { domain: "dev"; box: "--without-box" }], expected: null],
+      [args: [kind: "domain.bring", args: { domain: "dev --without-box" }], expected: null],
+      [args: [kind: "domain.carry", args: { domain: "dev"; what: "~/.ssh" }], expected: null],
+      [args: [kind: "box.add", args: { box: "den"; target: "me@host" }], expected: null],
+      [
+        args: [kind: "domain.bring", args: { domain: "dev"; "without-box": "true" }],
+        expected: ["domain", "dev", "bring", "--stop"],
       ],
     ]
   >;

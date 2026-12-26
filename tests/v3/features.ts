@@ -25,7 +25,7 @@ export type Feature = {
 export const FEATURES: Feature[] = [
   {
     id: "dashboard",
-    what: "the dashboard: domains, workspaces and their states, Needs you, filters, actions, Resize, Delete, and its monitor",
+    what: "the dashboard: domains, workspaces and their states, Needs you, filters, actions, Resize, Delete, a domain sent to a box and brought back, and its monitor",
     code: [
       "release/root/ui/",
       "release/root/stated.ts",
@@ -39,8 +39,9 @@ export const FEATURES: Feature[] = [
       "release/host/monitor.ts",
       "release/root/monitor.ts",
     ],
-    tests: ["t2/09-ui", "t2/19-journeys"],
+    tests: ["t2/09-ui", "t2/19-journeys", "t2/25-move"],
     docs: [
+      "release/docs/boxes.md",
       "release/docs/getting-started.md: 7. Review",
       "release/docs/reference.md: Approving, pushing, and the pages desolate serves",
     ],
@@ -357,6 +358,8 @@ export const FEATURES: Feature[] = [
       "release/host/bootstrap.ts",
       "release/host/install-folder.ts",
       "release/host/stack.ts",
+      "release/host/vm/systemd.ts",
+      "release/host/box/",
       "release/host/replies.ts",
       "release/host/failures.ts",
       "release/host/daemon.ts",
@@ -388,6 +391,15 @@ export const FEATURES: Feature[] = [
       "release/docs/reference.md",
       "release/docs/home.md",
     ],
+    shots: [],
+    boundary: true,
+  },
+  {
+    id: "move",
+    what: "a domain sent to a Linux box and brought back, with its uncommitted work and conversations, from a terminal or its card; its editors and dev servers there, in the Mac's browser",
+    code: ["release/host/move.ts", "release/host/boxes.ts", "release/workspace/mover.ts"],
+    tests: ["t2/25-move", "t2/26-move-files", "t2/27-move-stages", "t2/28-box-ports"],
+    docs: ["release/docs/boxes.md"],
     shots: [],
     boundary: true,
   },

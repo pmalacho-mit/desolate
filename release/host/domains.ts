@@ -8,8 +8,9 @@ import { ANYWHERE_COST } from "./envfile.ts";
 import type { PlanRow } from "./envfile.ts";
 import type { Choice } from "./env-import.ts";
 import { over } from "../shared/limits.ts";
-import { isSlug } from "../shared/names.ts";
+import { isSlug, parseRepo } from "../shared/names.ts";
 import { printable } from "../shared/text.ts";
+import { elsewhere, refuseAway } from "./move.ts";
 import { guest, paths } from "./paths.ts";
 import { readRules, ruleProblem, RULES, sharers } from "./local-services.ts";
 import { backend, changeSecrets, ensureProxyUser, revealSecret, rootctl } from "./stack.ts";
@@ -186,6 +187,19 @@ const trustCa = async (domain: string) => {
 const repoList = (value: unknown): string[] =>
   Array.isArray(value) ? value.map(String) : typeof value === "string" ? [value] : [];
 
+/** A repository into a domain, as its root has it. On a box its mirror came with the domain, and
+ *  is shown to the root and taken as cloned first (vm/types.ts, `places`). */
+const addRepo = async (domain: string, repo: string) => {
+  refuseAway(domain);
+  const { places } = backend();
+  const named = places && parseRepo(repo);
+  if (named) {
+    await places.repo(domain, named);
+    await rootctl("repo.adopt", { repo }, { quiet: true });
+  }
+  return rootctl("domain.add-repo", { slug: domain, repo }, { quiet: true });
+};
+
 /** One repository out of a domain (`domain <d> remove --repo`), only while none of its
  *  workspaces runs (each mounts the domain's whole folder, and its clone goes) and, unless
  *  `discard`, only if nothing of it would be lost: the root's word and the Mac's last look at
@@ -193,6 +207,7 @@ const repoList = (value: unknown): string[] =>
  *  rest, in order (ops.ts); the domain's templates go, made with it; its checkouts' looks go.
  *  A stopped workspace's plan still names it, and drops it at its next start. */
 export const removeRepo = async (domain: string, repo: string, discard: boolean, out: Out) => {
+  refuseAway(domain);
   const shown = await rootctl("domain.show", { slug: domain }, { quiet: true });
   const vms = await backend().list();
   const running = shown.workspaces
@@ -215,6 +230,8 @@ export const removeRepo = async (domain: string, repo: string, discard: boolean,
       );
   }
   const done = await rootctl("domain.remove-repo", { slug: domain, repo }, { quiet: true });
+  const { places } = backend();
+  await places?.drop(domain, parseRepo(repo)!);
   workspaces.forgetLooks(domain, done.repo);
   await (await import("./templates.ts")).removeAll(domain);
   if (!done.removed)
@@ -227,7 +244,7 @@ export const removeRepo = async (domain: string, repo: string, discard: boolean,
       `note: it was the domain's environment; new workspaces run the devcontainer.json of the first checkout that has one (to choose: desolate domain ${domain} env --from <owner>/<repo>).`,
     );
   out(
-    `kept: the repository itself, its mirror and its keys (${done.others === 0 ? "no other domain lists it" : `${done.others} other domain(s) list it`}). A stopped workspace of ${domain} drops it at its next start.`,
+    `${places ? "its mirror went too: another domain may bring it" : `kept: the repository itself, its mirror and its keys (${done.others === 0 ? "no other domain lists it" : `${done.others} other domain(s) list it`})`}. A stopped workspace of ${domain} drops it at its next start.`,
   );
 };
 
@@ -1200,6 +1217,7 @@ export const domainCommand = async (
         'desolate domain create <slug> [--title "..."] [--repo <owner>/<repo>]...',
         EXIT.usage,
       );
+    await backend().places?.give(second);
     const made = await rootctl(
       "domain.create",
       { slug: second, title: values.title },
@@ -1208,8 +1226,7 @@ export const domainCommand = async (
     await ensureProxyUser(made.slug);
     // Its repositories at once: `desolate domain create acme --repo a/x --repo a/y`.
     const repos = repoList(values.repo);
-    for (const repo of repos)
-      await rootctl("domain.add-repo", { slug: made.slug, repo }, { quiet: true });
+    for (const repo of repos) await addRepo(made.slug, repo);
     if (json) return out(JSON.stringify({ ...made, repos }));
     return out(
       `created the domain ${made.slug} ("${printable(made.title, Infinity)}")${repos.length ? ` with ${repos.join(", ")}` : ""}.\nnext: ${repos.length ? `desolate up ${made.slug} --branch <branch>` : `desolate domain ${made.slug} add --repo <owner>/<repo>`}`,
@@ -1221,11 +1238,13 @@ export const domainCommand = async (
       "desolate domain create <slug> | desolate domain <slug> add --repo <owner>/<repo> | desolate domain <slug> show",
       EXIT.usage,
     );
+  if (second === "send" || second === "bring" || second === "carry")
+    return (await import("./move.ts")).moveCommand(args, values, out);
   if (second === "add") {
     if (repoList(values.repo).length) {
       const all = [];
       for (const repo of repoList(values.repo)) {
-        const added = await rootctl("domain.add-repo", { slug: first, repo }, { quiet: true });
+        const added = await addRepo(first, repo);
         all.push(added);
         if (json) continue;
         out(
@@ -1365,6 +1384,8 @@ export const domainCommand = async (
       { domain: first, change: change ?? undefined },
       { quiet: true },
     );
+    // (Kept here, which the next send goes by, and used where the domain is.)
+    if (change) await elsewhere(first, ["domain", first, "net", action!, ...rest], out);
     // The services on the Mac it reaches, from the Mac's own file: never the root's word.
     const { all, error } = readRules();
     const local = all.get(first) ?? new Map<string, number>();

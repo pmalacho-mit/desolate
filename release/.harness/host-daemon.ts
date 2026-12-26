@@ -186,6 +186,17 @@ export const helloTo = (name: string | null) => {
 export const asked = (text: string) => said(text).sniffed;
 /** `text`, its names written as above, as bytes. */
 export const wire = (text: string) => Buffer.from(named(text), "latin1");
+/** What `judge` (forward.ts, strangersSocket) says of a request to workspace w1 of domain dev, beside
+ *  w2 of it and w1 of domain other, with `headers` after its Host (names written as above). */
+export const judged = (
+  judge: (head: Buffer, domain: string, workspaces: Iterable<ReturnType<typeof ws>>) => boolean,
+  headers: string,
+) =>
+  judge(
+    wire(`GET /ws HTTP/1.1\r\nHost: dev-w1-HEX.localhost:5173\r\n${headers}`),
+    "dev",
+    ["dev/w1", "dev/w2", "other/w1"].map((at) => ws(at, [5173])),
+  );
 /** What a line reader (daemon.ts, lineReader) gave of `chunks`, handed it one at a time: the
  *  lines, and the error it stopped at, if it did. */
 export const linesInPieces = (
@@ -208,7 +219,7 @@ export const linesInPieces = (
  *  Reopened at once. Once the last has been opened and has answered, the watch is closed.
  *  What each was sent, the lines handed on (one with ok other than true refused, as the
  *  daemon refuses one that does not say what listens), the misses, and how many streams were
- *  opened after the close. */
+ *  opened after the close. `paceMs`: the watch's own. */
 export const heldWatch = async (
   hold: (watch: {
     open: () => Duplex;
@@ -216,8 +227,10 @@ export const heldWatch = async (
     line: (reply: Record<string, unknown>) => Promise<void>;
     missed: (error: unknown) => void;
     delay: (previous: number, livedMs: number) => number;
+    paceMs?: number;
   }) => { close: () => void },
   streams: { chunks: (string | Buffer)[]; end: boolean }[],
+  paceMs = 0,
 ) => {
   const sent: string[] = [];
   const lines: string[] = [];
@@ -249,6 +262,7 @@ export const heldWatch = async (
     },
     missed: (error) => void missed.push((error as Error).message),
     delay: () => 1,
+    paceMs,
   });
   for (let waited = 0; opened < streams.length && waited < 2000; waited += 10)
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -345,6 +359,11 @@ export const rawOwnerAmong = (
   );
   return shown(kept.find((entry) => entry.vm === vm));
 };
+/** A workspace at work here, or (`box`) carried from one, as the daemon keeps it. */
+export const boxed = (at: string, listening: number[], box = "") => ({
+  ...ws(at, listening),
+  box,
+});
 /** What lsof would say holds a port. */
 export const heldByColima = () => "colima, pid 812";
 /** The stack's default memory for a workspace, in MiB. */
@@ -533,6 +552,21 @@ export const pipeEnds = async (
     await new Promise((resolve) => setTimeout(resolve, 10));
   await settled();
   return { held, after: all() };
+};
+
+/** How many of `bytes` reach a browser that reads nothing for a while (a slow line), of an answer
+ *  whose server has sent it all and closed (daemon.ts, carrying). */
+export const readSlowly = async (carrying: Carrying, bytes: number) => {
+  const { browser, client } = await connection();
+  const upstream = new PassThrough();
+  carrying(2, () => {}).carry(counted("w1"), "in", client, () => upstream, Buffer.alloc(0), false);
+  browser.pause();
+  upstream.end(Buffer.alloc(bytes));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  let read = 0;
+  browser.on("data", (chunk: Buffer) => (read += chunk.length)).resume();
+  await new Promise((resolve) => browser.once("close", resolve));
+  return read;
 };
 
 /** `silent` link connections (daemon.ts, linkClient) that say nothing, at `most` a workspace,

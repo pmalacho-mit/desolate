@@ -22,17 +22,20 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { paths } from "./paths.ts";
 import type { Expect, Given, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type { setEnv } from "../.harness/env.ts";
 import type { emptyHome, readState, stateFiles, writeState } from "../.harness/home.ts";
 
 const file = () => path.join(paths.state, "tokens-retired");
 
-/** The time (ms since the epoch) the tokens were last retired, or 0. */
+/** The time (ms since the epoch) the tokens were last retired, or 0. On a box, a command of the
+ *  Mac's says when that was there (boxes.ts, DESOLATE): its browser is the one that opens them. */
 export const retiredAt = (): number => {
+  const told = Number(process.env.DESOLATE_RETIRED) || 0;
   try {
     const at = Number(fs.readFileSync(file(), "utf8").trim());
-    return Number.isFinite(at) && at > 0 ? at : 0;
+    return Number.isFinite(at) && at > told ? at : told;
   } catch {
-    return 0;
+    return told;
   }
 };
 
@@ -45,6 +48,21 @@ declare namespace retiredAt {
       Invoke<typeof writeState, [name: "tokens-retired", text: "1763300000000\n"]>,
     ],
     Expect<Invoke<typeof retiredAt>, "=", 1763300000000>
+  >;
+  /** on a box, the Mac's word of its own, when it is the later */
+  export type Told = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<typeof writeState, [name: "tokens-retired", text: "1763300000000\n"]>,
+      Invoke<typeof setEnv, [name: "DESOLATE_RETIRED", value: "1763300000005"]>,
+    ],
+    [
+      Expect<Invoke<typeof retiredAt>, "=", 1763300000005>,
+      Given<
+        Invoke<typeof setEnv, [name: "DESOLATE_RETIRED", value: "1763200000000"]>,
+        Expect<Invoke<typeof retiredAt>, "=", 1763300000000>
+      >,
+    ]
   >;
   /** a record that is not a positive number is no retiring */
   export type Unreadable = [

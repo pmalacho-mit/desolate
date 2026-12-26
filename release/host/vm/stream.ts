@@ -27,11 +27,15 @@ export type StreamOptions = {
   /** Given each whole line of the program's stdout as it comes: what it is doing, for
    *  whoever is waiting. The answer's `stdout` still holds all of it. */
   lines?: (line: string) => void;
+  /** The most kept of what it says, both streams together (RUN_MAX unless given). */
+  maxBytes?: number;
+  /** The most milliseconds it is given: then it is stopped. */
+  timeout?: number;
 };
 
 /** `run`, streamed. The answer is `run`'s: the exit code and both streams, a failure an
  *  answer and not a throw. What is kept of a stream in memory is bounded as `run` bounds it
- *  (RUN_MAX: past it the program is stopped, and the answer says so); what goes to a file
+ *  (`maxBytes`: past it the program is stopped, and the answer says so); what goes to a file
  *  is not kept, and so not bounded. */
 export const runStreamed = (
   command: string,
@@ -42,18 +46,20 @@ export const runStreamed = (
     // (Its pipes, asked for, which `started` gives a child that could not start too.)
     const child = started(command, args, {
       env: options.env ?? process.env,
+      timeout: options.timeout,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
     let stdout = "";
     let stderr = "";
+    const max = options.maxBytes ?? RUN_MAX;
     let kept = 0;
     let over = false;
     const keepable = (chunk: Buffer) => {
       if (over) return false;
       kept += chunk.length;
-      if (kept <= RUN_MAX) return true;
+      if (kept <= max) return true;
       over = true;
-      stderr += `\n(more than ${RUN_MAX} bytes of output: stopped)`;
+      stderr += `\n(more than ${max} bytes of output: stopped)`;
       child.kill("SIGKILL");
       return false;
     };
@@ -133,6 +139,23 @@ declare namespace runStreamed {
       stderr: "warn\n";
     }
   >;
+  /** past its most output it is killed, and says so: 128, never a success, though it never ends
+   *  a line; under it (the control) it is whole */
+  export type TooMuch = [
+    Expect<
+      Invoke<
+        typeof runStreamed,
+        [command: "sh", args: ["-c", "exec tr '\\000' a </dev/zero"], options: { maxBytes: 100000 }]
+      >,
+      "matches",
+      { code: 128; stderr: "\n(more than 100000 bytes of output: stopped)" }
+    >,
+    Expect<
+      Invoke<typeof runStreamed, [command: "printf", args: ["aaa"], options: { maxBytes: 3 }]>,
+      "=",
+      { code: 0; stdout: "aaa"; stderr: "" }
+    >,
+  ];
   /** a last line with no newline is a line too */
   export type LastLine = Expect<
     Invoke<typeof streamed, [command: "printf", args: ["a\\nb"]]>,

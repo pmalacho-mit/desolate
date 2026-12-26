@@ -15,7 +15,6 @@
 // headers of its domain's secrets (never a value), and the CA its secrets proxy signs with,
 // which it must trust for those hosts to work.
 import * as fs from "node:fs";
-import { createServer } from "node:net";
 import * as path from "node:path";
 import { refuse } from "../../shared/exit.ts";
 import { readJson, writeJson } from "../../shared/json.ts";
@@ -85,12 +84,9 @@ const store = (domain: string): Store => ({
   ),
 });
 
-const free = (port: number) =>
-  new Promise<boolean>((resolve) => {
-    const probe = createServer();
-    probe.once("error", () => resolve(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
-  });
+/** Whether nothing listens on 127.0.0.1:<port>, read from the kernel's table. Never asked by
+ *  binding it: a secrets proxy that starts in that moment finds its port taken, and ends. */
+const free = (port: number) => listenerUid(port) === null;
 
 /** What the domain's workspaces may know: names, hosts, headers. Never a value. */
 export const list = (domain: string) =>
@@ -289,20 +285,14 @@ export const ensure = async (domain: string): Promise<Running | null> => {
   const hosts = [...new Set(Object.values(store(domain).secrets).flatMap((s) => s.hosts))].sort();
   const existing = readJson<Running | null>(runningFile(domain), null);
   if (hosts.length === 0) {
-    if (existing && alive(existing.pid) && !(await free(existing.port)))
-      stopProxy(domain, existing.pid);
+    if (existing && alive(existing.pid) && !free(existing.port)) stopProxy(domain, existing.pid);
     fs.rmSync(runningFile(domain), { force: true });
     publish(domain);
     return null;
   }
   // Alive means listening: a process that was killed can linger as a pid (unreaped) and
   // answer nothing.
-  if (
-    existing &&
-    alive(existing.pid) &&
-    !(await free(existing.port)) &&
-    listenerUid(existing.port) === proxyUid(domain)
-  ) {
+  if (existing && alive(existing.pid) && listenerUid(existing.port) === proxyUid(domain)) {
     // The addon reloads the store by itself; the hosts are what proxy.ts routes by.
     if (existing.hosts.join() !== hosts.join())
       writeJson(runningFile(domain), { ...existing, hosts }, 0o640);
@@ -320,40 +310,38 @@ export const ensure = async (domain: string): Promise<Running | null> => {
       "desolate bootstrap (the host makes it: root/proxy-user.sh)",
     );
   ensureLinkToken(domain);
-  let port = 0;
-  for (let candidate = 22000; candidate < 23000 && port === 0; candidate++)
-    if (await free(candidate)) port = candidate;
-  if (port === 0) throw new Error("no free port for a secrets proxy in the root");
   // Its output, as the root's user saw it start (its audit log is its own, in out/<domain>).
-  fs.mkdirSync(path.join(DIR, "logs"), { recursive: true, mode: 0o700 });
-  const child = spawnAsProxy(
-    domain,
-    "secrets",
-    [String(port), String(valueOf(AUDIT_MIB)), String(valueOf(HELD_MIB))],
-    path.join(DIR, "logs", `secrets-${domain}.log`),
-  );
+  const log = path.join(DIR, "logs", `secrets-${domain}.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
   const ca = path.join(confdir(domain), "mitmproxy-ca-cert.pem");
-  for (
-    let waited = 0;
-    waited < 180_000 && ((await free(port)) || !fs.existsSync(ca));
-    waited += 100
-  )
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  if ((await free(port)) || !fs.existsSync(ca))
-    throw new Error(
-      `the secrets proxy for ${domain} did not start; see ${DIR}/logs/secrets-${domain}.log`,
+  const uid = proxyUid(domain);
+  // One that ends before it listens lost its port to another that started beside it (another
+  // domain's, choosing the same one): the next port, a few times. What listens there must be
+  // what was started: the domain's proxies' user.
+  for (let port = 22000, tries = 0; port < 23000 && tries < 4; port++) {
+    if (!free(port)) continue;
+    tries++;
+    const child = spawnAsProxy(
+      domain,
+      "secrets",
+      [String(port), String(valueOf(AUDIT_MIB)), String(valueOf(HELD_MIB))],
+      log,
     );
-  // What listens there must be what was started: the domain's proxies' user.
-  if (listenerUid(port) !== proxyUid(domain)) {
+    const ended = () => child.exitCode !== null || child.signalCode !== null;
+    const up = () => listenerUid(port) === uid && fs.existsSync(ca);
+    for (let waited = 0; waited < 180_000 && !ended() && !up(); waited += 100)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!ended() && up()) {
+      const running = { port, pid: child.pid!, hosts };
+      writeJson(runningFile(domain), running, 0o640);
+      publish(domain);
+      return running;
+    }
+    if (ended()) continue;
     stopProxy(domain, child.pid!);
-    throw new Error(
-      `the port chosen for ${domain}'s secrets proxy (${port}) was taken by another user first; nothing was recorded. Try again`,
-    );
+    break;
   }
-  const running = { port, pid: child.pid!, hosts };
-  writeJson(runningFile(domain), running, 0o640);
-  publish(domain);
-  return running;
+  throw new Error(`the secrets proxy for ${domain} did not start; see ${log}`);
 };
 
 declare namespace ensure {

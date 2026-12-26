@@ -69,6 +69,7 @@ import { readHead, statusView } from "../shared/status.ts";
 import type { Head } from "../shared/status.ts";
 import { refusal, sameSecret } from "../shared/gate.ts";
 import { carriesCredential, cookieIn, cookieValue, signedInPage } from "../shared/page-key.ts";
+import type { MoveFacts } from "../host/move.ts";
 import * as domains from "./domains.ts";
 import { branchesOf, refusalsOf } from "./outbox.ts";
 import { forge, git } from "./git.ts";
@@ -258,8 +259,12 @@ type HostFacts = {
       reserved?: number[];
       heldOnMac?: { port: number; by: string }[];
       notes?: string[];
+      /** On a box: whether it runs there (its VM here does not). */
+      there?: boolean;
     }
   >;
+  /** Its boxes, and each domain that was sent to one (host/move.ts). */
+  moves?: MoveFacts;
   at?: string;
 };
 /** `link`: after a push, GitHub's page for opening its pull request (shared/names.ts).
@@ -277,6 +282,8 @@ type Action = {
   at: string;
   code?: number;
   link?: string;
+  /** A move that failed, and that another begun since has overtaken. */
+  over?: boolean;
 };
 let facts: HostFacts = {};
 let hostSeen = 0;
@@ -399,6 +406,10 @@ export const makingOf = (
 ): string | null => {
   const a = actionFor(w, domain, list);
   if (!a) return null;
+  return stepOf(a);
+};
+/** The step an action is at: the last line it printed. */
+const stepOf = (a: Making): string => {
   if (a.state === "queued") return "waiting for the Mac";
   // (Safe to show, and whole: the page fits it to its row, with all of it in its title.)
   const last = [...a.lines].reverse().find((line) => line.trim() !== "") ?? "";
@@ -413,6 +424,89 @@ export const doingOf = (
   const a = actionFor(w, domain, list);
   return a ? (DOING[a.kind] ?? null) : null;
 };
+
+const MOVES: Record<string, (args: Action["args"]) => string> = {
+  "domain.send": ({ box }) => `being sent to ${box}`,
+  "domain.bring": () => "being brought back",
+};
+/** A domain's moves to a box and back, for its card: where the host says it is, what is being done
+ *  to it and at which step, and why the dashboard's last move of it failed. Null: no box, and here. */
+export const moveOf = (
+  domain: string,
+  moves: MoveFacts | undefined,
+  list: readonly (Making & Pick<Action, "code" | "over">)[],
+) => {
+  const said = moves?.domains.find((d) => d.domain === domain);
+  if (!moves || !(said?.box || moves.boxes.length)) return null;
+  const a = list.findLast((a) => MOVES[a.kind] && a.args.domain === domain);
+  const open = a?.state === "queued" || a?.state === "running";
+  // (With no exit code, how it ended is not known: the host's word on where it is says enough.)
+  const failed =
+    a?.state === "failed" &&
+    a.code !== undefined &&
+    !a.over &&
+    // (Refused as another was at it: that one's end is the domain's.)
+    !a.lines.some((line) => /^desolate: the domain \S+ is being moved$/.test(line)) &&
+    (a.kind === "domain.send" || !!said?.box);
+  const from = failed ? a.lines.findLastIndex((line) => line.startsWith("desolate: ")) : -1;
+  return {
+    box: said?.box ?? null,
+    stage: said?.stage ?? null,
+    at: said?.at ?? null,
+    // (null: a list too long to be told here.)
+    carry: said?.carry === undefined ? moves.carry : said.carry,
+    doing: open ? MOVES[a.kind]!(a.args) : said?.moving ? "being moved" : null,
+    step: open ? stepOf(a) : null,
+    pid: said?.moving || null,
+    // (What an unexpected error says of its place in the code is in the activity below.)
+    failed: failed
+      ? [
+          a.kind === "domain.send" ? "Sending it stopped" : "Bringing it back stopped",
+          ...(from < 0 ? [stepOf(a)] : a.lines.slice(from)).filter((line) => !/^ +at /.test(line)),
+        ]
+      : null,
+  };
+};
+
+declare namespace moveOf {
+  type Den<Of> = { boxes: ["den"]; carry: ["~/.claude"]; domains: [Of] };
+  type Cut = ["  1 of 9 parts", "desolate: the line went", "    at x (y.ts:1)", "  fix: again"];
+  /** what a card says (T1 move-card has the rest): nothing where there is no box; where the host
+   *  says it is; and why the last move stopped, with its fix, and not where in the code */
+  export type Says = [
+    Expect<Invoke<typeof moveOf, [domain: "acme", moves: undefined, list: []]>, "=", null>,
+    Expect<
+      Invoke<
+        typeof moveOf,
+        [
+          domain: "acme",
+          moves: Den<{ domain: "acme"; box: "den"; at: 7; moving: 0 }>,
+          list: [
+            {
+              kind: "domain.send";
+              args: { domain: "acme" };
+              at: "";
+              state: "failed";
+              code: 1;
+              lines: Cut;
+            },
+          ],
+        ]
+      >,
+      "=",
+      {
+        box: "den";
+        stage: null;
+        at: 7;
+        carry: ["~/.claude"];
+        doing: null;
+        step: null;
+        pid: null;
+        failed: ["Sending it stopped", "desolate: the line went", "  fix: again"];
+      }
+    >,
+  ];
+}
 
 declare namespace doingOf {
   /** each of the dashboard's actions on a workspace, said in its own word */
@@ -893,6 +987,8 @@ const snapshot = () => {
     secrets: secrets.list(d.slug).map((s) => ({ name: s.name, on: s.on })),
     // Whose devcontainer New workspace runs, and which it may choose instead (null: not read yet).
     env: envsOf.get(d.slug) ?? null,
+    // Where it is, when it is on a box or could be (null: no box).
+    move: moveOf(d.slug, facts.moves, actions),
     // The domain's environment, while it is built for its first workspace: shown as that,
     // not as a workspace named "template" with a Start button (dogfooding, 2026-11-17).
     building: domains.workspaces(d.slug).some((w) => w.workspace === TEMPLATE_BUILD)
@@ -939,6 +1035,7 @@ const snapshot = () => {
     hostConnected: Date.now() - hostSeen < HOST_QUIET,
     repos: reposOf(),
     domains: list,
+    boxes: facts.moves?.boxes ?? [],
     spawnMax: Object.fromEntries(domains.domains().map((d) => [d.slug, d.spawnMax ?? null])),
     // Each with the commit its branch is at now (null: gone): one it has left is "moved".
     offers: offers.allOffers().map((o) => ({
@@ -1358,6 +1455,9 @@ const act = (
     return {
       error: `the dashboard does not do that: ${actionRefusal(kind, args) ?? `those are not arguments '${kind}' takes`}`,
     };
+  // (Two clicks, or one while a terminal moves it: said at once. The host's lock is what holds.)
+  if (MOVES[kind] && moveOf(String(args.domain), facts.moves, actions)?.doing)
+    return { error: `the domain ${args.domain} is being moved: wait for that to end` };
   // The command shown is the one the host will run: the dashboard teaches the CLI. A
   // workspace's spawn carries a whole command: its start is enough to know it by.
   const shown = `desolate ${argv.map(quote).join(" ")}`;
@@ -2047,6 +2147,10 @@ const ok = (result: unknown = null) => JSON.stringify({ ok: true, result });
 const hostAnswer = (op: unknown, args: Record<string, unknown>, late: boolean): string | null => {
   if (op === "facts") {
     facts = args as HostFacts;
+    // (One begun in a terminal: what the dashboard's last one failed on is no longer how it is.)
+    for (const { domain, moving } of facts.moves?.domains ?? [])
+      for (const a of moving ? actions : [])
+        if (a.state === "failed" && MOVES[a.kind] && a.args.domain === domain) a.over = true;
     changed();
     return ok();
   }
@@ -2088,6 +2192,15 @@ const hostAnswer = (op: unknown, args: Record<string, unknown>, late: boolean): 
     return `{"ok":true,"result":{"tag":"${stateTag()}","state":${last || "{}"}}}`;
   }
   if (op === "requests") {
+    // A daemon that has only just begun (a bootstrap, a crash) runs none of these: how they ended
+    // was told to the one before it. (They were shown running for ever.)
+    for (const action of args.first === true ? actions : []) {
+      if (action.state !== "running" || action.kind === "offer.push") continue;
+      action.state = "failed";
+      said(action, ["the Mac's desolate was started again meanwhile: how this ended is not known"]);
+      requestEnded(action);
+      changed();
+    }
     // Held until there is something to do: the host learns of a click at once.
     const items = queued();
     return items.length > 0 || late ? ok(items) : null;

@@ -303,7 +303,9 @@ another workspace's, or with the editor's. Two workspaces can both serve 3000.
 - **Vite, webpack and other dev servers that check the Host header** accept these names
   unchanged: they end in `.localhost`, which those servers allow. Bind to `0.0.0.0` (Vite:
   `server.host: "0.0.0.0"`; its default `localhost` can mean `::1` only). HMR's websocket
-  goes through the same address; nothing to configure for it. A front end that calls an API
+  goes through the same address; nothing to configure for it. A WebSocket opens for pages of the
+  workspace's own domain (and for programs that are not browsers); one of any other page is
+  refused, with 403. A front end that calls an API
   in the same workspace: proxy it from the dev server (Vite's `server.proxy`), so the page
   needs one address. (Tried with Vite 8 and Express, on the M1.)
 - **A file watcher sees only changes made in its own VM.** `/workspaces` is a share: a file

@@ -28,6 +28,7 @@ import { StringDecoder } from "node:string_decoder";
 import { resetOnExit, terminalFilter } from "./terminal-filter.ts";
 import { CUT, failure, printable, printableLines } from "../shared/text.ts";
 import { keep, LAST } from "./failures.ts";
+import { refuseAway } from "./move.ts";
 import { guest } from "./paths.ts";
 import { backend, rootctl } from "./stack.ts";
 import type {
@@ -123,6 +124,7 @@ const target = async (value: string | undefined): Promise<Workspace> => {
       "desolate agent <start|attach|log|stop> <domain>/<workspace>",
       EXIT.usage,
     );
+  refuseAway(domain!);
   const w = await rootctl("workspace.get", { domain, name: workspace }, { quiet: true });
   if ((await backend().info(w.vm)).status !== "running")
     refuse(`${domain}/${workspace} is not running`, `desolate start ${domain}/${workspace}`);

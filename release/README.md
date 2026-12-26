@@ -132,6 +132,8 @@ cannot take is approving a push, so a script's work ends at an offer.
   each one where.
 - [docs/agents.md](docs/agents.md): programs kept running in a workspace and attached to (no
   tmux), coding agents among them, and Claude Code start to finish.
+- [docs/boxes.md](docs/boxes.md): a domain on a Linux machine of yours for a while, with its
+  uncommitted work and its conversations, and back.
 - [recipes/](recipes/README.md): scripts of ordinary desolate commands for tasks you do often:
   an agent on a task, Claude Code, GitHub issues to agents in parallel, suede upstreaming.
 - [docs/suede.md](docs/suede.md): a vendored suede dependency changed in a consumer, proposed

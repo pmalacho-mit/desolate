@@ -766,6 +766,8 @@ const handle = async (
   // Only its own domain's repositories.
   if (!repo || !repoList.includes(String(request.repo)))
     return { ok: false, error: "that repository is not in this domain" };
+  const box = request.op === "fetch" || request.op === "offer" ? repos.boxRefuses() : null;
+  if (box) return { ok: false, ...box };
   if (request.op === "fetch") {
     const id = String(request.repo);
     const run = fetchOf(id, tell);

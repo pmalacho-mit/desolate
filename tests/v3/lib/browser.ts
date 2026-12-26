@@ -58,9 +58,10 @@ export type LoadOptions = { until?: RegExp; ms?: number; settle?: number; screen
 export const openBrowser = async (
   chrome: string,
   profile: string,
-  size: { width?: number; height?: number } = {},
+  size: { width?: number; height?: number; resolve?: string } = {},
 ) => {
-  const { width = 1280, height = 900 } = size;
+  // `resolve`: more of Chrome's own rules for names, before the one that is always there.
+  const { width = 1280, height = 900, resolve = "" } = size;
   fs.mkdirSync(profile, { recursive: true });
   const portFile = path.join(profile, "DevToolsActivePort");
   fs.rmSync(portFile, { force: true });
@@ -78,7 +79,7 @@ export const openBrowser = async (
       // fetch", ERR_INSUFFICIENT_RESOURCES); with none, the browser stopped answering DevTools.
       "--disable-dev-shm-usage",
       `--user-data-dir=${profile}`,
-      "--host-resolver-rules=MAP *.localhost 127.0.0.1",
+      `--host-resolver-rules=${resolve}MAP *.localhost 127.0.0.1`,
       "--remote-debugging-port=0",
       `--window-size=${width},${height}`,
       "about:blank",
