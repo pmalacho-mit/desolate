@@ -52,7 +52,8 @@ your Mac has all that was on the box, `bring` has only to tell the box so.
 While the domain is away the Mac keeps its files, and every command that would use them says which
 box has it. What comes back is put together beside them and takes their place once whole; the copy
 it replaced stays in `repos.before` until the next `send`. What is left on the box can go, to free
-its disk: `desolate rm acme/w1`, then `desolate rm acme --discard`, there.
+its disk: `desolate box run den -- rm acme/w1`, then `desolate box run den -- rm acme --discard`.
+Without `box run den --` they would remove the domain that is home, on your Mac.
 
 **If the box restarts**, nothing on it starts again by itself: its workspaces, and the agents in
 them, stay stopped, with their files as they were. The dashboard and `desolate ports` say so.
@@ -83,7 +84,7 @@ Any machine you may install on with `sudo` will do, at home or rented. Of a rent
    ```
 
    It prints `/dev/kvm`. If there is no such file, turn virtualization on in the machine's BIOS, or
-   take another server: `box add` does not stop at this, and the VMs would be many times slower.
+   take another server: desolate's VMs there need it.
 4. **Add it,** by a short name of your choosing. The first time takes several minutes:
 
    ```bash
