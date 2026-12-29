@@ -14,6 +14,7 @@ desolate domain acme bring --stop                # back, with what was done ther
 
 `box add` needs Ubuntu 24.04 or newer on x86_64, with KVM, and your sudo there (it asks for
 your password in your own terminal). After that the Mac reaches the box with a key of its own.
+A server you have yet to choose: [from the start](#a-new-server-from-the-start), below.
 Both ends must be of one version: after you update desolate on the Mac, the next `send` or `bring`
 brings the box's up to it, and says when that needs `box add` once more (your sudo there).
 
@@ -63,6 +64,46 @@ going on.
 as it was when you sent it, or with what had all come back; it says which, and when that was. What
 was done on the box since is not in it. If the box comes back, a `send` to it is refused until you
 have looked at the work left there and removed it: nothing puts the two together for you.
+
+## A new server, from the start
+
+Any machine you may install on with `sudo` will do, at home or rented. Of a rented one:
+
+1. **Choose it.** An Intel or AMD (x64) processor; Ubuntu 24.04 or newer; an address your Mac can
+   reach by ssh; and virtualization. A bare-metal server has that. A cloud server is a VM itself:
+   it has it only where the provider offers "nested virtualization", and is slower. A workspace
+   takes 4 CPUs and 8 GiB of memory unless you say otherwise.
+2. **Give it your ssh key** as you order it: the public half (`~/.ssh/id_ed25519.pub`, say) of the
+   Mac account that runs desolate.
+3. **Log in once, and look for KVM.** This is also where ssh asks whether the machine is the one
+   you mean:
+
+   ```bash
+   ssh ubuntu@203.0.113.10 ls /dev/kvm
+   ```
+
+   It prints `/dev/kvm`. If there is no such file, turn virtualization on in the machine's BIOS, or
+   take another server: `box add` does not stop at this, and the VMs would be many times slower.
+4. **Add it,** by a short name of your choosing. The first time takes several minutes:
+
+   ```bash
+   desolate box add den ubuntu@203.0.113.10
+   ```
+
+Leave Ubuntu's automatic security updates on: the setup keeps them from restarting a VM that is
+running. A new kernel is used once you restart the machine yourself.
+
+**When you are done with it,** bring its domains home, look that they are (`desolate list`), and
+forget it here:
+
+```bash
+desolate domain acme bring --stop
+desolate box remove den
+```
+
+Then delete the server at its provider, and look that its address went with it: many go on charging
+for a server that is only turned off. On a machine you keep, run `desolate box run den -- destroy
+--all` before `box remove`, which takes desolate's domains and VMs off it.
 
 ## What goes, and what stays
 
