@@ -1269,6 +1269,12 @@ attempt(60);`,
       // What T2 cannot show: the command crosses `limactl shell` into a real VM, where a word
       // with quotes, `$(...)` or a leading dash must still be one word.
       stack.step("a workspace starts a workspace");
+      // Root in it flushed its firewall and changed its resolver (forced egress, above): its own
+      // names are answered again once it has started again.
+      for (const verb of ["stop", "start"]) {
+        const did = stack.quiet(verb, "a/w1");
+        assert.equal(did.code, 0, did.stderr);
+      }
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const until = async (probe: () => boolean, ms: number) => {
         for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000))
