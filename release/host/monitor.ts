@@ -98,7 +98,7 @@ declare namespace vmOfFiles {
 
 /** One question to a workspace's daemon on a stream `open` makes: its one line, as JSON, or
  *  null when it did not answer in time, or not with an object. */
-export const askOnce = (open: () => Duplex, question: string, most = 64 * 1024) =>
+export const askOnce = (open: () => Duplex, question: string, most = 64 * 1024, ms = ASK_MS) =>
   new Promise<Record<string, unknown> | null>((resolve) => {
     const stream = open();
     let text = "";
@@ -107,9 +107,8 @@ export const askOnce = (open: () => Duplex, question: string, most = 64 * 1024) 
       stream.destroy();
       resolve(value);
     };
-    const timer = setTimeout(() => done(null), ASK_MS);
-    stream.on("error", () => done(null));
-    stream.on("close", () => done(null));
+    const timer = setTimeout(() => done(null), ms);
+    for (const gone of ["error", "end", "close"]) stream.on(gone, () => done(null));
     // Decoded as a stream: a character split across two chunks is one character.
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => {

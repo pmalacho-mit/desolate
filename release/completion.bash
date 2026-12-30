@@ -53,20 +53,21 @@ _desolate() {
     # The verbs and each one's flags are the help's (T1, tests/v3/t1/cli-flags.test.ts, holds
     # them equal): one arm a verb, and an arm lists every flag its verb takes.
     if [ "$COMP_CWORD" -eq 1 ]; then
-        words="bootstrap doctor version destroy down clone fetch repos keys domain up list status board start stop resize rm exec editor ui ports offers branches issues issue review push approve root net git events notify agent suede upstream settings host-key completion help"
+        words="bootstrap doctor version destroy down clone fetch repos keys domain box up list status board start stop resize rm exec editor ui ports offers branches issues issue review push approve root net git events notify agent suede upstream settings host-key completion help"
     else
         case "$verb" in
             domain)
                 if [ "$COMP_CWORD" -eq 2 ]; then words="create $(_desolate_domains)"
                 elif [ "${COMP_WORDS[2]}" = create ]; then if [ "$COMP_CWORD" -gt 3 ]; then words="--title --repo"; fi
-                elif [ "$COMP_CWORD" -eq 3 ]; then words="add remove show size spawn stats env net secret"
+                elif [ "$COMP_CWORD" -eq 3 ]; then words="add remove show size spawn stats env net secret send bring carry"
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "$COMP_CWORD" -eq 4 ]; then words="show open enforce allow deny recommend hold local"
                 elif [ "${COMP_WORDS[3]:-}" = net ] && [ "${COMP_WORDS[4]:-}" = recommend ]; then words="--all"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -eq 4 ]; then words="list set copy on off rm show import"
                 elif [ "${COMP_WORDS[3]:-}" = secret ] && [ "$COMP_CWORD" -gt 5 ]; then
                     case "${COMP_WORDS[4]:-}" in set) words="--hosts --headers --anywhere" ;; copy) words="--all --from --exclude $(_desolate_domains)" ;; on) words="--ttl" ;; import) words="--dry-run --print-env --in-place --choose" ;; esac
-                else case "${COMP_WORDS[3]:-}" in add) words="--repo $(_desolate_repos)" ;; remove) words="--repo --discard $(_desolate_repos)" ;; size) words="--cpus --memory --disk --clear" ;; spawn) words="--max" ;; stats) words="--json" ;; env) words="--from $(_desolate_repos)" ;; esac
+                else case "${COMP_WORDS[3]:-}" in send) words="--to --stop" ;; bring) words="--stop --without-box" ;; carry) [ "$COMP_CWORD" -gt 4 ] || words="add remove" ;; add) words="--repo $(_desolate_repos)" ;; remove) words="--repo --discard $(_desolate_repos)" ;; size) words="--cpus --memory --disk --clear" ;; spawn) words="--max" ;; stats) words="--json" ;; env) words="--from $(_desolate_repos)" ;; esac
                 fi ;;
+            box) if [ "$COMP_CWORD" -eq 2 ]; then words="add list remove run"; fi ;;
             up) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_domains)"; else words="--name --branch --checkout --base --fetch --cpus --memory --disk"; fi ;;
             start|stop) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; fi ;;
             resize) if [ "$COMP_CWORD" -eq 2 ]; then words="$(_desolate_workspaces)"; else words="--cpus --memory --disk"; fi ;;

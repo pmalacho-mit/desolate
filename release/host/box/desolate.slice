@@ -1,0 +1,6 @@
+# Every VM of desolate's, together: when they take more than this, one of them is ended, and the
+# machine and its ssh go on. (A VM's /tmp and /dev/shm count: they are memory.)
+[Unit]
+Description=desolate's VMs
+[Slice]
+MemoryMax=85%

@@ -42,7 +42,12 @@ that ended 77 is a workspace's spawn or close the host refused.)`;
 // Every line the CLI prints passes here: text another wrote (a branch, a path in a commit, a
 // VM's error) never reaches the terminal as something it would act on (shared/text.ts).
 const out = (line: string) => process.stdout.write(`${forTerminal(line)}\n`);
-const err = (line: string) => process.stderr.write(`${forTerminal(line)}\n`);
+// (For the dashboard, by the one stream: why it failed is then read after all it said. What waits
+// in stdout is passed by stderr, though both be one pipe.)
+const err = (line: string) =>
+  process[process.env.DESOLATE_PROGRESS === "dashboard" ? "stdout" : "stderr"].write(
+    `${forTerminal(line)}\n`,
+  );
 
 /** Whether a command line asks for help: `--help` or `-h` anywhere before a `--`. Asked, the
  *  command does not run. (Every verb's flags take `--help`, and none acted on it: `desolate
@@ -73,6 +78,11 @@ declare namespace askedForHelp {
 
 const main = async (argv: string[]): Promise<number> => {
   const [first, ...rest] = argv;
+  // What a Mac asks of a box as it moves a domain: a program's words, and no command of a person's.
+  if (first === "box-end") {
+    await (await import("./move.ts")).boxEnd(rest, out);
+    return Number(process.exitCode ?? EXIT.ok);
+  }
   const verb = first === "--version" ? "version" : first;
   // The command line, read by the verb's commands (shared/commands.ts).
   const read = () => parse([verb ?? "", ...rest]);
@@ -127,6 +137,17 @@ const main = async (argv: string[]): Promise<number> => {
       "desolate is not set up on this Mac yet: it was never bootstrapped here",
       "desolate bootstrap   (5 to 10 minutes the first time)",
     );
+  if (verb === "box") {
+    const { positionals, rest: command } = read();
+    return (await import("./boxes.ts")).boxCommand(positionals, command, out);
+  }
+  // What is asked of a workspace whose domain is on a box is asked there.
+  if (["start", "stop", "exec", "agent"].includes(verb)) {
+    const target = String(read().positionals[verb === "agent" ? 1 : 0] ?? "");
+    const { elsewhere } = await import("./move.ts");
+    const code = await elsewhere(target.split("/")[0]!, [verb, ...rest], out);
+    if (code !== null) return code;
+  }
   if (verb === "bootstrap") {
     const { values } = read();
     const { bootstrap } = await import("./bootstrap.ts");

@@ -15,7 +15,7 @@ import { formatBytes } from "../shared/limits.ts";
 import { isSlug } from "../shared/names.ts";
 import { because } from "./failures.ts";
 import { paths } from "./paths.ts";
-import { backend, ROOT_VM } from "./stack.ts";
+import { backend, guestUid, ROOT_VM } from "./stack.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type {
   Call,
@@ -234,7 +234,7 @@ export const restoreRootState = async (out: Out, rootHoldsKeys: boolean): Promis
     for (const domain of domainsOnHost()) {
       const made = await b.exec(
         ROOT_VM,
-        ["bash", "/desolate/release/root/proxy-user.sh", String(process.getuid!()), domain],
+        ["bash", "/desolate/release/root/proxy-user.sh", guestUid(ROOT_VM), domain],
         { root: true, timeoutMs: 60_000 },
       );
       if (made.code !== 0)

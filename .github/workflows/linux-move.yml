@@ -1,0 +1,108 @@
+name: linux-move
+#
+# A domain sent from a Mac's side (the end-to-end tests' stack, in containers) to a real box on the
+# same runner, set up by `desolate box add`, and brought back (tests/v3/box/move.sh). `times` is
+# the same with 150,000 files, at no delay and at 40 ms each way; it claims nothing. `units` is the
+# box's own first two steps, for what this branch changes in them. Only a push to one of its
+# branches runs it. Every value it uses is made up; it is given no secret, and a token that may
+# only read.
+on:
+  push:
+    branches: [mac/linux-move, mac/linux-ui, mac/linux-ports]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-move-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    strategy:
+      fail-fast: false
+      matrix:
+        # (The first claim makes what the claims about the way back begin from.)
+        include:
+          - { part: there, only: "^refuses|^away|^a line cut" }
+          - { part: back, only: "^refuses|on the way back|^brought back" }
+          - { part: again, only: "on the way there|same second" }
+          - { part: beside, only: "beside the last pass|that is lost|conversation" }
+          - { part: page, only: "^on the page" }
+    env: { MOVE_CLAUDE: "1", MOVE_ONLY: "${{ matrix.only }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "move-${{ matrix.part }}", path: move.txt, retention-days: 14 }
+
+  # Its editor and dev servers in this machine's browser, over its own ssh, with the times.
+  ports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    env: { MOVE_PORTS: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ports, path: move.txt, retention-days: 14 }
+
+  times:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    strategy: { fail-fast: false, matrix: { delay: [0, 40] } }
+    env: { MOVE_FILES: "100000", MOVE_DELAY: "${{ matrix.delay }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: bash tests/v3/box/move.sh 2>&1 | tee move.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "times-${{ matrix.delay }}", path: move.txt, retention-days: 14 }
+
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --legacy-peer-deps
+      - run: docker build -q -t desolate/base:latest -f release/image/Dockerfile release
+      - run: tests/v3/run.sh t2 tests/v3/t2/26-move-files.test.ts tests/v3/t2/27-move-stages.test.ts
+      # (Its box a stand-in: one that restarted, one that lies.)
+      - run: tests/v3/run.sh t2 tests/v3/t2/28-box-ports.test.ts
+        if: ${{ !cancelled() }}
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { BOX_OUT: "${{ github.workspace }}/box-out" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: sudo -E python3 -B tests/v3/box/check.py setup
+      - run: sudo -E python3 -B tests/v3/box/check.py start
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: box-out/, retention-days: 14 }

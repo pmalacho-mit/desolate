@@ -1283,6 +1283,7 @@ const REPLIES = {
   "forge.set": ignored,
   "keys.list": of(list(shape({ repo, role: oneOf("read", "write") }))),
   "repo.prepare": prepared,
+  "repo.adopt": of(shape({ repo, defaultBranch: orNull(branch) })),
   "repo.fetch": of(
     shape({
       repo,

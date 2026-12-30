@@ -52,10 +52,13 @@ describe("T1 tab completion", () => {
     assert.deepEqual(complete("ap"), ["approve"]);
     assert.deepEqual(complete("domain", "dev", ""), [
       "add",
+      "bring",
+      "carry",
       "env",
       "net",
       "remove",
       "secret",
+      "send",
       "show",
       "size",
       "spawn",

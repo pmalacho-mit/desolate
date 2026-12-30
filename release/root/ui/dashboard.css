@@ -136,7 +136,7 @@ ul.rows { container-type: inline-size; }
 .what .name, .what .line, .checkout { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); min-height: var(--row); margin: 0; }
 .what .name { font-weight: 600; }
 .what .line, .checkout { font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
-.what pre { margin: 0; padding: var(--s2) 10px; background: var(--raise); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.what pre, .move pre { margin: 0; padding: var(--s2) 10px; background: var(--raise); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 /* An offer: "Offered" and "from" in one column, so the names after them line up. */
 /* One label column for every row of a list (Issue, Offered, Asks, Stuck, Outlived, Failed), so
    the names start at the same place on every row, not at each row's own longest label. */
@@ -146,7 +146,7 @@ ul.rows { container-type: inline-size; }
 /* What a workspace said of itself: its colour, as a dot, before its words. */
 .what .line[data-says] { flex-wrap: nowrap; align-items: flex-start; line-height: var(--row); }
 /* The step a workspace is at: whole from the root, fitted to its row here, all of it in its title. */
-.what .line.fit { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: var(--row); }
+.what .line.fit, .move .line.fit { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: var(--row); }
 .said { flex: none; width: 8px; height: 8px; margin-top: calc((var(--row) - 8px) / 2); border-radius: 50%; background: var(--gray); }
 .said.blue { background: var(--blue); } .said.green { background: var(--green); } .said.yellow { background: var(--yellow); }
 .said.orange { background: var(--orange); } .said.red { background: var(--red); }
@@ -206,6 +206,8 @@ form.inline { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: cente
 .resize .field { margin: 0; }
 .resize input[type="number"] { width: 7em; }
 .resize .sub { flex-basis: 100%; }
+/* A domain on a box, or on its way: where it is, and the form that sends it or brings it back. */
+.move { display: grid; gap: var(--s2); margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; line-height: var(--row); overflow-wrap: anywhere; }
 .new-domain { display: grid; gap: var(--s3); }
 .new-domain .choices { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .new-domain label.choice { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }

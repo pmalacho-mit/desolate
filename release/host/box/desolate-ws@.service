@@ -1,0 +1,12 @@
+[Unit]
+Description=desolate workspace VM %j-%i
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/desolate/run-vm.sh
+TimeoutStopSec=200
+User=dsl-%j%i
+PrivateNetwork=yes
+BindPaths=/srv/desolate/vm/%j-%i/state:/vm /srv/desolate/vm/%j-%i/out:/out
+BindReadOnlyPaths=/srv/desolate/vm/%j-%i/conf:/conf /srv/desolate/vm/%j-%i/link:/link
+BindPaths=/run/desolate/view/%j-%i/repos:/shares/repos /run/desolate/view/%j-%i/outbox:/shares/outbox /run/desolate/view/%j-%i/cache:/shares/cache
+BindReadOnlyPaths=/run/desolate/view/%j-%i/inbox:/shares/inbox /run/desolate/view/%j-%i/mirrors:/shares/mirrors

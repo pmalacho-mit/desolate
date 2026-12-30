@@ -32,10 +32,17 @@ import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
 import { resetOnExit, screenOf, terminalFilter } from "./terminal-filter.ts";
 import { BEAT_MS, elapsed } from "../shared/step.ts";
-import { alive, connectWorkspace, disconnectWorkspace, editorPort } from "./daemon-client.ts";
+import {
+  alive,
+  boxEditor,
+  connectWorkspace,
+  disconnectWorkspace,
+  editorPort,
+} from "./daemon-client.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { retiredAt, stale } from "./retired.ts";
 import { sharedFolderRefusal } from "./install-folder.ts";
+import { boxWith, forgetMoves, namesOf, refuseAway } from "./move.ts";
 import { backend, ensureProxyUser, forgetSecrets, rootctl } from "./stack.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type {
@@ -48,7 +55,7 @@ import type {
   Throws,
 } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { setEnv } from "../.harness/env.ts";
-import type { emptyHome, homeHas, readState, writeInHome } from "../.harness/home.ts";
+import type { emptyHome, homeHas, readState, writeInHome, writeState } from "../.harness/home.ts";
 import type { daemonRefusesRules, daemonWritesRules } from "../.harness/host-local-services.ts";
 import type {
   collect,
@@ -395,14 +402,19 @@ const rawWatcher = (): Shown => {
  *  its whole credential, and a VM exec's arguments are those of the Mac's ssh, which every
  *  macOS user reads (`ps`). `docker`: its docker step. */
 export const startScript = (
-  b: Pick<Backend, "exec" | "link">,
+  b: Pick<Backend, "exec" | "link" | "guestUid">,
   vm: string,
   timeoutMs: number,
   ...docker: ["docker"] | []
 ) =>
   b.exec(
     vm,
-    ["bash", `${guest.release}/workspace/start.sh`, String(process.getuid!()), ...docker],
+    [
+      "bash",
+      `${guest.release}/workspace/start.sh`,
+      String(b.guestUid?.(vm) ?? process.getuid!()),
+      ...docker,
+    ],
     { root: true, timeoutMs, input: `${b.link(vm).guest}\n` },
   );
 
@@ -549,7 +561,7 @@ const STILL_STARTING = "   (still starting: it opens once it listens)";
 /** editor.sh's line for a workspace: with the host's last retiring, and `new` when its VM was
  *  just started, which makes its token new. */
 export const editorLine = (w: { domain: string; workspace: string }, booted: boolean) =>
-  `bash ${guest.release}/workspace/editor.sh ${editorHostname(INSTANCE, w.domain, w.workspace)} ${retiredAt()}${booted ? " new" : ""}`;
+  `bash ${guest.release}/workspace/editor.sh ${editorHostname(namesOf(w.domain), w.domain, w.workspace)} ${retiredAt()}${booted ? " new" : ""}`;
 
 declare namespace editorLine {
   /** a start that booted the VM asks for a new token; one of a running VM, and bootstrap's
@@ -568,6 +580,18 @@ declare namespace editorLine {
         "\\.localhost 0$"
       >,
     ]
+  >;
+  /** on a box, under the name the Mac's browser opens it at: that Mac's instance's */
+  export type OfItsMac = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<typeof writeState, [name: "moved/lent.json", text: '{"names":"t1"}']>,
+    ],
+    Expect<
+      Invoke<typeof editorLine, [w: { domain: "lent"; workspace: "w1" }, booted: false]>,
+      "endsWith",
+      "/workspace/editor.sh lent-w1-editor-abd51c.localhost 0"
+    >
   >;
 }
 
@@ -628,9 +652,10 @@ export const startServices = async (plan: WorkspacePlan, booted = true) => {
   // Its one line, whole as the VM said it (bounded only against a flood, and a cut is
   // marked): the terminal wraps it, the dashboard fits it.
   const line = /^devcontainer: (.*)$/m.exec(dev.stdout)?.[1]?.trim();
-  const devcontainer = line
+  let devcontainer = line
     ? printable(line)
     : `FAILED: ${fromVm(plan, "devcontainer", dev.stderr || dev.stdout, 2).replace(/\n/g, " ") || "it said nothing"}`;
+  devcontainer += await (await import("./move.ts")).takeIn(plan);
   // (With the time the host last retired the tokens: a token older than that is made again.)
   // The editor's token is made new at each start of its VM, as the link's is: its server
   // starts then anyway, so nothing running is lost. Bootstrap leaves it alone, since making it
@@ -694,7 +719,10 @@ export const editorUrl = async (w: Workspace): Promise<{ url: string } | { error
 };
 
 export const editor = async (target: string | undefined, out: Out, json: boolean) => {
-  const w = await find(target);
+  const w = await find(target, false);
+  const url = await boxEditor(w.vm);
+  if (url) return out(json ? JSON.stringify({ url }) : url);
+  refuseAway(w.domain);
   if ((await backend().info(w.vm)).status !== "running")
     refuse(
       `${w.domain}/${w.workspace} is not running`,
@@ -719,8 +747,8 @@ const locateSpec = (reposDir: string, c: { repo: string; kind: string; name: str
 };
 
 export const urlsOf = (plan: { domain: string; workspace: string }) => ({
-  editor: `http://${editorHostname(INSTANCE, plan.domain, plan.workspace)}:${editorHostPort()}`,
-  dev: `http://${devHostname(INSTANCE, plan.domain, plan.workspace)}`,
+  editor: `http://${editorHostname(namesOf(plan.domain), plan.domain, plan.workspace)}:${editorHostPort()}`,
+  dev: `http://${devHostname(namesOf(plan.domain), plan.domain, plan.workspace)}`,
 });
 
 declare namespace urlsOf {
@@ -839,6 +867,7 @@ export const up = async (
   json: boolean,
 ) => {
   if (!domain) refuse("which domain?", "desolate up <domain> [--name <workspace>]", EXIT.usage);
+  refuseAway(domain!);
   const shared = sharedFolderRefusal();
   if (shared) refuse(shared.why, shared.fix);
   // --started-by <workspace>: the workspace of this domain that asked for this one (`desolate
@@ -922,7 +951,7 @@ export const up = async (
     : null;
   const domainSize = view.size;
   let template: string | null = null;
-  if (b.kind !== "fake" && valueOf(TEMPLATES) === "on") {
+  if (b.kind === "vz" && valueOf(TEMPLATES) === "on") {
     const { ensure } = await import("./templates.ts");
     const say = (line: string) =>
       json ? process.stderr.write(`${forTerminal(line)}\n`) : out(line);
@@ -943,6 +972,9 @@ export const up = async (
   const mine = (key: string) =>
     spawnSync("git", ["config", "--global", key], { encoding: "utf8" }).stdout?.trim() ?? "";
   const author = { name: mine("user.name"), email: mine("user.email") };
+  // (Asked again where it takes its checkouts, and where its VM starts: a template took minutes,
+  // and the domain may have begun to leave.)
+  refuseAway(domain!);
   // Checked to name this workspace's own VM, in this domain (replies.ts).
   const plan = await rootctl(
     "workspace.plan",
@@ -981,6 +1013,7 @@ export const up = async (
     if (template) await b.clone(template, specOf(plan, view.repos));
     else await b.create(specOf(plan, view.repos));
     made = true;
+    refuseAway(domain!);
     await b.start(plan.vm);
     phase("VM booted");
     ({ editorDown, editorStarting, devcontainer } = await startServices(plan));
@@ -1084,6 +1117,8 @@ export const list = async (out: Out, json: boolean, only?: string) => {
     // Its environment, while it is built for its first workspace (templates.ts): planned
     // as a workspace named "template" meanwhile, and not one.
     building: d.workspaces.some((w) => w.workspace === "template"),
+    // The box it is on (move.ts), where its workspaces are, whatever is said of those here.
+    ...((box) => box && { box })(boxWith(d.slug)),
     workspaces: d.workspaces
       .filter((w) => w.workspace !== "template")
       .map((w) => ({
@@ -1128,7 +1163,7 @@ export const list = async (out: Out, json: boolean, only?: string) => {
     else if (d.workspaces.length === 0) out(`  (no workspaces: desolate up ${d.domain})`);
     for (const w of d.workspaces)
       out(
-        `  ${d.domain}/${w.workspace}  ${w.status}${w.isolated ? "" : "  [not isolated]"}  ${w.checkouts.map((c) => `${c.repo}@${c.now}`).join(", ")}${w.size ? `  (${w.size.cpus} CPU, ${Math.round(w.size.memoryMiB / 1024)} GiB)` : ""}  ${w.startedBy ? `started by ${w.startedBy}${w.outlived ? " (removed since: this one outlived it)" : ""}` : "started by you"}`,
+        `  ${d.domain}/${w.workspace}  ${d.box ? `on ${d.box}` : w.status}${w.isolated ? "" : "  [not isolated]"}  ${w.checkouts.map((c) => `${c.repo}@${c.now}`).join(", ")}${w.size ? `  (${w.size.cpus} CPU, ${Math.round(w.size.memoryMiB / 1024)} GiB)` : ""}  ${w.startedBy ? `started by ${w.startedBy}${w.outlived ? " (removed since: this one outlived it)" : ""}` : "started by you"}`,
       );
   }
 };
@@ -1513,20 +1548,24 @@ export const resize = async (target: string | undefined, given: Partial<Size>, o
   out(`next: desolate start ${name}`);
 };
 
-const find = async (target: string | undefined) => {
+/** `check`, false: for what may be done to a workspace whose domain is away. */
+const find = async (target: string | undefined, check = true) => {
   const { domain, workspace } = splitTarget(target);
+  if (check) refuseAway(domain);
   return rootctl("workspace.get", { domain, name: workspace }, { quiet: true });
 };
 
-export const stop = async (target: string | undefined, out: Out) => {
-  const w = await find(target);
+export const stop = async (target: string | undefined, out: Out, look = true) => {
+  const w = await find(target, false);
   const b = backend();
   // The VM first: its link's port is let go only once nothing in a VM can still dial it (a
   // freed port is anyone's on this machine to take; shared/link.ts).
   if ((await b.info(w.vm)).status === "running") {
     // What it holds, seen once more before it stops: what the dashboard's Delete goes by
-    // while it is stopped. A look that fails says so, and Delete stays off.
-    await lookAtStop(w).catch(() => {});
+    // while it is stopped. A look that fails says so, and Delete stays off. (With no `look`, for a
+    // move, off too: other files are there after it, and git reads all that rsync wrote.)
+    if (look) await lookAtStop(w).catch(() => {});
+    else forget(w.vm);
     await b.stop(w.vm);
   }
   await disconnectWorkspace(w.vm);
@@ -1627,6 +1666,7 @@ export const start = async (target: string | undefined, out: Out) => {
     // Its link's connections from its last run end before the start makes its link token
     // new (lima.ts): one proved with the old token carries nothing past it.
     await disconnectWorkspace(w.vm);
+    refuseAway(w.domain);
     await b.start(w.vm);
   }
   const { devcontainer, editorDown, editorStarting } = await startServices(
@@ -1845,14 +1885,38 @@ declare namespace keepLooks {
   >;
 }
 
-/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo). */
-export const forgetLooks = (domain: string, repo: string) => {
+/** A repository's checkouts leave the domain's looks with it (domains.ts removeRepo); all do as
+ *  the domain's files come from another machine (move.ts). */
+export const forgetLooks = (domain: string, repo?: string) => {
   const looks = looksOf(domain);
-  const own = `${guest.workspaces}/${repo}`;
+  const own = repo ? `${guest.workspaces}/${repo}` : guest.workspaces;
   for (const p of Object.keys(looks)) if (p === own || p.startsWith(`${own}/`)) delete looks[p];
   fs.mkdirSync(path.dirname(looksFile(domain)), { recursive: true, mode: 0o700 });
   fs.writeFileSync(looksFile(domain), JSON.stringify(looks));
 };
+
+declare namespace forgetLooks {
+  /** with no repository named, no checkout's look is left; the control: ByCheckout, above */
+  export type All = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof keepLooks,
+        [
+          domain: "acme",
+          checkouts: ["/workspaces/acme/web"],
+          look: { at: "2026-12-14T10:00:00Z"; lost: [] },
+        ]
+      >,
+      Invoke<typeof forgetLooks, [domain: "acme"]>,
+    ],
+    Expect<
+      Invoke<typeof lostOnMac, [domain: "acme", checkouts: ["/workspaces/acme/web"]]>,
+      "=",
+      ["/workspaces/acme/web was not looked at as its workspace stopped or was removed"]
+    >
+  >;
+}
 
 /** What each checkout folder of a domain held when last seen (keepLooks), for its removal:
  *  one seen clean says nothing; one that had something, or was never looked at, is named. */
@@ -2028,6 +2092,7 @@ export const remove = async (
         "a domain name is a slug: lowercase letters, digits and single dashes, at most 40",
         EXIT.usage,
       );
+    refuseAway(target, true);
     // Nothing would be lost, unless the person says to discard it: what the root holds of the
     // domain's, and each checkout as last seen. Asked before anything of the domain's is taken
     // away. While a workspace remains, the root refuses (domain.remove, below).
@@ -2062,7 +2127,9 @@ export const remove = async (
     // The root's ordinary user answers this, so what the Mac deletes is named by the person's
     // checked name, and only once the root says it removed exactly that domain (replies.ts).
     const result = await rootctl("domain.remove", { slug: target }, { quiet: true });
+    await backend().places?.take(target);
     fs.rmSync(looksFile(target), { force: true });
+    forgetMoves(target);
     // What else was the domain's goes with it, so a domain made later with its name starts
     // with none of it: its secrets (root's to delete, once the root's user has stopped its
     // secrets proxy: domain.remove, just above), its template, its spawn limit, its remote in
@@ -2090,7 +2157,8 @@ export const remove = async (
       `desolate rm ${target}`,
       EXIT.usage,
     );
-  const w = await find(target);
+  refuseAway(splitTarget(target).domain, true);
+  const w = await find(target, false);
   // What was last seen of its checkouts, kept for its domain past it (keepLooks): as it
   // stopped, or by --if-clean just below.
   const running = (await backend().info(w.vm)).status === "running";

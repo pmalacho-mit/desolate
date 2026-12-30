@@ -14,6 +14,7 @@ import { listsDomains, opened, refusalIn, unformedNotes } from "./replies.ts";
 import type { Answer, Op } from "./replies.ts";
 import { guest, INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { limaBackend } from "./vm/lima.ts";
+import { systemdBackend } from "./vm/systemd.ts";
 import { vmSize } from "../shared/size.ts";
 import type { Backend, VmSpec } from "./vm/types.ts";
 import type { Expect, Given, Invoke } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -26,7 +27,7 @@ export type ForgeConfig = {
   ssh: { user: string; host: string; port: number };
   knownHosts: string;
 };
-export type Config = { backend: "fake" | "vz"; forge: ForgeConfig };
+export type Config = { backend: Backend["kind"]; forge: ForgeConfig };
 
 const CONFIG = path.join(paths.state, "config.json");
 export const config = (): Config | null => readJson<Config | null>(CONFIG, null);
@@ -40,10 +41,13 @@ export const useBackend = (b: Backend) => {
   loaded = b;
 };
 
-/** Which backend this invocation uses: vz, the one there is, unless a test run loaded its
- *  stand-in into this very command (section 13.2). `fake` is never a default, and no
+/** Which backend this invocation uses: the machine's (vz on a Mac, systemd on a Linux box),
+ *  unless a test run loaded its stand-in into this very command (section 13.2). `fake` is never a default, and no
  *  variable or setting selects it, so a stack cannot quietly be the unisolated kind. */
-export const backendKind = (testsLoaded = loaded?.kind): Config["backend"] => {
+export const backendKind = (
+  testsLoaded = loaded?.kind,
+  platform: string = process.platform,
+): Config["backend"] => {
   const stored = config()?.backend;
   if (stored === "fake" && testsLoaded !== "fake")
     refuse(
@@ -55,12 +59,12 @@ export const backendKind = (testsLoaded = loaded?.kind): Config["backend"] => {
       `the tests' fake backend is loaded, but this stack was bootstrapped on ${stored}`,
       "unset NODE_OPTIONS",
     );
-  return testsLoaded === "fake" ? "fake" : "vz";
+  return testsLoaded === "fake" ? "fake" : platform === "linux" ? "systemd" : "vz";
 };
 
 declare namespace backendKind {
   /** the fake backend (no isolation at all) only when a test run loaded it into this command;
-   *  the control: vz, whatever DESOLATE_BACKEND (no longer read) says */
+   *  the control: the machine's own, whatever DESOLATE_BACKEND (no longer read) says */
   export type FakeOnlyLoaded = [
     Given<
       [Invoke<typeof emptyHome>],
@@ -68,7 +72,10 @@ declare namespace backendKind {
     >,
     Given<
       [Invoke<typeof emptyHome>, Invoke<typeof setEnv, [name: "DESOLATE_BACKEND", value: "fake"]>],
-      Expect<Invoke<typeof backendKind>, "=", "vz">
+      [
+        Expect<Invoke<typeof backendKind, [undefined, platform: "darwin"]>, "=", "vz">,
+        Expect<Invoke<typeof backendKind, [undefined, platform: "linux"]>, "=", "systemd">,
+      ]
     >,
     Given<
       [
@@ -108,11 +115,15 @@ let cached: Backend | null = null;
 export const backend = (): Backend => {
   if (cached) return cached;
   const kind = backendKind();
-  cached = kind === "fake" ? loaded! : limaBackend();
+  cached = kind === "fake" ? loaded! : kind === "systemd" ? systemdBackend() : limaBackend();
   return cached;
 };
 
 export const ROOT_VM = rootVmName(INSTANCE);
+
+/** The uid of a VM's ordinary user, which its scripts are told: this process's own, but where
+ *  each VM has a user of its own (vm/systemd.ts). */
+export const guestUid = (vm: string) => String(backend().guestUid?.(vm) ?? process.getuid!());
 
 export const rootSpec = (): VmSpec => ({
   name: ROOT_VM,
@@ -524,7 +535,7 @@ export const ensureProxyUser = async (domain: string) => {
   if (proxyUsers.has(domain)) return;
   const result = await backend().exec(
     ROOT_VM,
-    ["bash", `${guest.release}/root/proxy-user.sh`, String(process.getuid!()), domain],
+    ["bash", `${guest.release}/root/proxy-user.sh`, guestUid(ROOT_VM), domain],
     { root: true, timeoutMs: 60_000 },
   );
   if (result.code !== 0)

@@ -58,9 +58,10 @@ export type LoadOptions = { until?: RegExp; ms?: number; settle?: number; screen
 export const openBrowser = async (
   chrome: string,
   profile: string,
-  size: { width?: number; height?: number } = {},
+  size: { width?: number; height?: number; resolve?: string } = {},
 ) => {
-  const { width = 1280, height = 900 } = size;
+  // `resolve`: more of Chrome's own rules for names, before the one that is always there.
+  const { width = 1280, height = 900, resolve = "" } = size;
   fs.mkdirSync(profile, { recursive: true });
   const portFile = path.join(profile, "DevToolsActivePort");
   fs.rmSync(portFile, { force: true });
@@ -78,23 +79,27 @@ export const openBrowser = async (
       // fetch", ERR_INSUFFICIENT_RESOURCES); with none, the browser stopped answering DevTools.
       "--disable-dev-shm-usage",
       `--user-data-dir=${profile}`,
-      "--host-resolver-rules=MAP *.localhost 127.0.0.1",
+      `--host-resolver-rules=${resolve}MAP *.localhost 127.0.0.1`,
       "--remote-debugging-port=0",
       `--window-size=${width},${height}`,
       "about:blank",
     ],
     { stdio: "ignore" },
   );
+  let ended = "";
   const exited = new Promise((resolve) => browser.once("exit", resolve));
+  browser.once("exit", (code, signal) => (ended = `it ended: ${signal ?? code}`));
   let ws: WebSocket;
   try {
-    // Chrome writes the port it chose into the profile.
+    // Chrome writes the port it chose into the profile. (On a runner with 4 processors, beside
+    // the stack's containers, it was not there within 10 s.)
     let port = "";
-    for (let i = 0; i < 100 && !port; i++) {
+    for (let i = 0; i < 600 && !port && !ended; i++) {
       await sleep(100);
       if (fs.existsSync(portFile)) port = fs.readFileSync(portFile, "utf8").split("\n")[0]!.trim();
     }
-    if (!port) throw new Error(`Chrome (${chrome}) did not start`);
+    if (!port)
+      throw new Error(`Chrome (${chrome}) did not start: ${ended || "nothing from it in 60 s"}`);
     const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as {
       webSocketDebuggerUrl: string;
     };

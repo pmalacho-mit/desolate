@@ -1,0 +1,9 @@
+[Unit]
+Description=desolate: views of the shared files, and the root VM's network
+After=network.target local-fs.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/desolate/ready.sh
+[Install]
+WantedBy=multi-user.target

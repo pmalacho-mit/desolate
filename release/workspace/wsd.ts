@@ -549,8 +549,9 @@ export const portsService = (
       return void connection.end(`${JSON.stringify({ ok: false, error: "unknown op" })}\n`);
     if (Array.isArray(asked.reserve)) hold(asked.reserve.map(Number));
     // Every watch line asks for a look at the checkouts it names (the host sends its line
-    // again when the dashboard is opened).
-    if (op === "watch") ask(asked.look);
+    // again when the dashboard is opened). One that names none (a second watcher's: a box's
+    // workspace, watched from the Mac too) leaves what the first asked as it is.
+    if (op === "watch" && asked.look !== undefined) ask(asked.look);
     if (!watching) {
       if (watchers.size >= most) watchers.keys().next().value?.destroy();
       watchers.set(connection, null);
@@ -656,6 +657,20 @@ declare namespace portsService {
       held: [[], [], []];
       asked: [["/workspaces/acme/app"], ["/workspaces/acme/app"]];
     }
+  >;
+  /** a watch line that names none (a box's workspace, watched from the Mac too) asks for nothing:
+   *  the host's list stays */
+  export type NoLook = Expect<
+    Invoke<
+      typeof watching,
+      [
+        service: typeof portsService,
+        requests: ['{"op":"watch","look":["/workspaces/acme/app"]}', '{"op":"watch"}'],
+        replies: [{ listeners: [] }],
+      ]
+    >,
+    "matches",
+    { asked: [["/workspaces/acme/app"]] }
   >;
   /** what a watcher may cost: past `most` watchers the oldest is let go, the others kept;
    *  a request line past 64 KiB is not kept growing, and its connection is closed */

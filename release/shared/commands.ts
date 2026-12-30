@@ -476,6 +476,44 @@ domain <domain> remove --repo <repo> [--discard]
   --discard loses what would be lost.
   risk!: With --discard, the domain's clone of the repository is deleted with what was not pushed.
 
+domain <domain> send --to <box:text> [--stop]
+  = move it, its work and its conversations, to a box
+  Sends a domain to a Linux machine added with desolate box add: its repositories with their
+  uncommitted work, stashes and worktrees, and what is marked to go with them (desolate domain
+  <domain> carry). It goes while you work; then its workspaces stop (--stop allows it), what changed
+  since goes, and they start there. Until desolate domain <domain> bring, it is used there.
+  risk: Its workspaces are stopped, with what runs in them. What git ignores stays here.
+  risk: That machine then holds the domain's files, and the secrets you marked to go with it.
+
+domain <domain> bring [--stop] [--without-box]
+  = bring it back from its box, with the work done there
+  Brings a domain back from the box it was sent to, with the commits, uncommitted work and
+  conversations made there. It arrives beside this Mac's copy, and takes its place once whole.
+  --without-box is for a box that is lost: it is not asked, and this Mac's copy is used again as it
+  was when sent.
+  risk: Its workspaces on the box are stopped, with what runs in them.
+  risk: What this Mac's copy held is replaced; it is kept beside it until the next send.
+  risk: With --without-box, what was done on the box since the send is not brought.
+
+domain <domain> carry
+  = what goes with it beside its repositories, and what stayed
+  Lists what a domain's send and bring take from outside its repositories (Claude Code's
+  conversations, unless you say otherwise), and what stayed here the last time, with sizes.
+  risks: none
+
+domain <domain> carry add <what:text>
+  = mark a file or folder to go with it
+  Marks what goes with a domain when it is sent or brought: a path in its workspaces outside the
+  repositories (~/notes, /data/x), a file in one that git ignores (<owner>/<repo>/.env), or
+  secret:<NAME> for a secret's value. With ! before a path, it is left out.
+  risk: What you mark is copied to the box, a secret's value too, and every workspace of the
+    domain can read the files.
+
+domain <domain> carry remove <what:text>
+  = do not take it along any more
+  Takes one entry off the list of what goes with a domain when it is sent or brought.
+  risks: none
+
 domain <domain> size [--cpus <n:number>] [--memory <8g:size>] [--disk <60g:size>] [--clear] [--json]
   = what its new workspaces get (shown: the effective size)
   Sets the CPUs, memory and disk a domain's new workspaces get; --clear goes back to this Mac's
@@ -674,6 +712,31 @@ events [--replay <n:number>]
   Prints what happens as JSON lines, until stopped, for a script to act on: pushed, offered, status,
   approval-waiting, workspace-up, and more.
   risks: none
+
+# Another machine to work on (Linux):
+
+box add <name> <address:text>
+  = set up a Linux machine a domain can be sent to
+  Sets up a Linux machine (you@its-address) over your own ssh to run desolate's VMs, as a user of its own there, and
+  makes a key for this Mac to reach it with. Again on the same one, it brings desolate there up to
+  this Mac's.
+  risk: It installs packages, users and services on that machine with your sudo there.
+
+box list
+  = the machines added
+  Lists the Linux machines a domain can be sent to, and where each one is.
+  risks: none
+
+box remove <name:text>
+  = forget one
+  Forgets a machine added with desolate box add. What is on it stays there.
+  risk: Reaching it again takes desolate box add, which sets it up again.
+
+box run <name:text> -- <command>
+  = desolate on that machine, from here
+  Runs a desolate command on a box, on this terminal, as in desolate box run den -- exec acme/w1
+  -- claude --continue.
+  risk: The command does there what it does here: its own risks are that machine's.
 
 # Suede dependencies:
 
