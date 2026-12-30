@@ -86,16 +86,20 @@ export const openBrowser = async (
     ],
     { stdio: "ignore" },
   );
+  let ended = "";
   const exited = new Promise((resolve) => browser.once("exit", resolve));
+  browser.once("exit", (code, signal) => (ended = `it ended: ${signal ?? code}`));
   let ws: WebSocket;
   try {
-    // Chrome writes the port it chose into the profile.
+    // Chrome writes the port it chose into the profile. (On a runner with 4 processors, beside
+    // the stack's containers, it was not there within 10 s.)
     let port = "";
-    for (let i = 0; i < 100 && !port; i++) {
+    for (let i = 0; i < 600 && !port && !ended; i++) {
       await sleep(100);
       if (fs.existsSync(portFile)) port = fs.readFileSync(portFile, "utf8").split("\n")[0]!.trim();
     }
-    if (!port) throw new Error(`Chrome (${chrome}) did not start`);
+    if (!port)
+      throw new Error(`Chrome (${chrome}) did not start: ${ended || "nothing from it in 60 s"}`);
     const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as {
       webSocketDebuggerUrl: string;
     };
