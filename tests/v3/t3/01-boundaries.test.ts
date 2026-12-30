@@ -1269,6 +1269,12 @@ attempt(60);`,
       // What T2 cannot show: the command crosses `limactl shell` into a real VM, where a word
       // with quotes, `$(...)` or a leading dash must still be one word.
       stack.step("a workspace starts a workspace");
+      // Root in it flushed its firewall and changed its resolver (forced egress, above): its own
+      // names are answered again once it has started again.
+      for (const verb of ["stop", "start"]) {
+        const did = stack.quiet(verb, "a/w1");
+        assert.equal(did.code, 0, did.stderr);
+      }
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const until = async (probe: () => boolean, ms: number) => {
         for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000))
@@ -1312,6 +1318,60 @@ attempt(60);`,
       });
       assert.equal(seen.stdout.trim(), "0", "nothing in the words was run as a command, in the VM");
       assert.equal(fs.existsSync("/tmp/pwned"), false, "nor on the Mac");
+      // A command in it, by the one that started it: words as words, across two real VMs.
+      const ran = asUser(
+        "a/w1",
+        `desolate exec helper -- sh -c 'echo "$1"; exit 7' _ 'two  words; $(touch /tmp/pwned)'`,
+      );
+      assert.equal(ran.code, 7, ran.stderr);
+      assert.equal(ran.stdout, "two  words; $(touch /tmp/pwned)\n");
+      // Not by another domain's workspace, though its name is the starter's; nor the other way.
+      for (const [from, to] of [
+        ["b/w1", "helper"],
+        ["a/helper", "w1"],
+      ] as const) {
+        const no = asUser(from, `desolate exec ${to} -- id`);
+        assert.equal(no.code, 255, no.stdout);
+        assert.match(no.stderr, new RegExp(`${to} was not started by this workspace`));
+      }
+      // What T2 cannot show: on a real share a VM remembers a name it just looked up, and reads the
+      // old file after another VM's edit. The control does: read here, changed there by a plain
+      // command, read here again at once. With desolate exec, neither side reads an old one.
+      const dir = "/workspaces/acme/widgets/.worktrees/helper";
+      const put = (file: string, text: string) =>
+        `printf %s ${text} > ${dir}/.n && mv ${dir}/.n ${dir}/${file}`;
+      let old = 0;
+      for (let i = 0; i < 12; i++) {
+        asUser("a/helper", put("f", `${i}${"x".repeat(i)}`));
+        await sleep(i === 0 ? 1500 : 0);
+        asUser("a/w1", `cat ${dir}/f`);
+        asUser("a/helper", put("f", `${i}${"y".repeat(i + 1)}`));
+        if (!asUser("a/w1", `cat ${dir}/f`).stdout.includes("y")) old++;
+      }
+      assert.ok(old > 0, "control: without desolate exec an old file is read");
+      const ours = asUser(
+        "a/w1",
+        `cat > /tmp/seen.mjs <<'J'
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+process.chdir("${dir}");
+const there = (...c) => spawnSync("desolate", ["exec", "helper", "--", ...c], { encoding: "utf8" }).stdout;
+let old = 0;
+writeFileSync("f", ""); writeFileSync("g", "");
+for (let i = 0; i < 15; i++) {
+  const text = i + "z".repeat(i);
+  there("cat", "f");
+  writeFileSync(".n", text); renameSync(".n", "f");
+  if (there("cat", "f") !== text) old++;
+  readFileSync("g");
+  there("sh", "-c", 'printf %s "$1" > .m; mv .m g', "_", text);
+  if (readFileSync("g", "utf8") !== text) old++;
+}
+console.log("old", old);
+J
+node /tmp/seen.mjs; rm -f ${dir}/f ${dir}/g`,
+      );
+      assert.equal(ours.stdout, "old 0\n", ours.stderr);
       // Closed by the one that started it, once nothing in it would be lost.
       assert.equal(asUser("a/w1", "desolate close helper").code, 0);
       assert.ok(

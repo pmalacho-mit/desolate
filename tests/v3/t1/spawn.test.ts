@@ -32,6 +32,7 @@ const spawnRequest = (over: Partial<Spawn> = {}): Spawn => ({
   name: "helper",
   branch: "issue/9",
   checkouts: [],
+  size: {},
   command: ["claude", "-p", "fix it; $(rm -rf ~) `id` --help"],
   at,
   nonce: "0f".repeat(16),
@@ -44,6 +45,7 @@ const asArgs = (r: Spawn, mac: string): Record<string, string> => ({
   parent: r.parent,
   branch: r.branch,
   checkouts: JSON.stringify(r.checkouts),
+  size: JSON.stringify(r.size),
   command: JSON.stringify(r.command),
   at: r.at,
   nonce: r.nonce,
@@ -179,7 +181,7 @@ describe("T1 the host's checks before it runs one", () => {
       /does not let its workspaces start workspaces/,
     );
     host.setMax("acme", 1);
-    host.recordStarted("acme", "helper", "w1");
+    host.recordStarted("acme", "helper", host.starterNow("acme", "w1"));
     const next = spawnRequest({ name: "second", nonce: "02".repeat(16) });
     assert.match(
       String(host.check(signedOf("spawn", asArgs(next, sign(KEY, next)))!, exists, now)),
@@ -244,7 +246,7 @@ describe("T1 the host's checks before it runs one", () => {
     host.end("acme");
   });
   it("a close is the parent's that asked, not a later workspace's of the same name", () => {
-    host.recordStarted("acme", "child", "w1");
+    host.recordStarted("acme", "child", host.starterNow("acme", "w1"));
     const close = {
       op: "close" as const,
       domain: "acme",

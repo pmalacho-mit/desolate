@@ -5,7 +5,8 @@
 // The boundary claim: the root's ordinary user, which parses every domain's data, cannot make
 // the host start a workspace or run a command in one. A request it queues itself, without
 // the asking workspace's key, is refused; the same request signed by the workspace (the
-// control) is run.
+// control) is run. And a workspace runs commands (desolate exec, inside one) only in the ones the
+// host recorded that it started.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -160,6 +161,60 @@ describe("T2 workspaces that start workspaces, in their own domain only", () => 
     assert.match(asked.stderr, /its limit of 1/);
   });
 
+  it("a workspace runs commands in one it started, and in no other", () => {
+    // The control: words as words, both streams, its stdin, its exit code, in its checkout.
+    const ran = inside(
+      "w1",
+      `printf 'in\\n' | desolate exec helper -- sh -c 'cat; pwd; echo "$1"; echo err >&2; exit 7' _ 'two  words; $(id)'`,
+    );
+    assert.equal(ran.code, 7, ran.stderr);
+    assert.equal(
+      ran.stdout,
+      "in\n/workspaces/acme/widgets/.worktrees/task-helper\ntwo  words; $(id)\n",
+    );
+    assert.equal(ran.stderr, "err\n");
+    // Its own starter, itself, one that does not exist: refused, and nothing run.
+    for (const [from, to] of [
+      ["helper", "w1"],
+      ["w1", "w1"],
+      ["w1", "nobody"],
+    ] as const) {
+      const no = inside(from, `desolate exec ${to} -- touch /tmp/reached`);
+      assert.equal(no.code, 255, no.stdout);
+      assert.match(no.stderr, new RegExp(`${to} was not started by this workspace`));
+    }
+    // Nor by speaking to the link without desolate's own client.
+    const raw = (from: string, to: string) =>
+      inside(
+        from,
+        `curl -s -m 5 -i -H 'Connection: Upgrade' -H 'Upgrade: desolate-exec' http://${to}.workspace.internal/exec | head -1; true`,
+      ).stdout;
+    assert.match(raw("w1", "helper"), /^HTTP\/1\.1 101 |^$/, "control: the one it started answers");
+    assert.match(raw("helper", "w1"), /^HTTP\/1\.1 403 /);
+    // And no other port of the one it started: the name is the exec server's alone.
+    inside("helper", "nohup python3 -m http.server 8099 >/dev/null 2>&1 & sleep 1");
+    assert.doesNotMatch(
+      inside("w1", "curl -s -m 5 http://helper.workspace.internal:8099/; true").stdout,
+      /Directory listing/,
+    );
+    inside("helper", "pkill -f 'http.server 8099'");
+    assert.notEqual(inside("w1", "test -e /tmp/reached").code, 0);
+  });
+
+  it("a command ends with the side that asked for it", async () => {
+    const left = () => inside("helper", "pgrep -fc '^sleep 432[1]'").stdout.trim();
+    inside(
+      "w1",
+      "desolate exec helper -- sh -c 'sleep 4321 & sleep 4321' & sleep 3; pkill -f 'desolate.ts exec helper'; true",
+    );
+    assert.ok(await until(() => left() === "0", 10_000), left());
+    // The control: one whose asker stays is there.
+    inside("w1", "nohup desolate exec helper -- sleep 4321 >/dev/null 2>&1 & sleep 2");
+    assert.equal(left(), "1");
+    inside("w1", "pkill -f 'desolate.ts exec helper'; true");
+    assert.ok(await until(() => left() === "0", 10_000), left());
+  });
+
   it("the root's ordinary user cannot make one: a request without the workspace's key is refused by the host", async () => {
     // As the root's ordinary user would, if a domain's data had taken it over: straight into
     // the queue the host is handed, for a workspace of the domain, with a signature of its own.
@@ -266,7 +321,7 @@ describe("T2 workspaces that start workspaces, in their own domain only", () => 
     );
   });
 
-  it("--checkout: a workspace for one repository, on a branch of its own; no empty branch in the others", async () => {
+  it("--checkout: a workspace for one repository, on a branch of its own; no empty branch in the others; --memory and --wait", async () => {
     stack.seed("acme/notes", (dir) => {
       fs.writeFileSync(path.join(dir, "NOTES.md"), "# notes\n");
       git(dir, "add", "-A");
@@ -286,9 +341,22 @@ describe("T2 workspaces that start workspaces, in their own domain only", () => 
     );
     const asked = inside(
       "w1",
-      "desolate spawn --name notes --checkout acme/notes=worktree:notes/one",
+      "desolate spawn --name notes --checkout acme/notes=worktree:notes/one --memory 1g --wait",
     );
     assert.equal(asked.code, 0, asked.stderr);
+    assert.match(asked.stdout, /notes is up: desolate exec notes -- /);
+    assert.match(stack.desolate("list", "dev").stdout, /dev\/notes .* 1 GiB\) {2}started by w1\n/);
+    stack.desolate("domain", "dev", "spawn", "--max", "none");
+    // More memory than the Mac has: --wait says so, and what the host answered.
+    const huge = inside(
+      "w1",
+      "desolate spawn --name huge --checkout acme/notes=worktree:notes/huge --memory 256g --wait",
+    );
+    assert.equal(huge.code, 1);
+    assert.match(
+      huge.stderr,
+      /huge was not started: refused: this Mac has no room .* needs 256 GiB/,
+    );
     assert.ok(
       await until(
         () => listed().some((w) => w.workspace === "notes" && w.status === "running"),

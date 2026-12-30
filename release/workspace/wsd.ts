@@ -12,6 +12,8 @@
 //             onto this VM's loopback (bridge.ts), so they are listeners here like any other.
 //   look      what a remove would lose in the checkouts the host names, and the agents here,
 //             for the dashboard (lookAt).
+//   exec      commands the workspace that started this one runs here (exec-server.ts), on a
+//             socket of its own.
 //
 // The host holds a watch on its socket (a dial, the VM layer's socat): port numbers and
 // checkouts' paths in; taken ports, what would be lost and the agents out; nothing else.
@@ -26,6 +28,7 @@ import type { Proc } from "../shared/monitor.ts";
 import { LOOK_EACH } from "../shared/plan.ts";
 import { paced, run, sleep } from "../shared/run.ts";
 import { MIRRORS, tick as bridgeTick, unmirrored } from "./bridge.ts";
+import { serveExec } from "./exec-server.ts";
 import { branches, clone, domainRepos, importDeliveries, syncRepo, watchRefs } from "./sync.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -958,6 +961,7 @@ const bridge = async () => {
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void serveExec().catch((error) => console.error("exec:", error));
   serve();
   void watch();
   void bridge();

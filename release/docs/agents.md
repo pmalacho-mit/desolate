@@ -83,7 +83,7 @@ notifications.
 
 An agent working on one thing often finds another: an issue to split off, a check to run
 in parallel. A workspace can start another workspace **in its own domain only**, with a
-command in it as its agent, and close the ones it started. It is on for every domain, with
+command in it as its agent, run commands in the ones it started, and close them. It is on for every domain, with
 no limit; the shipped AGENTS.md tells agents to do it only when the work needs it.
 
 ```bash
@@ -94,8 +94,8 @@ desolate domain acme spawn --max none     # no limit again (the default)
 desolate domain acme stats                # its workspaces, who started each, the limit, this Mac
 ```
 
-Inside a workspace, `desolate spawn --name <w> [--checkout <owner/repo>=worktree:<b>]... -- <command...>`, `desolate
-close <w>`, `desolate domain stats` and `desolate events --follow` (the workspace's own
+Inside a workspace, `desolate spawn --name <w> [--checkout <owner/repo>=worktree:<b>]... [--memory <8g>] [--cpus <n>] [--disk <60g>] -- <command...>`, `desolate
+exec <w> -- <command...>`, `desolate close <w>`, `desolate domain stats` and `desolate events --follow` (the workspace's own
 [AGENTS.md](../AGENTS.md) tells an agent how). What you see:
 
 - **Who started each one.** `desolate list` and the dashboard say "started by you" or
@@ -105,6 +105,12 @@ close <w>`, `desolate domain stats` and `desolate events --follow` (the workspac
   then `desolate rm` it.
 - **A limit, if you set one, is a number of workspaces at once.** Each counts until it is
   removed; it is memory on your Mac (`desolate domain <d> size`).
+- **Its size is the agent's to ask for** (`--memory`, `--cpus`, `--disk`), else the domain's. Your
+  Mac refuses one past the memory it lets workspaces have (`desolate settings`,
+  `spawn.memoryPercent`).
+- **Driving one:** a workspace runs commands only in one it started, never the other way, and
+  never in one you started. Claude Code's auto mode may stop to ask: its rules are wary of
+  other machines. Allow `Bash(desolate exec:*)` in the project's settings if you want it not to.
 - **Closing:** a workspace closes only one it started, and only when nothing in it would be
   lost (no uncommitted, untracked or stashed work in any checkout). Its branches stay.
   Anything else is yours: `desolate rm`.

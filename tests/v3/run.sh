@@ -135,7 +135,8 @@ t1() {
   fi
   # In-source tests (suede.nests): the `declare namespace` blocks beside the code in release/.
   if [ -x node_modules/.bin/vitest ]; then
-    node_modules/.bin/vitest run --reporter=dot || failed=1
+    # It keeps what it made of every file, near 2 GB of it: node's own limit on a Mac of 7 GB (CI's).
+    "$NODE" --max-old-space-size=4096 node_modules/vitest/vitest.mjs run --reporter=dot || failed=1
   else
     need "vitest is not installed, so the in-source tests (suede.nests) cannot run" "npm install"
   fi

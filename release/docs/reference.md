@@ -312,7 +312,8 @@ another workspace's, or with the editor's. Two workspaces can both serve 3000.
   needs one address. (Tried with Vite 8 and Express, on the M1.)
 - **A file watcher sees only changes made in its own VM.** `/workspaces` is a share: a file
   written from the Mac (under `~/.desolate/domains/...`) or by another workspace of the
-  domain wakes no watcher, so a dev server keeps serving the old file. Edit in the
+  domain wakes no watcher, so a dev server keeps serving the old file (but one started by `desolate
+  exec` from the workspace that edits). Edit in the
   workspace (its editor, its terminal, an agent there), `touch` the file there, or have the
   watcher poll (Vite: `server.watch.usePolling: true`).
 
@@ -719,8 +720,8 @@ sudo /usr/libexec/ApplicationFirewall/socketfilterfw --blockapp "$(realpath "$(c
 
 ## Workspaces that start workspaces
 
-A workspace can start another in its own domain, with a command as its agent, and close the
-ones it started. It is on, with no limit, unless the person sets one on the Mac:
+A workspace can start another in its own domain, with a command as its agent, run commands in the
+ones it started, and close them. It is on, with no limit, unless the person sets one on the Mac:
 `desolate domain <d> spawn --max <n>` (0: off; `none`: no limit again). [agents.md](agents.md#workspaces-that-start-workspaces) has the
 person's side; the shipped [AGENTS.md](../AGENTS.md), the agent's.
 
@@ -755,6 +756,18 @@ host:       the daemon checks the signature against w1's key, its age, that it w
   `close` is run only for a workspace the host recorded as started by the one asking, and
   only after the workspace itself reports nothing uncommitted, untracked or stashed in any
   checkout (git runs there, never on the Mac). A request is good for 15 minutes, once.
+- **A command in one it started** (`desolate exec <w> -- <command...>`) is not a request through the
+  root: it is a connection, over the asking workspace's own link, to a name the host answers
+  itself (`<w>.workspace.internal`), which never reaches the root's proxy. Which link it came in on
+  is who asks, so nothing is signed; the host carries it only to a workspace of that domain which
+  its own record says the asking one started (one made later with the starter's name is not the
+  starter), and only to one socket in it, the exec server's (`workspace/exec-server.ts`). A page
+  in the workspace's browser cannot make the request. The command ends with the connection.
+- **Why its files are never old.** A VM remembers a name on a share for about a second, so just
+  after another VM's edit it can read the old file (61 of 100 reads on the M1). The child
+  forgets what it remembers before each command, and the asking side once it ended. Files
+  the asking side changes while a command runs are said to the child, which touches them,
+  so that a watcher there hears of them.
 - **What a workspace reads:** `/desolate/inbox/domain.json` (`desolate domain stats`) and
   `/desolate/inbox/events.jsonl` (`desolate events`), written by the root: its own domain's
   workspaces, who started each, the limit, this Mac's CPUs and memory and what its running
@@ -891,7 +904,8 @@ Virtualization.framework, the one backend (desolate runs on macOS only, for now)
 | Developing desolate in a desolate workspace: T1 and T2 there, an inner stack whose pages open on the Mac | yes | on the M1 ([developing-desolate.md](developing-desolate.md)) | T4 inside a workspace |
 | Git in a workspace: `git fetch` refreshes the mirror first, `git push` offers, commits as the person | yes | T2; by hand on the M1 (a commit made on GitHub fetched; a push offered) | the editor's Source Control and Sync clicked through (they run the same git) |
 | Recipes (`recipes/`): an agent on a task, Claude Code, issues, suede | yes | T2 (`12-agent`: `agent.sh`); on the M1, `agent.sh` to an offer, `claude.sh` with a stand-in token, and `issues.sh` and `suede.sh` with the stand-in agent | `issues.sh` and `suede.sh` not run on real work |
-| Workspaces that start workspaces in their own domain (`desolate spawn`, `close`, `domain stats`, `events` inside one): signed by the workspace, checked by the host | yes | T1; T2 (`16-spawn`: the limit, the labels, stats and events, a forged request refused beside a signed one run, close refused with uncommitted work) | on real VMs (vz) |
+| Workspaces that start workspaces in their own domain (`desolate spawn`, `close`, `domain stats`, `events` inside one): signed by the workspace, checked by the host | yes | T1; T2 (`16-spawn`: the limit, the labels, stats and events, a forged request refused beside a signed one run, close refused with uncommitted work); T4 | |
+| Commands in a workspace this one started (`desolate exec` inside one) | yes | T1; T2 (`16-spawn`: only its own, the exit code, ended with its asker); T4 (no old file read across two VMs; another domain refused); by hand on the M1, Vite's hot reload of the parent's edits | Claude Code driving one, signed in |
 | Issues offered by a workspace (`desolate issue offer`): edited on the dashboard with a Markdown preview, published by the host's `gh` after you approve the exact text on the Mac | yes | T1 (fields, the preview, the approval page's token); T2 (`17-issues`: every field to a stand-in gh byte for byte, not without confirming) | against github.com |
 | After a push: the pull request's page on GitHub; "merged into <base>" once the mirror shows it | yes | T1 (the link; a merge, a squash, a rebase), T2 (a squash on the stand-in forge) | on github.com (dogfooding, 2026-11-21) the link needs a browser signed in to GitHub: a private repository's is a 404 otherwise. The 15-minute fetch was seen to mark a merge |
 
