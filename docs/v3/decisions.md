@@ -1936,7 +1936,7 @@ file beside it; listing its folder works, for that folder alone.
 
 **Silent edits.** inotify does not cross VMs. The asking side watches the child's checkout while its
 command runs (the folders git tracks something in, not node_modules) and names what changed; the
-child gives each file its own times again, which is an event. Vite 7 reloaded 30 to 60 ms after
+child gives each file its own mode again, which is an event. Vite 7 reloaded 30 to 60 ms after
 an edit in the other VM.
 
 **Why through the host and not from VM to VM.** Workspaces have no route to each other, and keep

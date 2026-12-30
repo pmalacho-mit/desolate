@@ -10,7 +10,8 @@ import * as path from "node:path";
 import { childHost, FRAME, frame, FRESH_SOCKET, STDIN_WINDOW, unframe } from "../shared/exec.ts";
 import type { Run } from "../shared/exec.ts";
 import { slugRefusal } from "../shared/names.ts";
-import { run } from "../shared/run.ts";
+import { isRecord } from "../shared/json.ts";
+import { run, sleep } from "../shared/run.ts";
 import { printable } from "../shared/text.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
@@ -105,6 +106,7 @@ declare namespace execArgs {
 const refreshHere = () =>
   new Promise<void>((resolve) => {
     const socket = connect(FRESH_SOCKET);
+    socket.setTimeout(5_000, () => socket.destroy());
     socket.on("close", () => resolve());
     socket.on("error", () => resolve());
     socket.resume();
@@ -167,87 +169,174 @@ const watchEdits = async (dir: string, changed: (files: string[]) => void) => {
 /** How long a command has run before edits are watched for: most end sooner, and what is edited
  *  before a server is up it reads as it starts. */
 const WATCH_AFTER_MS = 1_000;
+/** The files one frame names: at a path's longest, well within a frame. */
+const NAMED = 256;
+/** How long a child that says nothing at all is tried for: its daemon starting, or again. */
+const TRY_MS = 15_000;
+const HEAD_MOST = 16 * 1024;
+
+type End =
+  | { code: number; why?: string }
+  /** `accepted`: the child took the command, so it may have run, and is not asked again */
+  | { lost: string; accepted: boolean };
+
+/** How a command ended, from its last frame: the child is another VM, and what it says is read as
+ *  that. Null: not an ending. */
+export const endOf = (text: string): { code: number; why?: string } | null => {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  const { code, why } = value;
+  return Number.isInteger(code) && (code as number) >= 0 && (code as number) <= 255
+    ? { code: code as number, ...(typeof why === "string" ? { why: printable(why, 500) } : {}) }
+    : null;
+};
+
+declare namespace endOf {
+  /** a code a shell can give; else it is no ending, and never taken for the command's own */
+  export type Cases = Table<
+    typeof endOf,
+    [
+      [args: [text: '{"code":7}'], expected: { code: 7 }],
+      [args: [text: '{"code":255,"why":"no\\u001b[2J"}'], expected: { code: 255; why: "no?[2J" }],
+      [args: [text: '{"code":"0"}'], expected: null],
+      [args: [text: '{"code":256}'], expected: null],
+      [args: [text: "null"], expected: null],
+      [args: [text: "{half"], expected: null],
+    ]
+  >;
+}
+
+/** The folder whose edits the child is told of: the one it says the command runs in, if that is in
+ *  the share both have. Anything else is a folder of this VM's own, and no business of its. */
+export const watchable = (said: string): string | null => {
+  try {
+    const dir = fs.realpathSync(said);
+    return dir.startsWith("/workspaces/") ? dir : null;
+  } catch {
+    return null;
+  }
+};
+
+declare namespace watchable {
+  /** a folder outside the share, one that is not there, and what is no folder */
+  export type Never = Table<
+    typeof watchable,
+    [
+      [args: [said: "/etc"], expected: null],
+      [args: [said: "/workspaces/../etc"], expected: null],
+      [args: [said: "/workspaces/nope"], expected: null],
+      [args: [said: "a\u0000b"], expected: null],
+      [args: [said: ""], expected: null],
+    ]
+  >;
+}
+
+/** One connection to the child, and the command on it once the child has taken it. */
+const once = ({ child, checkout, vm, command }: Asked) =>
+  new Promise<End>((resolve) => {
+    const asked: Run = { command, cwd: process.cwd(), checkout, vm };
+    // Port 80 of any address is this workspace's relay, which goes by the name.
+    const socket: Socket = connect(80, childHost(child));
+    socket.write(
+      `GET /exec HTTP/1.1\r\nHost: ${childHost(child)}\r\nConnection: Upgrade\r\nUpgrade: desolate-exec\r\n\r\n`,
+    );
+    let end: End | null = null;
+    let later: NodeJS.Timeout | null = null;
+    let answer = Buffer.alloc(0);
+    let open = false;
+    let onItsWay = 0;
+    const sendStdin = () => {
+      process.stdin.on("data", (chunk: Buffer) => {
+        socket.write(frame(FRAME.stdin, chunk));
+        if ((onItsWay += chunk.length) >= STDIN_WINDOW / 2) process.stdin.pause();
+      });
+      process.stdin.on("end", () => socket.write(frame(FRAME.stdin)));
+      process.stdin.on("error", () => socket.write(frame(FRAME.stdin)));
+    };
+    const tell = (files: string[]) => {
+      for (let at = 0; at < files.length; at += NAMED)
+        socket.write(frame(FRAME.touched, files.slice(at, at + NAMED).join("\0")));
+    };
+    const take = unframe((what, body) => {
+      if (what === FRAME.stdout || what === FRAME.stderr) {
+        const out = what === FRAME.stdout ? process.stdout : process.stderr;
+        if (out.write(body)) return;
+        socket.pause();
+        out.once("drain", () => socket.resume());
+      } else if (what === FRAME.taken && body.length === 4) {
+        onItsWay -= body.readUInt32BE();
+        if (onItsWay < STDIN_WINDOW / 2) process.stdin.resume();
+      } else if (what === FRAME.folder) {
+        const dir = watchable(body.toString());
+        if (dir)
+          later ??= setTimeout(() => void watchEdits(dir, tell).catch(() => {}), WATCH_AFTER_MS);
+      } else if (what === FRAME.ended) {
+        end = endOf(body.toString());
+        socket.destroy();
+      }
+    });
+    const hear = (chunk: Buffer) => {
+      if (open) return take(chunk);
+      answer = Buffer.concat([answer, chunk]);
+      const at = answer.indexOf("\r\n\r\n");
+      if (at < 0) return void (answer.length > HEAD_MOST && socket.destroy());
+      const head = answer.subarray(0, at + 2).toString("latin1");
+      if (!head.startsWith("HTTP/1.1 101 "))
+        return void (answer.length > HEAD_MOST && socket.destroy());
+      open = true;
+      // Only now: so a child that said nothing has run nothing, and can be asked again; and a
+      // refusal answered to bytes it never read can be lost, its reason with it.
+      socket.write(frame(FRAME.run, JSON.stringify(asked)));
+      sendStdin();
+      take(answer.subarray(at + 4));
+    };
+    socket.on("data", (chunk: Buffer) => {
+      try {
+        hear(chunk);
+      } catch {
+        socket.destroy(); // not frames of ours
+      }
+    });
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => {
+      if (later) clearTimeout(later);
+      const said = /\r\n\r\ndesolate: ([\s\S]+)$/.exec(answer.toString())?.[1];
+      resolve(end ?? { lost: open ? "" : printable((said ?? "").trim(), 500), accepted: open });
+    });
+  });
 
 /** Runs it. The exit code is the command's; 255, as ssh's, when it could not be run there or the
  *  connection was lost, said on stderr. */
-export const execIn = async ({ child, checkout, vm, command }: Asked): Promise<number> => {
-  const asked: Run = { command, cwd: process.cwd(), checkout, vm };
-  const fail = (why: string, fix: string) => {
-    process.stderr.write(`desolate: ${why}\n  fix: ${fix}\n`);
-    return 255;
-  };
-  // Any address does: port 80 of every one is this workspace's relay, which goes by the name.
-  const socket: Socket = connect(80, childHost(child));
-  socket.write(
-    `GET /exec HTTP/1.1\r\nHost: ${childHost(child)}\r\nConnection: Upgrade\r\nUpgrade: desolate-exec\r\n\r\n`,
-  );
-  socket.write(frame(FRAME.run, JSON.stringify(asked)));
-  let onItsWay = 0;
-  process.stdin.on("data", (chunk: Buffer) => {
-    // (A frame holds what one read gives, 64 KiB; the window is a few of them.)
-    socket.write(frame(FRAME.stdin, chunk));
-    if ((onItsWay += chunk.length) >= STDIN_WINDOW / 2) process.stdin.pause();
-  });
-  process.stdin.on("end", () => socket.write(frame(FRAME.stdin)));
-  process.stdin.on("error", () => socket.write(frame(FRAME.stdin)));
-  let end: { code: number; why?: string } | null = null;
-  let later: NodeJS.Timeout | null = null;
-  const take = unframe((what, body) => {
-    if (what === FRAME.stdout || what === FRAME.stderr) {
-      const out = what === FRAME.stdout ? process.stdout : process.stderr;
-      if (out.write(body)) return;
-      socket.pause();
-      out.once("drain", () => socket.resume());
-    } else if (what === FRAME.taken) {
-      onItsWay -= body.readUInt32BE();
-      if (onItsWay < STDIN_WINDOW / 2) process.stdin.resume();
-    } else if (what === FRAME.ended) {
-      end = JSON.parse(body.toString()) as { code: number; why?: string };
-      socket.destroy();
-    }
-  });
-  let answer = Buffer.alloc(0);
-  let open = false;
-  socket.on("data", (chunk: Buffer) => {
-    if (open) return take(chunk);
-    answer = Buffer.concat([answer, chunk]);
-    const at = answer.indexOf("\r\n\r\n");
-    if (at < 0) return;
-    const head = answer.subarray(0, at + 2).toString("latin1");
-    if (!head.startsWith("HTTP/1.1 101 ")) return;
-    open = true;
-    const dir = /\r\nX-Desolate-Dir: ([^\r\n]*)\r\n/i.exec(head)?.[1];
-    if (dir)
-      later = setTimeout(
-        () =>
-          void watchEdits(decodeURI(dir), (files) =>
-            socket.write(frame(FRAME.touched, files.join("\0"))),
-          ).catch(() => {}),
-        WATCH_AFTER_MS,
-      );
-    take(answer.subarray(at + 4));
-  });
-  await new Promise<void>((resolve) => {
-    socket.on("close", () => resolve());
-    socket.on("error", () => socket.destroy());
-  });
-  if (later) clearTimeout(later);
-  process.stdin.destroy();
-  const ended = end as { code: number; why?: string } | null;
-  if (ended) {
-    await refreshHere();
-    return ended.why ? fail(ended.why, "desolate events --follow") : ended.code;
+export const execIn = async (asked: Asked): Promise<number> => {
+  const { child } = asked;
+  const by = Date.now() + TRY_MS;
+  let end = await once(asked);
+  while ("lost" in end && !end.accepted && !end.lost && Date.now() < by) {
+    await sleep(300);
+    end = await once(asked);
   }
-  if (open)
-    return fail(
-      `the connection to ${child} ended before the command did: it was stopped, or its services started again`,
-      "desolate domain stats, then run it again",
-    );
-  const said = /\r\n\r\ndesolate: ([\s\S]+)$/.exec(answer.toString())?.[1];
-  return fail(
-    said
-      ? printable(said.trim())
-      : `${child} did not answer: it may still be starting (desolate spawn --wait waits for that)`,
-    "desolate domain stats   (the workspaces here, who started each, and which are running)",
-  );
+  process.stdin.destroy();
+  if ("code" in end) {
+    await refreshHere();
+    if (end.why === undefined) return end.code;
+  }
+  const [why, fix] =
+    "code" in end
+      ? [`the command did not run: ${end.why}`, "desolate exec --help"]
+      : end.accepted
+        ? [
+            `the connection to ${child} ended before the command did: it was stopped, or its services started again`,
+            "desolate domain stats, then run it again",
+          ]
+        : [
+            end.lost || `${child} does not answer`,
+            "desolate domain stats   (the workspaces here, who started each, and which are running)",
+          ];
+  process.stderr.write(`desolate: ${why}\n  fix: ${fix}\n`);
+  return 255;
 };

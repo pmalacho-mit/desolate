@@ -9,7 +9,7 @@
 // child's exec server (workspace/exec-server.ts). No other port of a child is reached.
 //
 // ON IT, an HTTP upgrade no browser can make (`Upgrade: desolate-exec`: a page in this workspace
-// must not be able to run a command in another), and after its head, frames both ways: a byte
+// must not be able to run a command in another), and once the child has taken it, frames both ways: a byte
 // saying what it is, its length in four bytes, and its body.
 import { destinationOf } from "./connect.ts";
 import { isRecord } from "./json.ts";
@@ -87,9 +87,18 @@ declare namespace childOf {
 }
 
 /** What a frame is. To the child: what to run (the first, once), its stdin (an empty one: its
- *  end), and files the asking side changed. Back: its stdout and stderr, how many bytes of
- *  stdin it has taken, and how it ended (the last). */
-export const FRAME = { run: 1, stdin: 2, touched: 3, stdout: 4, stderr: 5, taken: 6, ended: 7 };
+ *  end), and files the asking side changed. Back: the folder it runs in, its stdout and stderr,
+ *  how many bytes of stdin it has taken, and how it ended (the last). */
+export const FRAME = {
+  run: 1,
+  stdin: 2,
+  touched: 3,
+  stdout: 4,
+  stderr: 5,
+  taken: 6,
+  ended: 7,
+  folder: 8,
+};
 /** The most a frame's body holds: a command's words (Linux takes 2 MiB of them in all) are the
  *  largest thing one carries. */
 export const FRAME_MOST = 2 * 1024 * 1024;

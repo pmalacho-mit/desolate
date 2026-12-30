@@ -11,8 +11,8 @@
 //
 // WHY A TOUCH. A file changed in another VM is no event here either, so a dev server's watcher
 // never hears of it. The asking side says which files changed there (exec.ts, watchEdits), and
-// each is given its own times again here, which changes nothing in it and is an event.
-import { spawn } from "node:child_process";
+// each is given its own mode again here, which changes nothing in it and is an event.
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:net";
@@ -31,7 +31,7 @@ import {
 } from "../shared/exec.ts";
 import type { Run } from "../shared/exec.ts";
 import { readJson } from "../shared/json.ts";
-import { run, sleep } from "../shared/run.ts";
+import { run, sleep, started } from "../shared/run.ts";
 // In-source tests (suede.nests: `npm run test:nests`). Types only: erased when node runs this.
 import type { Expect, Invoke, Table } from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { conversation, leftRunning, slowReader } from "../.harness/workspace-exec.ts";
@@ -109,9 +109,9 @@ declare namespace dirFor {
  *  starts inherits, in the devcontainer or not (ending `docker exec` here does not end what it
  *  runs there). Told, then killed. (By what grep prints: it fails whenever a process it was
  *  reading ended meanwhile, found or not.) As root where this user may: a container's own user is
- *  another. */
+ *  another. With no mark, every command's: what an exec server that is gone left running. */
 const END_MARKED = `for signal in TERM KILL; do
-  found=$(grep -lzxF "DESOLATE_EXEC=$1" /proc/[0-9]*/environ 2>/dev/null)
+  found=$(grep -lzE "^DESOLATE_EXEC=$1" /proc/[0-9]*/environ 2>/dev/null)
   [ -n "$found" ] || exit 0
   for file in $found; do pid=\${file#/proc/}; kill -"$signal" "\${pid%/environ}" 2>/dev/null; done
   [ "$signal" = KILL ] || sleep 2
@@ -139,8 +139,8 @@ const HEAD_MOST = 8 * 1024;
  *  drops what it still holds when this side closes first. */
 export const execOn = (around: Around) => (socket: Socket) => {
   let head = Buffer.alloc(0);
-  let started = false;
-  let child: ReturnType<typeof spawn> | null = null;
+  let asked = false;
+  let child: ChildProcess | null = null;
   let over = false;
   let gone = false;
   const mark = randomBytes(16).toString("hex");
@@ -158,33 +158,32 @@ export const execOn = (around: Around) => (socket: Socket) => {
       await around.refresh();
       for (const file of files)
         try {
-          const { atimeMs, mtimeMs } = fs.statSync(file);
-          fs.utimesSync(file, atimeMs / 1000, mtimeMs / 1000);
+          fs.chmodSync(file, fs.statSync(file).mode & 0o7777);
         } catch {
           // Removed, or not this user's: no event to give.
         }
     }
     touching = null;
   };
-  const start = async (asked: Run) => {
-    const dir = dirFor(around.checkouts(), asked);
-    if (dir === null)
-      return no(
-        "404 Not Found",
-        `it has no checkout of ${asked.checkout ?? "a repository"}: it has ${
-          around
-            .checkouts()
-            .map((c) => c.repo)
-            .join(", ") || "none"
-        }`,
+  const ended = (code: number, why?: string) => {
+    if (over) return;
+    over = true;
+    if (!gone) socket.write(frame(FRAME.ended, JSON.stringify({ code, why })));
+  };
+  const start = async (what: Run) => {
+    const dir = dirFor(around.checkouts(), what);
+    if (dir === null) {
+      const has = around.checkouts().map((c) => c.repo);
+      return ended(
+        255,
+        `it has no checkout of ${what.checkout ?? "a repository"}: it has ${has.join(", ") || "none"}`,
       );
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: desolate-exec\r\nX-Desolate-Dir: ${encodeURI(dir)}\r\n\r\n`,
-    );
+    }
+    socket.write(frame(FRAME.folder, dir));
     await around.refresh();
     if (gone) return;
-    const words = around.enter(dir, asked.vm, ["env", `DESOLATE_EXEC=${mark}`, ...asked.command]);
-    const it = (child = spawn(words[0]!, words.slice(1), {
+    const words = around.enter(dir, what.vm, ["env", `DESOLATE_EXEC=${mark}`, ...what.command]);
+    const it = (child = started(words[0]!, words.slice(1), {
       detached: true,
       env: { ...process.env, HOME: os.userInfo().homedir },
     }));
@@ -199,12 +198,6 @@ export const execOn = (around: Around) => (socket: Socket) => {
         stream.pause();
         socket.once("drain", () => stream.resume());
       });
-    const ended = (code: number, why?: string) => {
-      if (over) return;
-      over = true;
-      if (!gone) socket.write(frame(FRAME.ended, JSON.stringify({ code, why })));
-    };
-    it.on("error", (error) => ended(1, `it could not be started: ${error.message}`));
     it.on("close", (code, signal) =>
       ended(code ?? 128 + (signal ? os.constants.signals[signal] : 0)),
     );
@@ -222,15 +215,16 @@ export const execOn = (around: Around) => (socket: Socket) => {
   };
   let waiting = 0;
   const take = unframe((what, body) => {
-    if (what === FRAME.run && !started) {
-      started = true;
-      const asked = runOf(body.toString());
-      if (!asked) return no("400 Bad Request", "that is not a command");
-      void start(asked).catch(() => socket.destroy());
-    } else if (what === FRAME.stdin && started) {
+    if (what === FRAME.run && !asked) {
+      asked = true;
+      const command = runOf(body.toString());
+      if (!command) return ended(255, "that is not a command");
+      // (Such as words past what the kernel takes.)
+      void start(command).catch((error: Error) => ended(255, error.message));
+    } else if (what === FRAME.stdin && asked) {
       if (!child && (waiting += body.length) > STDIN_WINDOW) return void socket.destroy();
       feed(body);
-    } else if (what === FRAME.touched && started) {
+    } else if (what === FRAME.touched && asked) {
       for (const file of body.toString().split("\0")) if (path.isAbsolute(file)) touched.add(file);
       touching ??= touch();
     }
@@ -251,6 +245,9 @@ export const execOn = (around: Around) => (socket: Socket) => {
       return no("426 Upgrade Required", "this is for desolate exec, inside a workspace");
     socket.off("data", reading);
     socket.on("data", frames);
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: desolate-exec\r\n\r\n",
+    );
     frames(head.subarray(end + 4));
   };
   socket.on("data", reading);
@@ -343,7 +340,9 @@ const listen = (socket: string, mode: number, connection: (socket: Socket) => vo
 };
 
 /** Both sockets, for as long as this VM's daemon runs. */
-export const serveExec = () => {
+export const serveExec = async () => {
+  // Before anything is taken here: it would end that too. (The asking side tries for a while.)
+  await endMarked("");
   listen(
     EXEC_SOCKET,
     0o600,

@@ -770,9 +770,10 @@ declare namespace usageExit {
 const main = async (argv: string[]) => {
   // Its output piped into something that stops reading (`desolate offer | head -1`): done,
   // not a crash (an agent's script with pipefail died on it).
-  process.stdout.on("error", (error: NodeJS.ErrnoException) =>
-    error.code === "EPIPE" ? process.exit(0) : process.exit(1),
-  );
+  for (const out of [process.stdout, process.stderr])
+    out.on("error", (error: NodeJS.ErrnoException) =>
+      error.code === "EPIPE" ? process.exit(0) : process.exit(1),
+    );
   const workspace = whoAmI();
   const [verb, ...args] = argv;
   if (verb === "fetch") {
@@ -932,7 +933,7 @@ const main = async (argv: string[]) => {
         nonce,
       };
     }
-    const before = eventLines().length;
+    const before = Math.max(0, ...eventLines().map(seqOf));
     const reply = await request({ ...r, mac: sign(key, r) });
     if (reply.ok !== true)
       fail(
@@ -947,7 +948,7 @@ const main = async (argv: string[]) => {
     if (!wait) return;
     // (The host answers every request it takes; one it never took goes stale: FRESH_MS.)
     for (const by = Date.now() + SPAWN_WAIT_MS; Date.now() < by; await sleep(500)) {
-      const end = spawnEnd(eventLines().slice(before), workspace.workspace, r.name);
+      const end = spawnEnd(unseen(eventLines(), before).print, workspace.workspace, r.name);
       if (!end) continue;
       if (!end.ok) fail(`${r.name} was not started: ${end.said}`, "desolate domain stats");
       process.stdout.write(`${r.name} is up: desolate exec ${r.name} -- <command...>\n`);

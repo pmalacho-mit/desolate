@@ -961,8 +961,7 @@ const bridge = async () => {
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  // (First: start.sh waits for wsd's own socket, and the host may dial this one from then on.)
-  serveExec();
+  void serveExec();
   serve();
   void watch();
   void bridge();

@@ -97,6 +97,10 @@ export const giveIdentity = async (b: Backend, vm: string) => {
 /** A removed workspace's key and its place in the record go with it. */
 export const forget = (domain: string, workspace: string) => {
   fs.rmSync(path.join(KEYS(), workspaceVmName(INSTANCE, domain, workspace)), { force: true });
+  forgetStarted(domain, workspace);
+};
+/** Its record of who started it alone: one a person makes has none, whatever had its name. */
+export const forgetStarted = (domain: string, workspace: string) => {
   const value = ledger();
   if (value.started[`${domain}/${workspace}`]) {
     delete value.started[`${domain}/${workspace}`];
@@ -122,12 +126,15 @@ declare namespace forgetDomain {
       Invoke<typeof emptyHome>,
       Invoke<typeof setMax, [domain: "acme", max: 2]>,
       Invoke<typeof setMax, [domain: "beta", max: 1]>,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "w2", parent: "w1"]>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "w2", by: { parent: "w1"; parentKey: null }]
+      >,
       Invoke<typeof forgetDomain, [domain: "acme"]>,
     ],
     [
       Expect<Invoke<typeof maxFor, [domain: "acme"]>, "=", null>,
-      Expect<Invoke<typeof parentOf, [domain: "acme", workspace: "w2"]>, "=", null>,
+      Expect<Invoke<typeof starterOf, [domain: "acme", workspace: "w2"]>, "=", null>,
       Expect<Invoke<typeof maxFor, [domain: "beta"]>, "=", 1>,
     ]
   >;
@@ -164,9 +171,21 @@ declare namespace setMax {
   >;
 }
 
-export const recordStarted = (domain: string, workspace: string, parent: string) => {
+/** The workspace that started another, and the fingerprint of its key: which of the workspaces
+ *  that have had its name it is. */
+export type Starter = { parent: string; parentKey: string | null };
+/** `parent` as it is now. Taken as `up` begins, which is while the asking workspace is there to
+ *  ask, and not once the new one is up, minutes later: its name can be another's by then. */
+export const starterNow = (domain: string, parent: string): Starter => ({
+  parent,
+  parentKey: fingerprint(keyOf(workspaceVmName(INSTANCE, domain, parent))),
+});
+export const recordStarted = (
+  domain: string,
+  workspace: string,
+  { parent, parentKey }: Starter,
+) => {
   const value = ledger();
-  const parentKey = fingerprint(keyOf(workspaceVmName(INSTANCE, domain, parent)));
   value.started[`${domain}/${workspace}`] = {
     parent,
     at: new Date().toISOString(),
@@ -179,10 +198,17 @@ declare namespace recordStarted {
   export type UntilForgotten = Given<
     [
       Invoke<typeof emptyHome>,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "helper", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "helper", by: { parent: "lead"; parentKey: "k1" }]
+      >,
     ],
     [
-      Expect<Invoke<typeof parentOf, [domain: "acme", workspace: "helper"]>, "=", "lead">,
+      Expect<
+        Invoke<typeof starterOf, [domain: "acme", workspace: "helper"]>,
+        "=",
+        { parent: "lead"; parentKey: "k1" }
+      >,
       Expect<
         Invoke<typeof startedIn, [domain: "acme", exists: typeof everyVmExists]>,
         "=",
@@ -192,7 +218,7 @@ declare namespace recordStarted {
       Expect<Invoke<typeof startedIn, [domain: "acme", exists: typeof noVmExists]>, "=", []>,
       Given<
         Invoke<typeof forget, [domain: "acme", workspace: "helper"]>,
-        Expect<Invoke<typeof parentOf, [domain: "acme", workspace: "helper"]>, "=", null>
+        Expect<Invoke<typeof starterOf, [domain: "acme", workspace: "helper"]>, "=", null>
       >,
     ]
   >;
@@ -226,8 +252,10 @@ declare namespace end {
     ]
   >;
 }
-export const parentOf = (domain: string, workspace: string): string | null =>
-  ledger().started[`${domain}/${workspace}`]?.parent ?? null;
+export const starterOf = (domain: string, workspace: string): Starter | null => {
+  const record = ledger().started[`${domain}/${workspace}`];
+  return record ? { parent: record.parent, parentKey: record.parentKey ?? null } : null;
+};
 /** The workspaces of a domain a workspace started that still exist (as VMs this host has). */
 export const startedIn = (domain: string, exists: (vm: string) => boolean) =>
   Object.keys(ledger().started).filter(
@@ -254,8 +282,8 @@ const notStartedBy = (
   const record = started[`${domain}/${name}`];
   if (!record) return "person";
   if (record.parent !== parent) return "another";
-  const key = fingerprint(keyOf(workspaceVmName(INSTANCE, domain, parent)));
-  return record.parentKey && record.parentKey !== key ? "earlier" : null;
+  const { parentKey } = starterNow(domain, parent);
+  return record.parentKey && record.parentKey === parentKey ? null : "earlier";
 };
 
 /** Why the workspace `parent` may not run a command in `child`, or null when it may: only in one
@@ -264,7 +292,7 @@ const notStartedBy = (
 export const execRefusal = (domain: string, parent: string, child: string): string | null =>
   notStartedBy(ledger(), domain, parent, child) === null
     ? null
-    : `${child} was not started by this workspace, and a workspace runs commands only in the ones it started`;
+    : `${child} was not started by this workspace, or is still being started: a workspace runs commands only in the ones it started, once they are up`;
 
 declare namespace execRefusal {
   /** a workspace reaches the one it started; the rest are refused: its own starter, itself, a
@@ -293,7 +321,7 @@ declare namespace execRefusal {
     [true, true, false, false, false, false, false, false]
   >;
   /** a later workspace given the name of the one that started it is not that one; the control:
-   *  the one that did is */
+   *  the one that did is. Nor is one whose key was not known as it asked */
   export type NotItsNamesake = Expect<
     Invoke<
       typeof mayExec,
@@ -309,12 +337,27 @@ declare namespace execRefusal {
     "=",
     [true, false]
   >;
+  export type NotKnown = Given<
+    [
+      Invoke<typeof emptyHome>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "helper", by: { parent: "lead"; parentKey: null }]
+      >,
+      Invoke<typeof giveKey, [domain: "acme", workspace: "lead", key: "11"]>,
+    ],
+    Expect<
+      Invoke<typeof execRefusal, [domain: "acme", parent: "lead", child: "helper"]>,
+      "=",
+      "helper was not started by this workspace, or is still being started: a workspace runs commands only in the ones it started, once they are up"
+    >
+  >;
   export type Says = Given<
     Invoke<typeof emptyHome>,
     Expect<
       Invoke<typeof execRefusal, [domain: "acme", parent: "lead", child: "w9"]>,
       "=",
-      "w9 was not started by this workspace, and a workspace runs commands only in the ones it started"
+      "w9 was not started by this workspace, or is still being started: a workspace runs commands only in the ones it started, once they are up"
     >
   >;
 }
@@ -594,7 +637,10 @@ declare namespace check {
       Empty,
       LeadsKey,
       Invoke<typeof setMax, [domain: "acme", max: 1]>,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "first", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "first", by: { parent: "lead"; parentKey: null }]
+      >,
     ],
     Expect<
       Invoke<
@@ -615,7 +661,10 @@ declare namespace check {
       Empty,
       LeadsKey,
       Invoke<typeof setMax, [domain: "acme", max: 1]>,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "first", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "first", by: { parent: "lead"; parentKey: null }]
+      >,
     ],
     Expect<
       Invoke<
@@ -671,7 +720,14 @@ declare namespace check {
     [
       Empty,
       LeadsKey,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "helper", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [
+          domain: "acme",
+          workspace: "helper",
+          by: Invoke<typeof starterNow, [domain: "acme", parent: "lead"]>,
+        ]
+      >,
     ],
     Expect<
       Invoke<
@@ -706,7 +762,10 @@ declare namespace check {
     [
       Empty,
       LeadsKey,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "helper", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [domain: "acme", workspace: "helper", by: { parent: "lead"; parentKey: "k1" }]
+      >,
       Invoke<typeof giveKey, [domain: "acme", workspace: "lead", key: Other]>,
     ],
     Expect<
@@ -836,7 +895,14 @@ declare namespace admit {
     [
       Invoke<typeof emptyHome>,
       Invoke<typeof giveKey, [domain: "acme", workspace: "lead", key: Lead]>,
-      Invoke<typeof recordStarted, [domain: "acme", workspace: "helper", parent: "lead"]>,
+      Invoke<
+        typeof recordStarted,
+        [
+          domain: "acme",
+          workspace: "helper",
+          by: Invoke<typeof starterNow, [domain: "acme", parent: "lead"]>,
+        ]
+      >,
     ],
     Expect<
       Invoke<

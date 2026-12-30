@@ -49,6 +49,7 @@ import {
   editorHostPort,
   ROOT_HOSTNAME,
   ROOT_UI,
+  workspaceVmName,
 } from "../shared/names.ts";
 import { handler as approvePage } from "./approve-web.ts";
 import { askOnce, macUse, monitor } from "./monitor.ts";
@@ -823,16 +824,22 @@ const pipe = (client: Duplex, upstream: Duplex, head: Buffer) => {
  *  workspace is not trusted with this Mac's disk). A refused client is let go: what it sends
  *  is dropped, and it is destroyed after REFUSED_MS, or at once past CONNECTIONS_MOST being
  *  answered: one held open would hold a descriptor of this daemon's. `take` is the count
- *  alone, for a connection piped otherwise, and `turnAway` that letting go, with its answer. */
+ *  alone, for a connection piped otherwise (`counted`: 1 for one this Mac's count has already, as
+ *  the asking side's), and `turnAway` that letting go, with its answer. */
 export const carrying = (most: number, log: (line: string) => void) => {
   let all = 0;
   let answering = 0;
-  const take = (entry: Pick<Entry, "vm" | "carried" | "refused">, way: Way, client: Duplex) => {
-    const why = connectionRefusal(way, entry.carried[way], all, most);
+  const take = (
+    entry: Pick<Entry, "vm" | "carried" | "refused">,
+    way: Way,
+    client: Duplex,
+    counted = 0,
+  ) => {
+    const why = connectionRefusal(way, entry.carried[way], all - counted, most);
     if (why === null) {
       entry.carried[way] += 1;
-      all += 1;
-      client.once("close", () => ((entry.carried[way] -= 1), (all -= 1)));
+      all += 1 - counted;
+      client.once("close", () => ((entry.carried[way] -= 1), (all -= 1 - counted)));
       return null;
     }
     const refused = entry.refused[way];
@@ -1236,7 +1243,7 @@ export const childCarrier =
         "403 Forbidden",
         `${to.child} is not running (desolate domain stats; a person starts it: desolate start ${asking.domain}/${to.child})`,
       );
-    const full = on.counted.take(child, "in", client);
+    const full = on.counted.take(child, "in", client, 1);
     if (full) return no("503 Service Unavailable", full);
     client.write("HTTP/1.1 200 Connection established\r\n\r\n");
     const rest = Buffer.from(head.slice(head.indexOf("\r\n\r\n") + 4), "latin1");
@@ -3351,26 +3358,28 @@ const serving = async () => {
     sentFacts = text;
   };
 
-  /** The memory (MiB) of each spawn under way, by the workspace it makes. */
-  const coming = new Map<string, number>();
+  /** The VM each spawn under way makes and its memory (MiB), by the request's id. */
+  const coming = new Map<string, { vm: string; memoryMiB: number }>();
   /** Why a workspace's spawn would not fit on this Mac now, or null: the memory given to the
    *  running workspaces, with the new one's (the size it asks for, else its domain's, else the stack's), within
    *  most of this Mac's (spawn.memoryPercent) (no fixed number of workspaces, but not past what the Mac has). */
-  const roomFor = async ({ domain, name, size }: Spawn): Promise<string | null> => {
+  const roomFor = async (id: string, { domain, name, size }: Spawn): Promise<string | null> => {
     try {
       const { stackDefaults } = await import("./workspaces.ts");
       const all = (await rootctlBrief("domain.list")).domains;
       const up = new Set(
         (await b.list()).filter((vm) => vm.status === "running").map((vm) => vm.name),
       );
+      // (One booted whose devcontainer is still being built is counted there, not here too.)
+      for (const { vm } of coming.values()) up.delete(vm);
       const given = memoryGiven(all, up, () => stackDefaults().memoryMiB);
       const itsDomains = all.find((d) => d.slug === domain)?.size;
       const next = merge(size, itsDomains, stackDefaults()).memoryMiB;
       const mac = Math.floor(os.totalmem() / 1048576);
       // Every spawn under way counts, at its own size: they are not running yet, and a burst of
       // them all found the same room (review of the fixes). Counted in the step that judges it.
-      coming.set(`${domain}/${name}`, next);
-      const onTheirWay = [...coming.values()].reduce((a, b) => a + b, 0);
+      coming.set(id, { vm: workspaceVmName(INSTANCE, domain, name), memoryMiB: next });
+      const onTheirWay = [...coming.values()].reduce((sum, c) => sum + c.memoryMiB, 0);
       return roomVerdict(given, onTheirWay, next, mac);
     } catch (error) {
       // Not known is not room (P6).
@@ -3384,7 +3393,7 @@ const serving = async () => {
       // nothing, and after three spawns a domain could start no more: third review.)
       const it = spawning;
       spawning = null;
-      if (it) coming.delete(`${it.domain}/${it.name}`);
+      coming.delete(action.id);
       if (it) void import("./spawn.ts").then((m) => m.end(it.domain));
     };
     // Built here, from the kind and its arguments: never a command line the root wrote.
@@ -3444,7 +3453,7 @@ const serving = async () => {
         // memory given to running workspaces and to those under way, within most of the Mac's
         // (no fixed number of workspaces; but not past what it has).
         spawning = signed;
-        const room = await roomFor(signed);
+        const room = await roomFor(action.id, signed);
         if (room) {
           ended();
           return void report([`refused: ${room}`], 75);

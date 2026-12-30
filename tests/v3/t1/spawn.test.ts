@@ -181,7 +181,7 @@ describe("T1 the host's checks before it runs one", () => {
       /does not let its workspaces start workspaces/,
     );
     host.setMax("acme", 1);
-    host.recordStarted("acme", "helper", "w1");
+    host.recordStarted("acme", "helper", host.starterNow("acme", "w1"));
     const next = spawnRequest({ name: "second", nonce: "02".repeat(16) });
     assert.match(
       String(host.check(signedOf("spawn", asArgs(next, sign(KEY, next)))!, exists, now)),
@@ -246,7 +246,7 @@ describe("T1 the host's checks before it runs one", () => {
     host.end("acme");
   });
   it("a close is the parent's that asked, not a later workspace's of the same name", () => {
-    host.recordStarted("acme", "child", "w1");
+    host.recordStarted("acme", "child", host.starterNow("acme", "w1"));
     const close = {
       op: "close" as const,
       domain: "acme",
