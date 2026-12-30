@@ -961,7 +961,7 @@ const bridge = async () => {
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  void serveExec();
+  void serveExec().catch((error) => console.error("exec:", error));
   serve();
   void watch();
   void bridge();

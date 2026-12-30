@@ -24,6 +24,7 @@ const served = async (serve: Serve, end: () => void = () => {}) => {
     refresh: async () => {},
     enter: (_dir, _vm, command) => command,
     end: async () => end(),
+    running: () => {},
   });
   const server = createServer(on);
   await new Promise<void>((resolve) => server.listen(socket, resolve));

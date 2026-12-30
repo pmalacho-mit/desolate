@@ -109,9 +109,9 @@ declare namespace dirFor {
  *  starts inherits, in the devcontainer or not (ending `docker exec` here does not end what it
  *  runs there). Told, then killed. (By what grep prints: it fails whenever a process it was
  *  reading ended meanwhile, found or not.) As root where this user may: a container's own user is
- *  another. With no mark, every command's: what an exec server that is gone left running. */
+ *  another. */
 const END_MARKED = `for signal in TERM KILL; do
-  found=$(grep -lzE "^DESOLATE_EXEC=$1" /proc/[0-9]*/environ 2>/dev/null)
+  found=$(grep -lzxF "DESOLATE_EXEC=$1" /proc/[0-9]*/environ 2>/dev/null)
   [ -n "$found" ] || exit 0
   for file in $found; do pid=\${file#/proc/}; kill -"$signal" "\${pid%/environ}" 2>/dev/null; done
   [ "$signal" = KILL ] || sleep 2
@@ -127,6 +127,8 @@ type Around = {
   /** the words that run `command` in `dir`, in the devcontainer if there is one */
   enter: (dir: string, vm: boolean, command: string[]) => string[];
   end: (mark: string) => Promise<void>;
+  /** the command with this mark runs, or no longer does */
+  running: (mark: string, is: boolean) => void;
 };
 
 const plain = (status: string, text: string) =>
@@ -168,6 +170,7 @@ export const execOn = (around: Around) => (socket: Socket) => {
   const ended = (code: number, why?: string) => {
     if (over) return;
     over = true;
+    around.running(mark, false);
     if (!gone) socket.write(frame(FRAME.ended, JSON.stringify({ code, why })));
   };
   const start = async (what: Run) => {
@@ -182,6 +185,7 @@ export const execOn = (around: Around) => (socket: Socket) => {
     socket.write(frame(FRAME.folder, dir));
     await around.refresh();
     if (gone) return;
+    around.running(mark, true);
     const words = around.enter(dir, what.vm, ["env", `DESOLATE_EXEC=${mark}`, ...what.command]);
     const it = (child = started(words[0]!, words.slice(1), {
       detached: true,
@@ -258,6 +262,7 @@ export const execOn = (around: Around) => (socket: Socket) => {
     over = true;
     // The client of the devcontainer's command goes with its group; what runs is found by mark.
     void around.end(mark).then(() => {
+      around.running(mark, false);
       try {
         process.kill(-child!.pid!, "SIGKILL");
       } catch {
@@ -339,10 +344,22 @@ const listen = (socket: string, mode: number, connection: (socket: Socket) => vo
   createServer(connection).listen(socket, () => fs.chmodSync(socket, mode));
 };
 
+/** A file for each command running, by its mark: what a daemon that died left running, the next
+ *  one ends. (Not what a command that did end left in the background: that was meant to stay.) */
+const RUNNING = "/run/desolate/exec";
+const running = (mark: string, is: boolean) => {
+  const file = path.join(RUNNING, mark);
+  if (is) fs.writeFileSync(file, "");
+  else fs.rmSync(file, { force: true });
+};
+
 /** Both sockets, for as long as this VM's daemon runs. */
 export const serveExec = async () => {
-  // Before anything is taken here: it would end that too. (The asking side tries for a while.)
-  await endMarked("");
+  fs.mkdirSync(RUNNING, { recursive: true, mode: 0o700 });
+  for (const mark of fs.readdirSync(RUNNING)) {
+    await endMarked(mark);
+    running(mark, false);
+  }
   listen(
     EXEC_SOCKET,
     0o600,
@@ -363,6 +380,7 @@ export const serveExec = async () => {
         ...command,
       ],
       end: endMarked,
+      running,
     }),
   );
   listen(FRESH_SOCKET, 0o666, (socket) => {
