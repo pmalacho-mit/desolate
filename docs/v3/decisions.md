@@ -1918,3 +1918,30 @@ more; a running workspace is never changed.
 **`keys --check` compares; it changes nothing.** The public halves the root holds against the
 repository's deploy keys as the person's `gh` lists them. Replacing a repository's keys is not
 decided here.
+
+## A workspace drives one it started (measured on the M1; tested on T2 and T4)
+
+An agent that starts a workspace for its memory wants to edit here and run there. The checkouts
+are one share, so editing was already possible; running was not, and two things about the share
+would have made it worse than useless.
+
+**Old files.** virtiofs lets a guest keep a name it looked up for about a second. After an edit by
+rename (what editors do) the other VM read the old file in 36 of 100 reads made at once, and the
+parent read the child's old output in 39 of 40. An agent would fix a file, run the tests and see
+the old result. Dropping the remembered names before the command and after it leaves none (0 of
+150, both ways). Tried and not enough: making or removing a file beside it; listing its folder
+works, for that folder alone. The share is remounted as it is, which drops its names and nothing
+else of the VM's.
+
+**Silent edits.** inotify does not cross VMs. The asking side watches the child's checkout while its
+command runs (the folders git tracks something in, not node_modules) and names what changed; the
+child gives each file its own times again, which is an event. Vite 7 reloaded 30 to 60 ms after
+an edit in the other VM.
+
+**Why through the host and not from VM to VM.** Workspaces have no route to each other, and keep
+none. The link already says which VM asks, and the host already records who started whom, so the
+one check is there. No signature: a signed request through the root exists for what the root
+relays, and it takes seconds.
+
+**Why no terminal and no other port.** Each is more to carry and to check, and an agent needs
+neither: a server's port in the child is reached by a command run there.

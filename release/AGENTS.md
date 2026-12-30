@@ -65,7 +65,7 @@ One line, at most 200 characters. Colours: `gray`, `blue`, `green`, `yellow`, `o
 done, gray withdrawn (say why). It is shown to the person and read by scripts. It is never
 acted on: `green` pushes nothing.
 
-## Other workspaces: starting, following and closing them
+## Other workspaces: starting, driving and closing them
 
 You can start another workspace beside you, in your domain only, labelled as started by
 you, and the person sees it. **Do it only when the work needs it:** a separate piece of work
@@ -79,6 +79,8 @@ better: they decide when it runs.
 ```bash
 desolate domain stats                  # this domain's workspaces, who started each, its limit, the Mac
 desolate spawn --name fix-docs --checkout <owner/repo>=worktree:task/fix-docs -- <command> <args...>
+desolate spawn --name big --memory 12g --cpus 6 --wait   # only made, at its own size; returns once it is up
+desolate exec big -- npm test          # a command there, as if here: input, output, exit code
 desolate events --follow               # what happens in this domain, one JSON object per line
 desolate close fix-docs                # remove one you started, once nothing in it would be lost
 ```
@@ -94,6 +96,23 @@ desolate close fix-docs                # remove one you started, once nothing in
 - The command after `--` runs in the new workspace as its agent, in its first checkout, as
   the words you give (nothing reads them as a shell line). Without one, the workspace is
   only made. It has the domain's secrets by name, like you, and not your shell's state.
+- **Drive one you started** with `desolate exec <name> -- <command...>`: tests or a server that
+  need their own memory, on code you edit from here. Its checkout is
+  `/workspaces/<owner>/<repo>/.worktrees/<branch, with - for each />`, and you both see it: edit
+  there with your own tools, then run there. `cd` into it first and the command runs in the same
+  folder. Do not wait or sync between: each side sees the other's files as they are when a
+  command starts and when it ends, and a dev server started this way hears of your edits (of
+  files git does not ignore) while its `desolate exec` runs.
+- `desolate exec` ends what it started when it is stopped or its time runs out, so keep a server's
+  running in the background. No shell reads the words (`-- sh -c '...'` for one), and there is no
+  terminal. 255 is desolate's own failure, said on stderr. Its ports are not yours: `curl` a
+  server there with `desolate exec <name> -- curl localhost:<port>`; the person's browser reaches
+  it at that workspace's own address.
+- **Or give it a task and talk to it**: an agent that takes a prompt and can continue
+  (`desolate exec <name> -- <agent> <its one-shot flag> '<task>'`, then its resume flag with a
+  follow-up) keeps its own conversation there, and yours short. Better for long, separate work.
+- `--cpus`, `--memory`, `--disk`: what this one needs, else it gets the domain's usual size. The
+  Mac refuses one it has no memory for. `--wait` takes minutes when a devcontainer is built.
 - Its work reaches you as any workspace's does: its branch, once committed, is in your clone
   (`git branch -a`), and `desolate status board` shows what it says.
 - `desolate events` says when it is made (`workspace-made`, with `startedBy`, as soon as it
@@ -132,7 +151,7 @@ This VM has no route to anything. Its one way out is a proxy that belongs to thi
   server, but for the hosts of the domain's secrets (below).
 - **What does not, by design:** any other port; SSH (no `git+ssh`, no `scp`); an address
   without a name (`curl https://1.2.3.4` is refused); the host machine, the LAN, the root,
-  other workspaces; ICMP. Do not retry these or work around them: say what you needed.
+  other workspaces (but `desolate exec`, in one you started); ICMP. Do not retry these or work around them: say what you needed.
 - Names resolve to a placeholder address (`198.18.0.1`) here. That is expected: the proxy
   resolves the real name. Do not "fix" `/etc/resolv.conf`.
 - **A refusal over HTTPS is a dropped connection**, not an answer: TLS is end to end, so the

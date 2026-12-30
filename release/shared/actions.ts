@@ -141,6 +141,9 @@ export const HOST_ACTIONS: Record<string, Build> = {
           r.parent,
           ...r.checkouts.flatMap((c) => ["--checkout", c]),
           ...(r.branch ? ["--branch", r.branch] : []),
+          ...(r.size.cpus ? ["--cpus", String(r.size.cpus)] : []),
+          ...(r.size.memoryMiB ? ["--memory", String(r.size.memoryMiB)] : []),
+          ...(r.size.diskGiB ? ["--disk", String(r.size.diskGiB)] : []),
           "--",
           ...r.command,
         ]
@@ -157,10 +160,12 @@ export const SIGNED_KINDS = new Set(["workspace.spawn", "workspace.close"]);
 export const signedOf = (op: "spawn" | "close", a: Args) => {
   let command: unknown = [];
   let checkouts: unknown = [];
+  let size: unknown = {};
   if (op === "spawn") {
     try {
       command = JSON.parse(a.command ?? "[]");
       checkouts = JSON.parse(a.checkouts ?? "[]");
+      size = JSON.parse(a.size ?? "{}");
     } catch {
       return null;
     }
@@ -172,6 +177,7 @@ export const signedOf = (op: "spawn" | "close", a: Args) => {
     name: a.workspace,
     branch: a.branch,
     checkouts,
+    size,
     command,
     at: a.at,
     nonce: a.nonce,

@@ -1312,6 +1312,33 @@ attempt(60);`,
       });
       assert.equal(seen.stdout.trim(), "0", "nothing in the words was run as a command, in the VM");
       assert.equal(fs.existsSync("/tmp/pwned"), false, "nor on the Mac");
+      // A command in it, by the one that started it: words as words, across two real VMs.
+      const ran = asUser(
+        "a/w1",
+        `desolate exec helper -- sh -c 'echo "$1"; exit 7' _ 'two  words; $(touch /tmp/pwned)'`,
+      );
+      assert.equal(ran.code, 7, ran.stderr);
+      assert.equal(ran.stdout, "two  words; $(touch /tmp/pwned)\n");
+      // Not by another domain's workspace, though its name is the starter's; nor the other way.
+      for (const [from, to] of [
+        ["b/w1", "helper"],
+        ["a/helper", "w1"],
+      ] as const) {
+        const no = asUser(from, `desolate exec ${to} -- id`);
+        assert.equal(no.code, 255, no.stdout);
+        assert.match(no.stderr, new RegExp(`${to} was not started by this workspace`));
+      }
+      // What T2 cannot show: a real share, where a VM reads an old file for a second after another
+      // VM's edit. Neither side does around a command.
+      const stale = asUser(
+        "a/w1",
+        `cd /workspaces/acme/widgets/.worktrees/helper; old=0
+for i in $(seq 1 20); do
+  echo p$i > .n; mv .n f; [ "$(desolate exec helper -- cat f)" = p$i ] || old=$((old+1))
+  desolate exec helper -- sh -c "echo c$i > .n; mv .n f"; [ "$(cat f)" = c$i ] || old=$((old+1))
+done; rm f; echo old=$old`,
+      );
+      assert.equal(stale.stdout, "old=0\n", stale.stderr);
       // Closed by the one that started it, once nothing in it would be lost.
       assert.equal(asUser("a/w1", "desolate close helper").code, 0);
       assert.ok(

@@ -25,6 +25,7 @@ import {
   parseDisk,
   parseMemory,
   workspaceDefaults,
+  sizeAsked,
 } from "../shared/size.ts";
 import type { ProjectSize, Size } from "../shared/size.ts";
 import { RUN_MAX } from "../shared/run.ts";
@@ -240,23 +241,8 @@ export const sizeFlags = (values: {
   memory?: unknown;
   disk?: unknown;
 }): Partial<Size> => {
-  const size: Partial<Size> = {};
-  if (values.cpus !== undefined) size.cpus = Number(values.cpus);
-  if (values.memory !== undefined)
-    size.memoryMiB =
-      parseMemory(values.memory) ??
-      refuse(
-        `--memory '${String(values.memory)}' is not an amount`,
-        "--memory 8g (or 4096 for MiB)",
-        EXIT.usage,
-      );
-  if (values.disk !== undefined)
-    size.diskGiB =
-      parseDisk(values.disk) ??
-      refuse(`--disk '${String(values.disk)}' is not an amount`, "--disk 60g", EXIT.usage);
-  const why = checkSize(size);
-  if (why) refuse(why, "--cpus <n> --memory <8g> --disk <60g>", EXIT.usage);
-  return size;
+  const asked = sizeAsked(values);
+  return "size" in asked ? asked.size : refuse(asked.refused, asked.fix, EXIT.usage);
 };
 
 declare namespace sizeFlags {

@@ -850,6 +850,35 @@ export const routedTo = async (
   return { proxy: sent, local };
 };
 
+/** What a CONNECT of the domain's workspace `lead` for `to` comes to (daemon.ts, childCarrier):
+ *  `helper` runs in acme and lead started it, `stopped` it started too and does not run, `stranger`
+ *  runs and it did not start. What was dialed, what the child was sent, and the answer. */
+export const childReached = async (
+  carrier: (on: any) => (asking: any, client: Duplex, to: any, head: string) => void,
+  domain: string,
+  to: { child: string } | { refused: string },
+) => {
+  const { browser, client } = await connection();
+  let read = "";
+  browser.on("data", (chunk: Buffer) => (read += chunk.toString("latin1")));
+  let sent = "";
+  const dialed: string[] = [];
+  const upstream = new Duplex({
+    read() {},
+    write: (chunk: Buffer, _encoding, done) => ((sent += chunk.toString("latin1")), done()),
+  });
+  carrier({
+    refused: (_domain: string, _parent: string, name: string) =>
+      name === "stranger" ? "not started by it" : null,
+    childAt: (d: string, name: string) =>
+      d === "acme" && name !== "stopped" ? { vm: `vm-${d}-${name}` } : undefined,
+    dial: (vm: string, target: string) => (dialed.push(`${vm} ${target}`), upstream),
+    counted: { take: () => null, turnAway: (c: Duplex, text: string) => void c.end(text) },
+  })({ domain, workspace: "lead" }, client, to, "CONNECT x:80 HTTP/1.1\r\n\r\nafter");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return { dialed, sent, answer: firstLine(read) };
+};
+
 // ------------------------------------------------------------------ what the log says, once
 /** What the log says (daemon.ts, failuresSaid, of "dashboard requests") of `events` in turn,
  *  each at its time (ms): a failure, with its words and how long its question had waited, or

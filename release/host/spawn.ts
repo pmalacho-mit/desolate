@@ -17,11 +17,19 @@ import type { Signed } from "../shared/spawn.ts";
 import { because } from "./failures.ts";
 import { INSTANCE, paths } from "./paths.ts";
 import type { Backend } from "./vm/types.ts";
-import type { Expect, Given, Invoke, Throws } from "../../suede.nests/dsl.import.meta.vitest.ts";
+import type {
+  Expect,
+  Given,
+  Invoke,
+  Repeat,
+  Table,
+  Throws,
+} from "../../suede.nests/dsl.import.meta.vitest.ts";
 import type { emptyHome, readState, writeState } from "../.harness/home.ts";
 import type {
   everyVmExists,
   giveKey,
+  mayExec,
   neverListed,
   noVmExists,
   noVms,
@@ -197,13 +205,13 @@ declare namespace recordStarted {
  *  person's own work needs more of (a spawn takes a minute or more). */
 const running = new Map<string, number>();
 export const MOST_AT_ONCE = 3;
-export const begin = (domain: string) => running.set(domain, (running.get(domain) ?? 0) + 1);
-/** Spawns under way now, every domain's. */
-export const underWay = () => [...running.values()].reduce((a, b) => a + b, 0);
+export const begin = (domain: string) => running.set(domain, underWay(domain) + 1);
+/** A domain's spawns under way now. */
+const underWay = (domain: string) => running.get(domain) ?? 0;
 export const end = (domain: string) =>
   running.set(domain, Math.max(0, (running.get(domain) ?? 1) - 1));
 declare namespace end {
-  /** spawns under way, every domain's; an end with none under way leaves none, not fewer */
+  /** spawns under way, each domain's its own; an end with none under way leaves none, not fewer */
   export type Counts = Given<
     [
       Invoke<typeof begin, [domain: "acme"]>,
@@ -212,7 +220,10 @@ declare namespace end {
       Invoke<typeof end, [domain: "beta"]>,
       Invoke<typeof end, [domain: "beta"]>,
     ],
-    Expect<Invoke<typeof underWay>, "=", 2>
+    [
+      Expect<Invoke<typeof underWay, [domain: "acme"]>, "=", 2>,
+      Expect<Invoke<typeof underWay, [domain: "beta"]>, "=", 0>,
+    ]
   >;
 }
 export const parentOf = (domain: string, workspace: string): string | null =>
@@ -232,6 +243,82 @@ const verified = (r: Signed & { mac: string }, now: number): string | null =>
     ? "not a request desolate makes"
     : verify(keyOf(workspaceVmName(INSTANCE, r.domain, r.parent)), r, now);
 
+/** Whether `parent` started `name`, by this host's own record: null when it did; else who did (a
+ *  person, another workspace, or an earlier one that had this name and was removed). */
+const notStartedBy = (
+  { started }: Ledger,
+  domain: string,
+  parent: string,
+  name: string,
+): "person" | "another" | "earlier" | null => {
+  const record = started[`${domain}/${name}`];
+  if (!record) return "person";
+  if (record.parent !== parent) return "another";
+  const key = fingerprint(keyOf(workspaceVmName(INSTANCE, domain, parent)));
+  return record.parentKey && record.parentKey !== key ? "earlier" : null;
+};
+
+/** Why the workspace `parent` may not run a command in `child`, or null when it may: only in one
+ *  it started, by this host's record. (Which workspace asks is not said by it: it is the one
+ *  whose link the connection came in on.) */
+export const execRefusal = (domain: string, parent: string, child: string): string | null =>
+  notStartedBy(ledger(), domain, parent, child) === null
+    ? null
+    : `${child} was not started by this workspace, and a workspace runs commands only in the ones it started`;
+
+declare namespace execRefusal {
+  /** a workspace reaches the one it started; the rest are refused: its own starter, itself, a
+   *  sibling, one its child started, one of the same name in another domain, one a person started
+   *  @principle P5
+   *  @realIn T2 16-spawn, "a workspace runs commands in one it started, and in no other" */
+  export type OnlyItsOwn = Expect<
+    Invoke<
+      typeof mayExec,
+      [
+        refusal: typeof execRefusal,
+        started: [["acme", "lead", "helper"], ["acme", "helper", "grandchild"]],
+        asked: [
+          ["acme", "lead", "helper"],
+          ["acme", "helper", "grandchild"],
+          ["acme", "helper", "lead"],
+          ["acme", "lead", "lead"],
+          ["acme", "other", "helper"],
+          ["acme", "lead", "grandchild"],
+          ["beta", "lead", "helper"],
+          ["acme", "lead", "w9"],
+        ],
+      ]
+    >,
+    "=",
+    [true, true, false, false, false, false, false, false]
+  >;
+  /** a later workspace given the name of the one that started it is not that one; the control:
+   *  the one that did is */
+  export type NotItsNamesake = Expect<
+    Invoke<
+      typeof mayExec,
+      [
+        refusal: typeof execRefusal,
+        started: [["acme", "lead", "helper"]],
+        asked: [
+          ["acme", "lead", "helper"],
+          ["acme", "lead", "helper", "after lead was made again"],
+        ],
+      ]
+    >,
+    "=",
+    [true, false]
+  >;
+  export type Says = Given<
+    Invoke<typeof emptyHome>,
+    Expect<
+      Invoke<typeof execRefusal, [domain: "acme", parent: "lead", child: "w9"]>,
+      "=",
+      "w9 was not started by this workspace, and a workspace runs commands only in the ones it started"
+    >
+  >;
+}
+
 /** Whether the host runs this request: the signature, freshness and once only, then the
  *  domain's limit (spawn) or the parent (close). Returns why not, or null. */
 export const check = (
@@ -248,25 +335,22 @@ export const check = (
   for (const [mac, at] of Object.entries(value.used))
     if (now - at > 2 * FRESH_MS) delete value.used[mac];
   if (r.op === "spawn") {
-    if ((running.get(r.domain) ?? 0) >= MOST_AT_ONCE)
+    if (underWay(r.domain) >= MOST_AT_ONCE)
       return `${r.domain} already has ${MOST_AT_ONCE} workspaces being started by its workspaces: ask again once one is up`;
     const max = maxFor(r.domain);
     if (max === 0)
       return `${r.domain} does not let its workspaces start workspaces (on the Mac: desolate domain ${r.domain} spawn --max none)`;
     const live = startedIn(r.domain, exists).length;
     // With those under way, which are not recorded until they are up (third review).
-    const counted = live + (running.get(r.domain) ?? 0);
+    const counted = live + underWay(r.domain);
     if (max !== null && counted >= max)
       return `${r.domain} already has ${counted} workspace(s) started (or being started) by its workspaces, its limit (desolate domain ${r.domain} spawn --max <n>)`;
   } else {
-    const record = value.started[`${r.domain}/${r.name}`];
-    if (record?.parent !== r.parent)
-      return `${r.domain}/${r.name} was not started by ${r.parent}${record ? "" : " (a person started it: only a person removes it)"}`;
-    if (
-      record.parentKey &&
-      record.parentKey !== fingerprint(keyOf(workspaceVmName(INSTANCE, r.domain, r.parent)))
-    )
-      return `${r.domain}/${r.name} was started by an earlier workspace named ${r.parent}, since removed: only a person removes it now`;
+    const why = notStartedBy(value, r.domain, r.parent, r.name);
+    if (why)
+      return why === "earlier"
+        ? `${r.domain}/${r.name} was started by an earlier workspace named ${r.parent}, since removed: only a person removes it now`
+        : `${r.domain}/${r.name} was not started by ${r.parent}${why === "person" ? " (a person started it: only a person removes it)" : ""}`;
   }
   value.used[r.mac] = now;
   saveUsed(value.used);
@@ -288,6 +372,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "00000000000000000000000000000001";
@@ -308,6 +393,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "00000000000000000000000000000001";
@@ -320,6 +406,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "00000000000000000000000000000001";
@@ -331,6 +418,7 @@ declare namespace check {
     name: "Helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "00000000000000000000000000000001";
@@ -343,6 +431,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "0000000000000000000000000000000a";
@@ -354,6 +443,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "0000000000000000000000000000000b";
@@ -365,6 +455,7 @@ declare namespace check {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "0000000000000000000000000000000c";
@@ -660,6 +751,7 @@ declare namespace admit {
     name: "helper";
     branch: "task/docs";
     checkouts: [];
+    size: {};
     command: ["claude", "-p", "fix the docs"];
     at: "2026-11-16T10:00:00.000Z";
     nonce: "00000000000000000000000000000001";

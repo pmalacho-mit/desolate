@@ -210,6 +210,35 @@ export const vmSize = (role: "root" | "git") =>
     ? { cpus: valueOf(ROOT_CPUS), memoryMiB: valueOf(ROOT_MEMORY) }
     : { cpus: valueOf(GIT_CPUS), memoryMiB: valueOf(GIT_MEMORY) };
 
+/** `--cpus 4 --memory 8g --disk 60g`, read and checked, for the host's CLI and the one inside a
+ *  workspace: what was given, or why it is not a size and the spelling that is. */
+export const sizeAsked = (values: {
+  cpus?: unknown;
+  memory?: unknown;
+  disk?: unknown;
+}): { size: Partial<Size> } | { refused: string; fix: string } => {
+  const { cpus, memory, disk } = values;
+  const memoryMiB = parseMemory(memory);
+  const diskGiB = parseDisk(disk);
+  if (memory !== undefined && memoryMiB === null)
+    return {
+      refused: `--memory '${printable(String(memory), 60)}' is not an amount`,
+      fix: "--memory 8g (or 4096 for MiB)",
+    };
+  if (disk !== undefined && diskGiB === null)
+    return {
+      refused: `--disk '${printable(String(disk), 60)}' is not an amount`,
+      fix: "--disk 60g",
+    };
+  const size: Partial<Size> = {
+    ...(cpus === undefined ? {} : { cpus: Number(cpus) }),
+    ...(memoryMiB === null ? {} : { memoryMiB }),
+    ...(diskGiB === null ? {} : { diskGiB }),
+  };
+  const why = checkSize(size);
+  return why ? { refused: why, fix: "--cpus <n> --memory <8g> --disk <60g>" } : { size };
+};
+
 /** A size, checked: each part within its limits, whole numbers. The reason when it is not. */
 export const checkSize = (size: Partial<Size>): string | null => {
   for (const key of ["cpus", "memoryMiB", "diskGiB"] as const) {

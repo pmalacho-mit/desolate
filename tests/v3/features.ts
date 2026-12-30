@@ -177,7 +177,7 @@ export const FEATURES: Feature[] = [
   },
   {
     id: "workspaces",
-    what: "domains and workspaces: up, start, stop, rm, sizes and resize, templates, workspaces that start workspaces",
+    what: "domains and workspaces: up, start, stop, rm, sizes and resize, templates, workspaces that start workspaces and run commands in them",
     code: [
       "release/host/workspaces.ts",
       "release/host/templates.ts",
@@ -189,6 +189,9 @@ export const FEATURES: Feature[] = [
       "release/shared/plan.ts",
       "release/shared/size.ts",
       "release/shared/spawn.ts",
+      "release/shared/exec.ts",
+      "release/workspace/exec.ts",
+      "release/workspace/exec-server.ts",
       "release/workspace/init.ts",
       "release/shared/step.ts",
       "release/workspace/start.sh",

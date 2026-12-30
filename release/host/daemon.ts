@@ -13,7 +13,9 @@
 // THE LINK. Each workspace's only way out is one stream to its own proxy in the root. The
 // daemon owns the host end of it and carries each connection to that workspace's proxy and
 // nowhere else, but for a name under mac.internal its domain is given (local-services.ts),
-// which goes to the Mac's 127.0.0.1: which link a connection arrived on is what attributes it.
+// which goes to the Mac's 127.0.0.1, and one under workspace.internal, which goes to a workspace
+// the asking one started (shared/exec.ts): which link a connection arrived on is what attributes
+// it.
 import { formatBytes } from "../shared/limits.ts";
 import { define, valueOf, whole } from "../shared/settings.ts";
 import { printable } from "../shared/text.ts";
@@ -31,7 +33,9 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { accept as acceptLink } from "../shared/link.ts";
 import { HEAD, readHead, refusal } from "../shared/connect.ts";
+import { childOf, EXEC_SOCKET } from "../shared/exec.ts";
 import { hostArgv, SIGNED_KINDS, signedOf } from "../shared/actions.ts";
+import type { Spawn } from "../shared/spawn.ts";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseApproval, parseSigned } from "../shared/approval.ts";
@@ -79,6 +83,7 @@ import { retire } from "./retired.ts";
 import { reviewerSummary } from "./reviewer.ts";
 import { opened as statedReply } from "./replies.ts";
 import type { Answer, Stated } from "./replies.ts";
+import { execRefusal } from "./spawn.ts";
 import { backend, config, ROOT_VM, rootctl, rootctlBrief } from "./stack.ts";
 import { withLock } from "../shared/lock.ts";
 import {
@@ -117,6 +122,7 @@ import type {
   heldWatch,
   headsHeld,
   carriedTo,
+  childReached,
   dialedAt,
   endedByChange,
   linkHeard,
@@ -1197,6 +1203,75 @@ declare namespace routeLink {
       [
         args: [route: typeof routeLink, verdict: { to: "local"; name: "model"; port: 11434 }],
         expected: { proxy: ""; local: true },
+      ],
+    ]
+  >;
+}
+
+/** A connection from a workspace's link to the exec server of one it started (`desolate exec`
+ *  between workspaces, shared/exec.ts): `refused` says why not (host/spawn.ts, execRefusal), asked
+ *  for each connection; `childAt` is the entry of a workspace of the asking one's own domain.
+ *  Counted into the child as any connection into it is. Answered 200 before the child has said
+ *  anything: a child whose daemon is not up yet ends it, which the asking side says. */
+export const childCarrier =
+  <E extends Pick<Entry, "vm" | "domain" | "workspace" | "carried" | "refused">>(on: {
+    refused: (domain: string, parent: string, child: string) => string | null;
+    childAt: (domain: string, child: string) => E | undefined;
+    dial: (vm: string, target: string) => Duplex;
+    counted: Pick<ReturnType<typeof carrying>, "take" | "turnAway">;
+  }) =>
+  (
+    asking: Pick<Entry, "domain" | "workspace">,
+    client: Duplex,
+    to: { child: string } | { refused: string },
+    head: string,
+  ) => {
+    const no = (status: string, why: string) => on.counted.turnAway(client, refusal(status, why));
+    if ("refused" in to) return no("403 Forbidden", to.refused);
+    const why = on.refused(asking.domain, asking.workspace, to.child);
+    if (why) return no("403 Forbidden", why);
+    const child = on.childAt(asking.domain, to.child);
+    if (!child)
+      return no(
+        "403 Forbidden",
+        `${to.child} is not running (desolate domain stats; a person starts it: desolate start ${asking.domain}/${to.child})`,
+      );
+    const full = on.counted.take(child, "in", client);
+    if (full) return no("503 Service Unavailable", full);
+    client.write("HTTP/1.1 200 Connection established\r\n\r\n");
+    const rest = Buffer.from(head.slice(head.indexOf("\r\n\r\n") + 4), "latin1");
+    pipe(client, on.dial(child.vm, EXEC_SOCKET), rest);
+  };
+
+declare namespace childCarrier {
+  type Ok = "HTTP/1.1 200 Connection established";
+  type No = "HTTP/1.1 403 Forbidden";
+  /** carried to the child's exec server and no other socket, with every byte that came after the
+   *  head; the rest dial nothing: one the record refuses, a name that is no workspace's, one that
+   *  does not run, and one of that name in another domain
+   *  @principle P5 */
+  export type Carries = Table<
+    typeof childReached,
+    [
+      [
+        args: [carrier: typeof childCarrier, domain: "acme", to: { child: "helper" }],
+        expected: { dialed: ["vm-acme-helper /run/desolate/exec.sock"]; sent: "after"; answer: Ok },
+      ],
+      [
+        args: [carrier: typeof childCarrier, domain: "acme", to: { child: "stranger" }],
+        expected: { dialed: []; sent: ""; answer: No },
+      ],
+      [
+        args: [carrier: typeof childCarrier, domain: "acme", to: { refused: "no" }],
+        expected: { dialed: []; sent: ""; answer: No },
+      ],
+      [
+        args: [carrier: typeof childCarrier, domain: "acme", to: { child: "stopped" }],
+        expected: { dialed: []; sent: ""; answer: No },
+      ],
+      [
+        args: [carrier: typeof childCarrier, domain: "beta", to: { child: "helper" }],
+        expected: { dialed: []; sent: ""; answer: No },
       ],
     ]
   >;
@@ -2836,6 +2911,14 @@ const serving = async () => {
     log,
   });
 
+  const toChild = childCarrier({
+    refused: execRefusal,
+    childAt: (domain, child) =>
+      [...entries.values()].find((e) => !e.box && e.domain === domain && e.workspace === child),
+    dial,
+    counted: counting,
+  });
+
   const openLink = (entry: Entry) => {
     const dir = paths.link(entry.vm);
     fs.mkdirSync(dir, { recursive: true });
@@ -2846,13 +2929,15 @@ const serving = async () => {
     // byte for byte as it came. Past linkMost refused at once, saying so (carrying). (It was
     // refused at 64 with no word anywhere, and a parallel install saw resets.)
     const onLink = (client: Socket, rest: Buffer) =>
-      linkClient(counting, entry, client, rest, (head) =>
+      linkClient(counting, entry, client, rest, (head) => {
+        const child = childOf(head);
+        if (child) return toChild(entry, client, child, head);
         routeLink(client, head, judge(head, entry.domain, readRules, stackPorts), {
           proxy: () => (entry.proxy === null ? null : dial(ROOT_VM, entry.proxy)),
           local: (to) => local.carry(entry, client, to, head),
           turnAway,
-        }),
-      );
+        });
+      });
     // Every connection the link took, so that its workspace's going ends them: closing a
     // server only stops it taking more, and a stopped workspace's downloads went on. One
     // taken after (a listener not yet closed) is ended at once.
@@ -3266,10 +3351,12 @@ const serving = async () => {
     sentFacts = text;
   };
 
+  /** The memory (MiB) of each spawn under way, by the workspace it makes. */
+  const coming = new Map<string, number>();
   /** Why a workspace's spawn would not fit on this Mac now, or null: the memory given to the
-   *  running workspaces, with the new one's (its domain's size, else the stack's), within
+   *  running workspaces, with the new one's (the size it asks for, else its domain's, else the stack's), within
    *  most of this Mac's (spawn.memoryPercent) (no fixed number of workspaces, but not past what the Mac has). */
-  const roomFor = async (domain: string): Promise<string | null> => {
+  const roomFor = async ({ domain, name, size }: Spawn): Promise<string | null> => {
     try {
       const { stackDefaults } = await import("./workspaces.ts");
       const all = (await rootctlBrief("domain.list")).domains;
@@ -3277,19 +3364,29 @@ const serving = async () => {
         (await b.list()).filter((vm) => vm.status === "running").map((vm) => vm.name),
       );
       const given = memoryGiven(all, up, () => stackDefaults().memoryMiB);
-      const next = merge(all.find((d) => d.slug === domain)?.size, stackDefaults()).memoryMiB;
-      // Every spawn under way (this one among them) counts as a VM of that size: they are not
-      // running yet, and a burst of them all found the same room (review of the fixes).
-      const coming = (await import("./spawn.ts")).underWay() * next;
+      const itsDomains = all.find((d) => d.slug === domain)?.size;
+      const next = merge(size, itsDomains, stackDefaults()).memoryMiB;
       const mac = Math.floor(os.totalmem() / 1048576);
-      return roomVerdict(given, coming, next, mac);
+      // Every spawn under way counts, at its own size: they are not running yet, and a burst of
+      // them all found the same room (review of the fixes). Counted in the step that judges it.
+      coming.set(`${domain}/${name}`, next);
+      const onTheirWay = [...coming.values()].reduce((a, b) => a + b, 0);
+      return roomVerdict(given, onTheirWay, next, mac);
     } catch (error) {
       // Not known is not room (P6).
       return `the room on this Mac could not be worked out: ${printable((error as Error).message, 200)}`;
     }
   };
   const runAction = async (action: { id: string; kind: unknown; args: unknown }) => {
-    let spawning: string | null = null;
+    let spawning: Spawn | null = null;
+    const ended = () => {
+      // (Taken before it is cleared: the import resolves later. Reading it there ended
+      // nothing, and after three spawns a domain could start no more: third review.)
+      const it = spawning;
+      spawning = null;
+      if (it) coming.delete(`${it.domain}/${it.name}`);
+      if (it) void import("./spawn.ts").then((m) => m.end(it.domain));
+    };
     // Built here, from the kind and its arguments: never a command line the root wrote.
     const argv = hostArgv(action.kind, action.args);
     // One report at a time, what came meanwhile in the next, and the end carrying what is
@@ -3342,25 +3439,18 @@ const serving = async () => {
         log(`refused a workspace's request (${String(action.kind)}): ${why}`);
         return void report([`refused: ${why}`], 77);
       }
-      if (signed!.op === "spawn") {
+      if (signed?.op === "spawn") {
         // Counted as under way by check(); ended however this ends. Room on this Mac: the
         // memory given to running workspaces and to those under way, within most of the Mac's
         // (no fixed number of workspaces; but not past what it has).
-        spawning = signed!.domain;
-        const room = await roomFor(signed!.domain);
+        spawning = signed;
+        const room = await roomFor(signed);
         if (room) {
-          (await import("./spawn.ts")).end(spawning);
+          ended();
           return void report([`refused: ${room}`], 75);
         }
       }
     }
-    const ended = () => {
-      // (Taken before it is cleared: the import resolves later. Reading it there ended
-      // nothing, and after three spawns a domain could start no more: third review.)
-      const domain = spawning;
-      spawning = null;
-      if (domain) void import("./spawn.ts").then((m) => m.end(domain));
-    };
     log(`dashboard: desolate ${argv.join(" ")}`);
     let child: ReturnType<typeof spawn>;
     try {
