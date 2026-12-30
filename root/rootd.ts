@@ -229,6 +229,7 @@ const signed = (domain: string, request: Record<string, unknown>): Record<string
       ? {
           branch: r.branch,
           checkouts: JSON.stringify(r.checkouts),
+          size: JSON.stringify(r.size),
           command: JSON.stringify(r.command),
         }
       : {}),

@@ -25,8 +25,10 @@ import {
   parseDisk,
   parseMemory,
   workspaceDefaults,
+  sizeAsked,
 } from "../shared/size.ts";
 import type { ProjectSize, Size } from "../shared/size.ts";
+import type { Starter } from "./spawn.ts";
 import { RUN_MAX } from "../shared/run.ts";
 import { define, valueOf, whole } from "../shared/settings.ts";
 import type { RunResult } from "../shared/run.ts";
@@ -240,23 +242,8 @@ export const sizeFlags = (values: {
   memory?: unknown;
   disk?: unknown;
 }): Partial<Size> => {
-  const size: Partial<Size> = {};
-  if (values.cpus !== undefined) size.cpus = Number(values.cpus);
-  if (values.memory !== undefined)
-    size.memoryMiB =
-      parseMemory(values.memory) ??
-      refuse(
-        `--memory '${String(values.memory)}' is not an amount`,
-        "--memory 8g (or 4096 for MiB)",
-        EXIT.usage,
-      );
-  if (values.disk !== undefined)
-    size.diskGiB =
-      parseDisk(values.disk) ??
-      refuse(`--disk '${String(values.disk)}' is not an amount`, "--disk 60g", EXIT.usage);
-  const why = checkSize(size);
-  if (why) refuse(why, "--cpus <n> --memory <8g> --disk <60g>", EXIT.usage);
-  return size;
+  const asked = sizeAsked(values);
+  return "size" in asked ? asked.size : refuse(asked.refused, asked.fix, EXIT.usage);
 };
 
 declare namespace sizeFlags {
@@ -861,7 +848,7 @@ export const up = async (
     size?: Partial<Size>;
     startedBy?: string;
     command?: string[];
-    keep?: { startedBy?: { workspace: string; createdAt: string }; parent?: string | null };
+    keep?: { startedBy?: { workspace: string; createdAt: string }; starter?: Starter | null };
   },
   out: Out,
   json: boolean,
@@ -874,7 +861,9 @@ export const up = async (
   // spawn` in it, run by the host's daemon once it checked the request: host/spawn.ts).
   // (`keep`: a workspace made again on its own checkouts keeps who started it.)
   let startedBy: { workspace: string; createdAt: string } | undefined = options.keep?.startedBy;
+  let starter = options.keep?.starter ?? null;
   if (options.startedBy !== undefined) {
+    starter = (await import("./spawn.ts")).starterNow(domain!, options.startedBy);
     const parent = await rootctl(
       "workspace.get",
       { domain, name: options.startedBy },
@@ -1033,8 +1022,9 @@ export const up = async (
   }
   await rootctl("workspace.state", { domain, name: plan.workspace, state: "up" }, { quiet: true });
   recordCheckouts(plan.vm, plan.checkouts);
-  const parent = options.keep ? options.keep.parent : startedBy?.workspace;
-  if (parent) (await import("./spawn.ts")).recordStarted(domain, plan.workspace, parent);
+  const { recordStarted, forgetStarted } = await import("./spawn.ts");
+  if (starter) recordStarted(domain, plan.workspace, starter);
+  else forgetStarted(domain, plan.workspace);
   // `-- <command...>`: an agent, started in it once it is up (host/agent.ts).
   const agent = options.command?.length
     ? await (await import("./agent.ts")).startIn(plan, options.command)
@@ -1646,7 +1636,7 @@ export const start = async (target: string | undefined, out: Out) => {
     const checkouts = w.checkouts.map((c) =>
       c.kind === "main" ? `${c.repo}=main` : `${c.repo}=worktree:${c.branch}`,
     );
-    const parent = (await import("./spawn.ts")).parentOf(w.domain, w.workspace);
+    const starter = (await import("./spawn.ts")).starterOf(w.domain, w.workspace);
     await remove(`${w.domain}/${w.workspace}`, () => {});
     return up(
       w.domain,
@@ -1655,7 +1645,7 @@ export const start = async (target: string | undefined, out: Out) => {
         checkouts,
         fetch: false,
         size: w.size ?? undefined,
-        keep: { startedBy: w.startedBy, parent },
+        keep: { startedBy: w.startedBy, starter },
       },
       out,
       false,

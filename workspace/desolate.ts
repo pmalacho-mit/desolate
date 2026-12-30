@@ -8,6 +8,8 @@
 //   desolate status ...                    /desolate/status (the wrapper, workspace/desolate, runs it)
 //   desolate spawn [--name <w>] [--branch <b>] [--checkout <owner/repo>=worktree:<b>]... [-- <command...>]
 //                                          another workspace in this domain, signed by this one
+//                                          [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait]
+//   desolate exec <workspace> -- <command...>  a command run in one this workspace started (exec.ts)
 //   desolate close <workspace>             remove one this workspace started (only if it is clean)
 //   desolate domain stats [--json]         this domain's workspaces, who started each, its limit
 //   desolate events [--follow] [--all]     what happens in this domain, as JSON lines
@@ -19,7 +21,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT } from "../shared/exit.ts";
-import { readJson } from "../shared/json.ts";
+import { isRecord, readJson } from "../shared/json.ts";
+import { sizeAsked } from "../shared/size.ts";
+import type { Size } from "../shared/size.ts";
 import { NAMES } from "../shared/limits.ts";
 import { branchRefusal, isBranch, parseRepo, repoId, slugRefusal } from "../shared/names.ts";
 import { run, sleep } from "../shared/run.ts";
@@ -27,6 +31,7 @@ import { checkoutsRefusal, commandRefusal, IDENTITY_FILE, KEY, sign } from "../s
 import type { Signed } from "../shared/spawn.ts";
 import { statsLines } from "../shared/stats.ts";
 import { printable } from "../shared/text.ts";
+import { EXEC_HELP, execArgs, execIn } from "./exec.ts";
 import {
   branches,
   domainRepos,
@@ -316,9 +321,11 @@ declare namespace offerCheck {
   >;
 }
 
+/** How long `spawn --wait` waits: past the longest a first devcontainer build was seen to take. */
+const SPAWN_WAIT_MS = 45 * 60_000;
 const SPAWN_USAGE =
-  "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
-const SPAWN_HELP = `${SPAWN_USAGE}\n  --name      its name (else one made from this workspace's)\n  --checkout  a repository it works in, on a branch of its own (repeat for more); the first one's devcontainer is its environment; a repository not named gets its main checkout if that is free, else none\n  --branch    instead: that branch in each of the domain's repositories\n  -- ...      a command it runs as its agent, as words (no shell); without one it is only made\nA branch no other workspace has checked out. Then: desolate domain stats, desolate events --follow --all, desolate close <name>. /desolate/release/AGENTS.md, "Other workspaces".\n`;
+  "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
+const SPAWN_HELP = `${SPAWN_USAGE}\n  --name      its name (else one made from this workspace's)\n  --checkout  a repository it works in, on a branch of its own (repeat for more); the first one's devcontainer is its environment; a repository not named gets its main checkout if that is free, else none\n  --branch    instead: that branch in each of the domain's repositories\n  --cpus, --memory, --disk   its VM's own size (else its domain's)\n  --wait      until it is up, or was refused: minutes, when its devcontainer is built\n  -- ...      a command it runs as its agent, as words (no shell); without one it is only made\nA branch no other workspace has checked out. Then: desolate exec <name> -- <command...>, desolate domain stats, desolate events --follow --all, desolate close <name>. /desolate/release/AGENTS.md, "Other workspaces".\n`;
 
 /** The name a spawned workspace gets when it is not given one: its parent's, and four hex
  *  digits to keep it apart from its siblings. The parent's part is cut to leave room for
@@ -347,6 +354,61 @@ declare namespace spawnedName {
   >;
 }
 
+/** The domain's events, as the root writes them into the inbox. */
+const eventLines = () => {
+  try {
+    return fs.readFileSync(path.join(INBOX, "events.jsonl"), "utf8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+/** How the spawn of `name` that `parent` asked for ended, in the events that came since; null while
+ *  none says. */
+export const spawnEnd = (
+  events: string[],
+  parent: string,
+  name: string,
+): { ok: boolean; said: string } | null => {
+  for (const line of events) {
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue; // one still being written
+    }
+    if (!isRecord(event) || event.type !== "request" || event.request !== "spawn") continue;
+    if (event.workspace === name && event.parent === parent)
+      return { ok: event.ok === true, said: printable(String(event.said ?? "")) };
+  }
+  return null;
+};
+
+declare namespace spawnEnd {
+  /** its own spawn's end, not a close's, nor another workspace's of that name */
+  export type Ends = Table<
+    typeof spawnEnd,
+    [
+      [
+        args: [
+          events: [
+            '{"type":"request","request":"close","workspace":"w2","parent":"w1","ok":true}',
+            '{"type":"request","request":"spawn","workspace":"w2","parent":"w9","ok":true}',
+            '{"type":"request","request":"spawn","workspace":"w2","parent":"w1","ok":false,"said":"refused: no room"}',
+          ],
+          parent: "w1",
+          name: "w2",
+        ],
+        expected: { ok: false; said: "refused: no room" },
+      ],
+      [
+        args: [events: ['{"type":"request","request":"sp'], parent: "w1", name: "w2"],
+        expected: null,
+      ],
+    ]
+  >;
+}
+
 /** `desolate spawn ...`: what the host is asked to make. No name: one made from this
  *  workspace's. The command is words after `--`, never a shell string. */
 export const spawnArgs = (
@@ -354,22 +416,30 @@ export const spawnArgs = (
 ):
   | { help: true }
   | Refused
-  | { name: string | undefined; branch: string; checkouts: string[]; command: string[] } => {
+  | {
+      name: string | undefined;
+      branch: string;
+      checkouts: string[];
+      size: Partial<Size>;
+      wait: boolean;
+      command: string[];
+    } => {
   const dash = args.indexOf("--");
-  const own = dash >= 0 ? args.slice(0, dash) : args;
+  const given = dash >= 0 ? args.slice(0, dash) : args;
+  const own = given.filter((a) => a !== "--wait");
   const command = dash >= 0 ? args.slice(dash + 1) : [];
   const value = (flag: string) => {
     const i = own.indexOf(flag);
     return i >= 0 ? own[i + 1] : undefined;
   };
-  const takes = ["--name", "--branch", "--checkout"];
+  const takes = ["--name", "--branch", "--checkout", "--cpus", "--memory", "--disk"];
   const unknown = own.find(
     (a, i) => a.startsWith("-") && !takes.includes(a) && !takes.includes(own[i - 1] ?? ""),
   );
   if (unknown === "--help" || unknown === "-h") return { help: true };
   if (unknown)
     return {
-      refused: `spawn does not take '${unknown}': it takes --name, --branch and --checkout, then -- and a command`,
+      refused: `spawn does not take '${unknown}': it takes ${takes.join(", ")} and --wait, then -- and a command`,
       fix: SPAWN_USAGE,
     };
   const checkouts = own.flatMap((a, i) =>
@@ -378,13 +448,19 @@ export const spawnArgs = (
   // What the root and the host would refuse, refused before it is signed, in their words.
   const name = value("--name");
   const branch = value("--branch") ?? "";
+  const size = sizeAsked({
+    cpus: value("--cpus"),
+    memory: value("--memory"),
+    disk: value("--disk"),
+  });
   const refused =
     (name === undefined ? null : slugRefusal(name, "workspace")) ??
     checkoutsRefusal(checkouts) ??
     (branch ? branchRefusal(branch) : null) ??
     commandRefusal(command);
   if (refused) return { refused, fix: SPAWN_USAGE };
-  return { name, branch, checkouts, command };
+  if ("refused" in size) return size;
+  return { name, branch, checkouts, size: size.size, wait: own.length < given.length, command };
 };
 
 declare namespace spawnArgs {
@@ -393,13 +469,25 @@ declare namespace spawnArgs {
   export type Asks = Table<
     typeof spawnArgs,
     [
-      [args: [args: []], expected: { name: undefined; branch: ""; checkouts: []; command: [] }],
+      [
+        args: [args: []],
+        expected: {
+          name: undefined;
+          branch: "";
+          checkouts: [];
+          size: {};
+          wait: false;
+          command: [];
+        },
+      ],
       [
         args: [args: ["--name", "w2", "--branch", "issue/12", "--", "claude", "-p", "fix --it"]],
         expected: {
           name: "w2";
           branch: "issue/12";
           checkouts: [];
+          size: {};
+          wait: false;
           command: ["claude", "-p", "fix --it"];
         },
       ],
@@ -409,7 +497,20 @@ declare namespace spawnArgs {
           name: undefined;
           branch: "";
           checkouts: ["acme/app=worktree:issue/12", "acme/lib=main"];
+          size: {};
+          wait: false;
           command: [];
+        },
+      ],
+      [
+        args: [args: ["--memory", "12g", "--wait", "--cpus", "4", "--", "make", "--wait"]],
+        expected: {
+          name: undefined;
+          branch: "";
+          checkouts: [];
+          size: { cpus: 4; memoryMiB: 12288 };
+          wait: true;
+          command: ["make", "--wait"];
         },
       ],
     ]
@@ -429,8 +530,8 @@ declare namespace spawnArgs {
       [
         args: [args: ["--force"]],
         expected: {
-          refused: "spawn does not take '--force': it takes --name, --branch and --checkout, then -- and a command";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          refused: "spawn does not take '--force': it takes --name, --branch, --checkout, --cpus, --memory, --disk and --wait, then -- and a command";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
       /** a value that starts with a dash is the flag's value, refused as a name */
@@ -438,35 +539,35 @@ declare namespace spawnArgs {
         args: [args: ["--name", "-w2"]],
         expected: {
           refused: "a workspace name is a slug: lowercase letters, digits and single dashes, at most 40, starting with a letter or digit";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
       [
         args: [args: ["--checkout", "acme/app=worktree:a..b"]],
         expected: {
           refused: "'a..b' is not a branch desolate will carry";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
       [
         args: [args: ["--checkout", "../app=main"]],
         expected: {
           refused: "'../app=main' is not <owner/repo>=main or <owner/repo>=worktree:<branch>";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
       [
         args: [args: ["--branch", "--upload-pack=x"]],
         expected: {
           refused: "'--upload-pack=x' is not a branch desolate will carry";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
       [
         args: [args: ["--", "claude", "a\u0000b"]],
         expected: {
           refused: "word 2 of the command holds a NUL, which no program's argument can";
-          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [-- <command...>]";
+          fix: "desolate spawn [--name <workspace>] [--branch <branch>] [--checkout <owner/repo>=worktree:<branch>]... [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait] [-- <command...>]";
         },
       ],
     ]
@@ -669,9 +770,10 @@ declare namespace usageExit {
 const main = async (argv: string[]) => {
   // Its output piped into something that stops reading (`desolate offer | head -1`): done,
   // not a crash (an agent's script with pipefail died on it).
-  process.stdout.on("error", (error: NodeJS.ErrnoException) =>
-    error.code === "EPIPE" ? process.exit(0) : process.exit(1),
-  );
+  for (const out of [process.stdout, process.stderr])
+    out.on("error", (error: NodeJS.ErrnoException) =>
+      error.code === "EPIPE" ? process.exit(0) : process.exit(1),
+    );
   const workspace = whoAmI();
   const [verb, ...args] = argv;
   if (verb === "fetch") {
@@ -797,6 +899,7 @@ const main = async (argv: string[]) => {
     const at = new Date().toISOString(),
       nonce = randomBytes(16).toString("hex");
     let r: Signed;
+    let wait = false;
     if (verb === "close") {
       const asked = closeArgs(args);
       if ("refused" in asked) return fail(asked.refused, asked.fix);
@@ -815,6 +918,7 @@ const main = async (argv: string[]) => {
         process.exit(0);
       }
       if ("refused" in asked) return fail(asked.refused, asked.fix);
+      wait = asked.wait;
       const name = asked.name ?? spawnedName(workspace.workspace, randomBytes(2).toString("hex"));
       r = {
         op: "spawn",
@@ -823,11 +927,13 @@ const main = async (argv: string[]) => {
         name,
         branch: asked.branch,
         checkouts: asked.checkouts,
+        size: asked.size,
         command: asked.command,
         at,
         nonce,
       };
     }
+    const before = Math.max(0, ...eventLines().map(seqOf));
     const reply = await request({ ...r, mac: sign(key, r) });
     if (reply.ok !== true)
       fail(
@@ -839,6 +945,16 @@ const main = async (argv: string[]) => {
         ? `asked for ${workspace.domain}/${r.name}: the host starts it once it has checked that this workspace asked${r.op === "spawn" && r.command.length ? ", then runs the command in it as its agent" : ""}. It takes a minute or so.\nIt is labelled as started by ${workspace.workspace}. Follow it: desolate events --follow (--all for what already happened); see it: desolate domain stats. Remove it when done: desolate close ${r.name}\n`
         : `asked to close ${workspace.domain}/${r.name}: the host removes it if nothing in it would be lost (its branches stay). desolate events --follow says when it is gone, or why not.\n`,
     );
+    if (!wait) return;
+    // (The host answers every request it takes; one it never took goes stale: FRESH_MS.)
+    for (const by = Date.now() + SPAWN_WAIT_MS; Date.now() < by; await sleep(500)) {
+      const end = spawnEnd(unseen(eventLines(), before).print, workspace.workspace, r.name);
+      if (!end) continue;
+      if (!end.ok) fail(`${r.name} was not started: ${end.said}`, "desolate domain stats");
+      process.stdout.write(`${r.name} is up: desolate exec ${r.name} -- <command...>\n`);
+      return;
+    }
+    fail(`${r.name} is not up yet`, "desolate events --follow --all   (says how it ends)");
   } else if (verb === "issue" && args[0] === "offer") {
     // A draft for the person: they read it on the dashboard, may edit it, and publish it as
     // themselves, approving it on the Mac. Nothing here reaches GitHub.
@@ -894,15 +1010,8 @@ const main = async (argv: string[]) => {
     // The domain's events, as the root writes them into the inbox: one JSON object per line,
     // each with a `seq`. --follow: and then each new one, as it comes. --all: from the start of
     // what is kept (else, with --follow, only new ones).
-    const file = path.join(INBOX, "events.jsonl");
     const follow = args.includes("--follow");
-    const lines = () => {
-      try {
-        return fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
-      } catch {
-        return [];
-      }
-    };
+    const lines = eventLines;
     let seen = follow && !args.includes("--all") ? Math.max(0, ...lines().map(seqOf)) : 0;
     for (;;) {
       const next = unseen(lines(), seen);
@@ -911,6 +1020,14 @@ const main = async (argv: string[]) => {
       if (!follow) break;
       await sleep(500);
     }
+  } else if (verb === "exec") {
+    const asked = execArgs(args);
+    if ("help" in asked) return void process.stdout.write(EXEC_HELP);
+    if ("refused" in asked) {
+      process.stderr.write(`desolate: ${asked.refused}\n  fix: ${asked.fix}\n`);
+      process.exit(EXIT.usage);
+    }
+    process.exitCode = await execIn(asked);
   } else if (verb === "sync") {
     for (const repo of domainRepos()) {
       const result = await syncRepo(repo);
@@ -921,7 +1038,7 @@ const main = async (argv: string[]) => {
     }
   } else {
     process.stdout.write(
-      "desolate, inside a workspace:\n  desolate fetch [<owner/repo>]             ask the root to refresh the mirror, then git fetch\n  desolate offer [<owner/repo>] [<branch>]  offer a branch to the root; a person reviews and pushes it\n                    [--base <branch>]       (the branch a pull request of it would go into)\n                    [--check]               only say whether the branch as it is now is offered\n  desolate sync                             write this domain's branches out for the root now\n  desolate status set <colour> \"<message>\"  say how the work is going (also: note, board, show, clear)\n  desolate spawn [--name <w>] [--branch <b>] [--checkout <owner/repo>=worktree:<b>]... [-- <command...>]\n                                            another workspace in this domain, the command as its agent\n  desolate close <workspace>                remove one this workspace started, if nothing in it would be lost\n  desolate domain stats [--json]            this domain's workspaces, who started each, its limit, the Mac\n  desolate events [--follow] [--all]        what happens in this domain, one JSON object per line\n  desolate issue offer --title <t> [--body <b> | --body-file <f>] [--label <l>]... [--repo <owner/repo>]\n                                            a GitHub issue, for the person to edit and publish\n",
+      "desolate, inside a workspace:\n  desolate fetch [<owner/repo>]             ask the root to refresh the mirror, then git fetch\n  desolate offer [<owner/repo>] [<branch>]  offer a branch to the root; a person reviews and pushes it\n                    [--base <branch>]       (the branch a pull request of it would go into)\n                    [--check]               only say whether the branch as it is now is offered\n  desolate sync                             write this domain's branches out for the root now\n  desolate status set <colour> \"<message>\"  say how the work is going (also: note, board, show, clear)\n  desolate spawn [--name <w>] [--branch <b>] [--checkout <owner/repo>=worktree:<b>]... [-- <command...>]\n                                            another workspace in this domain, the command as its agent\n                    [--cpus <n>] [--memory <8g>] [--disk <60g>] [--wait]\n  desolate exec <workspace> -- <command...> run a command in one this workspace started\n  desolate close <workspace>                remove one this workspace started, if nothing in it would be lost\n  desolate domain stats [--json]            this domain's workspaces, who started each, its limit, the Mac\n  desolate events [--follow] [--all]        what happens in this domain, one JSON object per line\n  desolate issue offer --title <t> [--body <b> | --body-file <f>] [--label <l>]... [--repo <owner/repo>]\n                                            a GitHub issue, for the person to edit and publish\n",
     );
     process.exit(usageExit(verb));
   }

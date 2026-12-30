@@ -7,6 +7,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { INSTANCE } from "../host/paths.ts";
 import { workspaceVmName } from "../shared/names.ts";
+import { recordStarted, starterNow } from "../host/spawn.ts";
+import { emptyHome } from "./home.ts";
 import { sign } from "../shared/spawn.ts";
 import type { Signed } from "../shared/spawn.ts";
 
@@ -34,4 +36,23 @@ export const noVmExists = (_vm: string) => false;
 export const noVms = async (): Promise<string[]> => [];
 export const neverListed = async (): Promise<string[]> => {
   throw new Error("the VMs were listed");
+};
+
+/** For each `asked` (domain, asking workspace, workspace asked for), in turn: whether the host lets
+ *  the one run a command in the other, `started` (domain, parent, child) being its record. A
+ *  fourth word: the asking workspace was removed first and another made with its name, so that its
+ *  key is another. */
+export const mayExec = (
+  refusal: (domain: string, parent: string, child: string) => string | null,
+  started: [domain: string, parent: string, child: string][],
+  asked: [domain: string, parent: string, child: string, again?: string][],
+) => {
+  emptyHome();
+  for (const [domain, parent] of started) giveKey(domain, parent, "1".repeat(64));
+  for (const [domain, parent, child] of started)
+    recordStarted(domain, child, starterNow(domain, parent));
+  return asked.map(([domain, parent, child, again]) => {
+    if (again) giveKey(domain, parent, "2".repeat(64));
+    return refusal(domain, parent, child) === null;
+  });
 };
