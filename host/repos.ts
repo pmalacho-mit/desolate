@@ -15,6 +15,7 @@ import {
   repoId,
 } from "../shared/names.ts";
 import { run } from "../shared/run.ts";
+import { refuseAway } from "./move.ts";
 import { INSTANCE } from "./paths.ts";
 import { backend, config, ensureProxyUser, ROOT_VM, rootctl } from "./stack.ts";
 import type {
@@ -155,6 +156,7 @@ const domainFor = async (
   const join = async (slug: string) => {
     const there = holding(slug);
     if (there?.repos.includes(repo)) return { slug, made: false, added: false };
+    refuseAway(slug);
     if (!there) {
       await rootctl("domain.create", { slug, title: repo }, { quiet: true });
       await ensureProxyUser(slug);
@@ -175,6 +177,11 @@ export const clone = async (
   json: boolean,
 ) => {
   const repo = repoId(repoArg(name));
+  if (backend().places)
+    refuse(
+      "this machine holds no key and asks no forge: nothing is cloned on it",
+      "clone it on your Mac: a repository comes here with its domain",
+    );
   if (typeof options.domain === "string" && !isSlug(options.domain))
     refuse(
       `'${options.domain}' is not a domain name`,

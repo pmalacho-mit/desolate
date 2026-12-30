@@ -56,15 +56,23 @@ fetch() {
   echo "$2  $3" | sha256sum -c - >/dev/null || { echo "provision: checksum mismatch for $1" >&2; rm -f "$3"; exit 1; }
 }
 
+# (Apt can wait without end on a mirror that has stopped: 40 minutes is a slow line's whole install.)
+apt() {
+  local code=0
+  timeout 2400 apt-get "$@" || code=$?
+  [ "$code" != 124 ] || echo "provision: apt-get $1 did not end in 40 minutes: the package mirror or the line to it stopped. Run the same command again" >&2
+  return "$code"
+}
+
 say "packages"
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
+apt update -qq
+apt install -y -qq --no-install-recommends \
   systemd systemd-sysv dbus udev kmod sudo openssh-server openssh-client ca-certificates curl \
   git git-lfs jq iproute2 iputils-ping nftables dnsmasq-base python3 python3-venv xz-utils \
   less procps psmisc locales netbase socat rsync file bc \
   docker.io docker-buildx docker-compose-v2 >/dev/null
 if [ "$KIND" = vm ]; then
-  apt-get install -y -qq --no-install-recommends \
+  apt install -y -qq --no-install-recommends \
     linux-image-virtual initramfs-tools cloud-init cloud-guest-utils e2fsprogs \
     sshfs fuse3 netplan.io systemd-resolved systemd-timesyncd >/dev/null
 fi

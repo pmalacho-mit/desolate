@@ -69,6 +69,8 @@ import { statusDir } from "../shared/status.ts";
 import { lostIn } from "../shared/plan.ts";
 import { sleep } from "../shared/run.ts";
 import { sniffSocket } from "../shared/sniff.ts";
+import { BOX_DAEMON, boxChannels } from "./boxes.ts";
+import { FILES as MOVES, moveFacts } from "./move.ts";
 import { INSTANCE, paths, RELEASE_DIR } from "./paths.ts";
 import { portHolder } from "./held-ports.ts";
 import { holderRefusal, judge, ownPorts, readRules, writeRules } from "./local-services.ts";
@@ -108,6 +110,7 @@ import type {
   answerOf,
   answers,
   askedOver,
+  boxed,
   failsAtOnce,
   failsOnBoom,
   failsHalfway,
@@ -135,10 +138,12 @@ import type {
   pusherLogRotated,
   pusherLogRotatedReading,
   pusherSessions,
+  readSlowly,
   refusedAs,
   saidOf,
   servedInTurn,
   setOf,
+  shown,
   silentClients,
   sixGiB,
 } from "../.harness/host-daemon.ts";
@@ -276,7 +281,9 @@ declare namespace reopenAfter {
  *  bound, or whose line `line` refuses, goes to `missed`, and another is opened after
  *  `delay(previous, livedMs)` ms. So until `close`, there is always a stream, or one about to
  *  be opened: no path out of a stream's end leaves none. `write` sends on the open one, if any (the next one is sent `first()` again). `who` and `most`: whose
- *  stream it is, and its longest line (lineReader's). */
+ *  stream it is, and its longest line (lineReader's). `paceMs`: after what came, no more is read
+ *  for so long, and of what came at once only the last line counts, each saying all there is: a
+ *  sender that floods waits at its own end. */
 export const holdWatch = (watch: {
   who?: string;
   most?: number;
@@ -285,6 +292,7 @@ export const holdWatch = (watch: {
   line: (reply: Record<string, unknown>) => Promise<void>;
   missed: (error: unknown) => void;
   delay: (previous: number, livedMs: number) => number;
+  paceMs?: number;
 }) => {
   let stream: Duplex | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -310,16 +318,23 @@ export const holdWatch = (watch: {
     held.on("data", (chunk: Buffer) => {
       const lines = read(chunk);
       if (lines instanceof Error) return end(lines);
-      for (const line of lines) {
+      if (watch.paceMs && lines.length > 0) {
+        held.pause();
+        setTimeout(() => held.resume(), watch.paceMs);
+      }
+      for (const line of watch.paceMs ? lines.slice(-1) : lines) {
         const reply = wsdReply(line, watch.who);
         if (reply instanceof Error) return end(reply);
         // Kept though its stream ends just after (what it said, it said), not once closed.
         applying = applying.then(() => (closed ? undefined : watch.line(reply))).catch(end);
       }
     });
-    held.on("error", end);
-    held.on("end", () => end(new Error("its watch closed")));
-    held.on("close", () => end(new Error("its watch closed")));
+    // (Closed with our first line unread, it ends in one of these instead, by a race.)
+    held.on("error", (error: NodeJS.ErrnoException) =>
+      end(["ECONNRESET", "EPIPE"].includes(error.code!) ? new Error(WATCH_CLOSED) : error),
+    );
+    held.on("end", () => end(new Error(WATCH_CLOSED)));
+    held.on("close", () => end(new Error(WATCH_CLOSED)));
     held.write(watch.first());
   };
   start();
@@ -363,10 +378,36 @@ declare namespace holdWatch {
       openAfterClose: 0;
     }
   >;
+  type Flood = [
+    {
+      chunks: ['{"ok":true,"n":1}\n{"ok":true,"n":2}\n{"ok":true,"n":3}\n', '{"ok":true,"n":4}\n'];
+      end: false;
+    },
+  ];
+  /** paced, a sender that floods is read a chunk at a time, and of each only the last line; the
+   *  control: unpaced, every line */
+  export type Paced = [
+    Expect<
+      Invoke<typeof heldWatch, [hold: typeof holdWatch, streams: Flood, paceMs: 60000]>,
+      "matches",
+      { lines: ['{"ok":true,"n":3}']; missed: [] }
+    >,
+    Expect<
+      Invoke<typeof heldWatch, [hold: typeof holdWatch, streams: Flood]>,
+      "matches",
+      {
+        lines: ['{"ok":true,"n":1}', '{"ok":true,"n":2}', '{"ok":true,"n":3}', '{"ok":true,"n":4}'];
+      }
+    >,
+  ];
 }
 
 type Registered = { vm: string; domain: string; workspace: string; proxy: string | null };
 type Entry = Registered & {
+  /** The box its domain is on (move.ts), or "": then this Mac has no VM of it running, and what is
+   *  dialed goes to that box's daemon (`toBox`). `far`: those connections, ended when it leaves. */
+  box: string;
+  far: Set<Duplex>;
   listeners: Set<number>;
   reserved: Set<number>;
   /** Closes its link: its servers, and every connection they took. */
@@ -403,6 +444,51 @@ type Entry = Registered & {
   carried: Record<Way, number>;
   refused: Record<Way, { count: number; at: string; why: string; logged: number }>;
 };
+
+/** A watch that ended without a word: of a box, one that was reached, with no daemon behind the
+ *  socket. */
+const WATCH_CLOSED = "its watch closed";
+/** What a box's daemon answers for a workspace that is not up there. */
+const NOT_THERE = "it does not run there";
+
+/** Of a workspace on a box, by the last that was heard: it runs there; it is `stopped`; the box is
+ *  reached and desolate is `off` there, as after a restart (nothing on a box starts by itself); or
+ *  the box is `unreached`; `asked` until it has said anything. */
+export const whereabouts = (runs: boolean, missed: string) =>
+  runs
+    ? "running"
+    : missed === NOT_THERE
+      ? "stopped"
+      : missed === WATCH_CLOSED
+        ? "off"
+        : missed
+          ? "unreached"
+          : "asked";
+
+declare namespace whereabouts {
+  /** a line that has gone is never said to be a box that restarted, nor the other way round */
+  export type Says = Table<
+    typeof whereabouts,
+    [
+      [args: [runs: true, missed: ""], expected: "running"],
+      [args: [runs: false, missed: "it does not run there"], expected: "stopped"],
+      [args: [runs: false, missed: "its watch closed"], expected: "off"],
+      [
+        args: [runs: false, missed: "could not open desolate's connection to den"],
+        expected: "unreached",
+      ],
+      [args: [runs: false, missed: ""], expected: "asked"],
+    ]
+  >;
+}
+
+/** The same in a sentence, with the command that starts it there (desolate ports). */
+export const saidThere = (is: ReturnType<typeof whereabouts>, box: string, at: string) =>
+  is === "running"
+    ? `it runs on the box ${box}`
+    : is === "unreached" || is === "asked"
+      ? `it is on the box ${box}, which ${is === "asked" ? "has not answered yet" : "does not answer"}`
+      : `it is on the box ${box}, ${is === "off" ? "where desolate is not running (it was restarted?)" : "where it is stopped"}: desolate start ${at}`;
 
 /** A page's request that throws is that request's 500, logged: never the daemon's end (it
  *  carries every workspace's editor, ports and link). */
@@ -715,7 +801,8 @@ const pipe = (client: Duplex, upstream: Duplex, head: Buffer) => {
   client.on("error", close);
   upstream.on("error", close);
   client.on("close", close);
-  upstream.on("close", close);
+  // What was read of it goes out first: over a slow line (a box's) the end of a page waits here.
+  upstream.on("close", () => client.end(close));
   if (head.length > 0) upstream.write(head);
   client.pipe(upstream);
   upstream.pipe(client);
@@ -890,6 +977,63 @@ declare namespace carrying {
       [args: [carrying: typeof carrying, end: "none"], expected: { held: 1; after: 1 }],
     ]
   >;
+  /** an answer whose server has closed is read to its end by a reader far slower than it */
+  export type Whole = Expect<
+    Invoke<typeof readSlowly, [carrying: typeof carrying, bytes: 4000000]>,
+    "=",
+    4000000
+  >;
+}
+
+/** What a Mac's connection to a box asks to be carried to, by its first line (`toBox`): the daemon
+ *  of a workspace at work here, its editor's gate, or a port it said it listens on; or null. */
+export const reachOf = <E extends Pick<Entry, "box" | "domain" | "workspace" | "listeners">>(
+  entries: Iterable<E>,
+  { domain, workspace, to }: Record<string, unknown>,
+) => {
+  const entry = [...entries].find(
+    (e) => !e.box && e.domain === domain && e.workspace === workspace,
+  );
+  if (!entry) return null;
+  if (to === "watch") return { entry, target: WSD_SOCKET };
+  if (to === "editor") return { entry, target: EDITOR.gate };
+  return typeof to === "number" && entry.listeners.has(to) ? { entry, target: to } : null;
+};
+
+declare namespace reachOf {
+  type At = [
+    Invoke<typeof boxed, [at: "acme/w1", listening: [5173]]>,
+    Invoke<typeof boxed, [at: "beta/w1", listening: [8080]]>,
+    Invoke<typeof boxed, [at: "gone/w1", listening: [5173], box: "den"]>,
+  ];
+  type Asked<Domain, To> = { domain: Domain; workspace: "w1"; to: To };
+  type Reached<A extends Record<string, unknown>> = Invoke<
+    typeof shown,
+    [value: Invoke<typeof reachOf, [entries: At, asked: A]>]
+  >;
+  /** its daemon, its editor's gate, and a port it said it listens on */
+  export type Reaches = [
+    Expect<
+      Reached<Asked<"acme", "watch">>,
+      "=",
+      { entry: "acme/w1"; target: "/run/desolate/wsd.sock" }
+    >,
+    Expect<Reached<Asked<"acme", "editor">>, "=", { entry: "acme/w1"; target: 31581 }>,
+    Expect<Reached<Asked<"acme", 5173>>, "=", { entry: "acme/w1"; target: 5173 }>,
+  ];
+  /** nothing else: another's port, the gate by its number, a path, a port as text, a VM's name for
+   *  a workspace's, a domain not here, one that is itself on a box, a line that names nothing */
+  export type Nothing = [
+    Expect<Reached<Asked<"acme", 8080>>, "=", null>,
+    Expect<Reached<Asked<"acme", 31581>>, "=", null>,
+    Expect<Reached<Asked<"acme", "/run/desolate/wsd.sock">>, "=", null>,
+    Expect<Reached<Asked<"acme", "../editor">>, "=", null>,
+    Expect<Reached<Asked<"acme", "5173">>, "=", null>,
+    Expect<Reached<{ domain: "acme"; workspace: "dsl-main-ddb30a57cc"; to: "watch" }>, "=", null>,
+    Expect<Reached<Asked<"nope", "watch">>, "=", null>,
+    Expect<Reached<Asked<"gone", 5173>>, "=", null>,
+    Expect<Reached<{}>, "=", null>,
+  ];
 }
 
 /** What the judge carries to a service on the Mac (local-services.ts). */
@@ -2254,6 +2398,20 @@ const serving = async () => {
     }
   };
 
+  const boxes = boxChannels();
+  boxes.release();
+  /** A connection to a workspace on a box. Its first line names it, by this Mac's own record, and
+   *  what to reach; the box's daemon carries the rest (reachOf). */
+  const toBox = (entry: Entry, target: number | string) => {
+    const { domain, workspace, far } = entry;
+    const to = target === WSD_SOCKET ? "watch" : target === EDITOR.gate ? "editor" : target;
+    const stream = boxes.dial(entry.box, BOX_DAEMON);
+    stream.write(`${JSON.stringify({ op: "reach", domain, workspace, to })}\n`);
+    far.add(stream);
+    stream.once("close", () => far.delete(stream));
+    return stream;
+  };
+
   // A connection into a VM that cannot be started (no descriptor left on this Mac: spawn
   // then gives no pipes, and reading them throws) is one that closes, never a throw out of a
   // socket's handler, which would end the daemon and every workspace's link with it.
@@ -2261,8 +2419,9 @@ const serving = async () => {
     try {
       // Only a workspace this daemon carries: what a dial makes for one that has gone would
       // be nobody's to let go.
-      if (vm !== ROOT_VM && !entries.has(vm)) throw new Error("it is not a workspace carried here");
-      return b.dial(vm, target);
+      const entry = entries.get(vm);
+      if (vm !== ROOT_VM && !entry) throw new Error("it is not a workspace carried here");
+      return entry?.box ? toBox(entry, target) : b.dial(vm, target);
     } catch (error) {
       log(`could not reach ${vm}: ${error instanceof Error ? error.message : String(error)}`);
       return new PassThrough().destroy();
@@ -2514,7 +2673,11 @@ const serving = async () => {
       server.listen({ port, host: "127.0.0.1", exclusive: true });
     }
     for (const entry of entries.values()) {
-      entry.reserved = reservedFor(entry, forwards.keys(), knownRaw, rawOwner);
+      // (On a box its own daemon says what is kept taken there.)
+      if (entry.box) continue;
+      // (Nor is a port kept taken here for one there.)
+      const kept = [...forwards.keys()].filter((port) => !entries.get(rawOwner.get(port)!)?.box);
+      entry.reserved = reservedFor(entry, kept, knownRaw, rawOwner);
       // On its watch, when it changed: the VM holds them within the second.
       const sent = reserveLine(entry);
       if (sent !== entry.watchSent) {
@@ -2526,7 +2689,9 @@ const serving = async () => {
   /** A watch's first line: what to hold, and the checkouts to look at. Sent again, it asks
    *  for a look now (the dashboard opened). */
   const watchLine = (entry: Entry) =>
-    `${JSON.stringify({ op: "watch", reserve: [...entry.reserved].sort((x, y) => x - y), look: entry.paths })}\n`;
+    entry.box
+      ? `{"op":"watch"}\n`
+      : `${JSON.stringify({ op: "watch", reserve: [...entry.reserved].sort((x, y) => x - y), look: entry.paths })}\n`;
   /** What its daemon said of what a remove would lose and of its agents: read as data from a
    *  side not trusted, as the host's own look is (lostIn: a line naming a checkout this host
    *  did not ask about is not passed over; rowsOf: rows of the known shape). Not said (its
@@ -2558,14 +2723,17 @@ const serving = async () => {
   /** What a workspace's daemon said on its watch, checked and kept; throws for an answer that
    *  does not say what listens. */
   const apply = (entry: Entry, reply: WsdSaid) => {
+    // (The box's daemon answered, and it does not run there: nothing it said before still holds.)
+    if (entry.box && !reply.ok) entry.answeredAt = 0;
     // For the dashboard. Shown as text and built into an address: a token is 48 hex, the
     // rest is cut to a line.
     entry.editorToken = editorTokenOf(reply.editorToken);
     entry.editorTokenEpoch = tokenEpochOf(reply.editorTokenEpoch);
     // Whole from the VM (it once cut it, and this cut it again): made safe here, bounded
     // against a flood only, and fitted to a line by what shows it (R1).
+    // (Of a box no words are shown, here or below: only its ports, and its editor's address.)
     entry.devcontainer =
-      typeof reply.devcontainer === "string" ? printable(reply.devcontainer) : "";
+      typeof reply.devcontainer === "string" && !entry.box ? printable(reply.devcontainer) : "";
     entry.folder = folderFrom(entry.folder, reply.folder);
     if (!reply.ok || !Array.isArray(reply.listeners))
       throw new Error(
@@ -2594,15 +2762,20 @@ const serving = async () => {
    *  for a while (forward.ts, unasked). (Dropped at once, a port with no name in its protocol
    *  passed for good to another workspace that claimed it meanwhile.) Said once in the log. */
   const missed = async (entry: Entry, error: unknown) => {
-    const why = printable(error instanceof Error ? error.message : String(error), 200);
+    let why = printable(error instanceof Error ? error.message : String(error), 200);
+    // (A line that was cut ends it so too: only when it is opened again is it known which.)
+    if (entry.box && why === WATCH_CLOSED && (runsThere(entry) || entry.missSaid === NOT_THERE))
+      why = "its watch ended";
     if (why !== entry.missSaid) {
       entry.missSaid = why;
       log(`${entry.vm}: its workspace daemon could not be asked: ${why}`);
     }
-    const running = await b.info(entry.vm).then(
-      (info) => info.status === "running",
-      () => false,
-    );
+    const running =
+      entry.box !== "" ||
+      (await b.info(entry.vm).then(
+        (info) => info.status === "running",
+        () => false,
+      ));
     if (entries.get(entry.vm) !== entry) return;
     Object.assign(entry, unasked(entry, Date.now(), running));
     // Nor its link's connections: whoever proved a token of a VM that has stopped keeps no
@@ -2632,7 +2805,7 @@ const serving = async () => {
       },
       line: async (reply) => {
         apply(entry, reply);
-        await toldOf(entry, reply);
+        if (!entry.box) await toldOf(entry, reply);
         reconcile();
         tellRoot().catch(() => {});
       },
@@ -2642,7 +2815,15 @@ const serving = async () => {
           tellRoot().catch(() => {});
         }),
       delay: (previous, livedMs) => reopenAfter(previous, livedMs, Date.now() - entry.registeredAt),
+      paceMs: entry.box ? 1000 : 0,
     });
+  /** Whether a workspace on a box runs there, as far as the last that was heard says. */
+  const runsThere = (entry: Entry) => entry.answeredAt > 0 && entry.missSaid === "";
+  const thereOf = (entry: Entry) => whereabouts(runsThere(entry), entry.missSaid);
+  const editorOf = (entry: Entry) =>
+    entry.box && !runsThere(entry)
+      ? undefined
+      : editorAddress(entry, editorHostPort(), editorError);
 
   /** This stack's own ports now, which no service on the Mac may be (local-services.ts). */
   const stackPorts = () =>
@@ -2743,7 +2924,41 @@ const serving = async () => {
     }
   };
 
+  const entryOf = (r: Registered, box = ""): Entry => ({
+    vm: r.vm,
+    domain: r.domain,
+    workspace: r.workspace,
+    proxy: r.proxy,
+    box,
+    far: new Set(),
+    listeners: new Set(),
+    reserved: new Set(),
+    link: null,
+    answeredAt: 0,
+    registeredAt: Date.now(),
+    watch: null,
+    watchSent: "",
+    paths: [],
+    looked: null,
+    agents: null,
+    missSaid: "",
+    editorToken: "",
+    editorTokenEpoch: 0,
+    devcontainer: "",
+    folder: "",
+    watchers: [],
+    low: [],
+    more: 0,
+    past: 0,
+    carried: { in: 0, out: 0 },
+    refused: {
+      in: { count: 0, at: "", why: "", logged: 0 },
+      out: { count: 0, at: "", why: "", logged: 0 },
+    },
+  });
   const register = (r: Registered) => {
+    // (Started here, it is on no box, whatever was last seen of its domain.)
+    if (entries.get(r.vm)?.box) unregister(r.vm);
     const existing = entries.get(r.vm);
     if (existing) {
       existing.proxy = r.proxy;
@@ -2752,36 +2967,7 @@ const serving = async () => {
       existing.registeredAt = Date.now();
       return;
     }
-    const entry: Entry = {
-      vm: r.vm,
-      domain: r.domain,
-      workspace: r.workspace,
-      proxy: r.proxy,
-      listeners: new Set(),
-      reserved: new Set(),
-      link: null,
-      answeredAt: 0,
-      registeredAt: Date.now(),
-      watch: null,
-      watchSent: "",
-      paths: [],
-      looked: null,
-      agents: null,
-      missSaid: "",
-      editorToken: "",
-      editorTokenEpoch: 0,
-      devcontainer: "",
-      folder: "",
-      watchers: [],
-      low: [],
-      more: 0,
-      past: 0,
-      carried: { in: 0, out: 0 },
-      refused: {
-        in: { count: 0, at: "", why: "", logged: 0 },
-        out: { count: 0, at: "", why: "", logged: 0 },
-      },
-    };
+    const entry = entryOf(r);
     entries.set(r.vm, entry);
     // A status set in the workspace is a file changing in a share. A VM gets no events for
     // a share, so the host watches (the directory, for a change: it reads nothing) and
@@ -2901,9 +3087,10 @@ const serving = async () => {
   const unregister = (vm: string) => {
     const entry = entries.get(vm);
     if (!entry) return;
-    events.publish(
-      events.host("workspace-down", { domain: entry.domain, workspace: entry.workspace, vm }),
-    );
+    if (!entry.box)
+      events.publish(
+        events.host("workspace-down", { domain: entry.domain, workspace: entry.workspace, vm }),
+      );
     entry.link?.();
     entry.watch?.close();
     for (const watcher of entry.watchers) watcher.close();
@@ -2912,12 +3099,54 @@ const serving = async () => {
     b.release?.(vm);
     if (entry.proxy) b.release?.(ROOT_VM, entry.proxy);
     entries.delete(vm);
+    for (const stream of entry.far) stream.destroy();
+    if (entry.box && ![...entries.values()].some((e) => e.box === entry.box))
+      boxes.release(entry.box);
     reconcile();
   };
 
+  /** Every domain that is on a box, by the Mac's own note of it (move.ts). */
+  const onBoxes = () => {
+    const { boxes: known = [], domains = [] } = moveFacts() ?? {};
+    return new Map(
+      domains.filter((d) => !d.stage && known.includes(d.box!)).map((d) => [d.domain, d]),
+    );
+  };
+  let followedBoxes = "[]";
+  /** Their workspaces, by the Mac's own record, carried as those here are, but dialed at the box
+   *  and with no link: nothing there gets a way to this Mac or its root. One whose domain has left
+   *  its box goes at once. As a move ends, those not heard from yet are asked again. */
+  const followBoxes = async () => {
+    const was = onBoxes();
+    for (const entry of [...entries.values()])
+      if (entry.box && was.get(entry.domain)?.box !== entry.box) unregister(entry.vm);
+    const now = JSON.stringify([...was.values()].map((d) => [d.domain, d.box, d.at, d.moving > 0]));
+    if (now === followedBoxes || !rootUp) return;
+    const { domains } = was.size ? await rootctlBrief("domain.list") : { domains: [] };
+    // (As it is now: one may have come home meanwhile.)
+    const on = onBoxes();
+    for (const w of domains.flatMap((d) => d.workspaces)) {
+      const [box, had] = [on.get(w.domain)?.box, entries.get(w.vm)];
+      if (!box || (had && (!had.box || runsThere(had)))) continue;
+      unregister(w.vm);
+      const entry = entryOf({ ...w, proxy: null }, box);
+      entry.folder = folderFor(w.checkouts, w.workspace);
+      entries.set(w.vm, entry);
+      entry.watch = watchOf(entry);
+    }
+    followedBoxes = now;
+  };
+  // Told by the notes' own folder, whoever moves a domain; and in the loop below, for a root that
+  // was not up.
+  fs.mkdirSync(MOVES, { recursive: true });
+  fs.watch(MOVES, () => void followBoxes().catch(() => {})).on("error", () => {});
+
   const view = (): PortView[] =>
     portsView(
-      [...entries.values()].map((entry) => ({ ...entry, notes: notesOf(entry) })),
+      [...entries.values()].map((entry) => {
+        const there = saidThere(thereOf(entry), entry.box, `${entry.domain}/${entry.workspace}`);
+        return { ...entry, notes: [...(entry.box ? [there] : []), ...notesOf(entry)] };
+      }),
       hostHeld,
       rawOwner,
       holderOf,
@@ -2980,7 +3209,8 @@ const serving = async () => {
         ...(entry
           ? {
               devcontainer: entry.devcontainer || undefined,
-              editor: editorAddress(entry, port, editorError),
+              ...(entry.box ? { there: thereOf(entry) } : {}),
+              editor: editorOf(entry),
               ports: [...entry.listeners]
                 .sort((x, y) => x - y)
                 .filter((p) => !hostHeld.has(p))
@@ -3019,11 +3249,15 @@ const serving = async () => {
         mac,
       },
       workspaces,
+      moves: moveFacts(),
     };
     // Agents are what a VM may make many of (a domain's agent spawns workspaces): left out
-    // when the facts would come near what the state service takes, so nothing else freezes.
-    if (JSON.stringify(facts).length > FACTS_MOST)
+    // when the facts would come near what the state service takes, so nothing else freezes. So
+    // are the lists of what goes along with a move, which a person may make as long as they like.
+    if (JSON.stringify(facts).length > FACTS_MOST) {
       for (const w of Object.values(workspaces) as { agents?: unknown }[]) delete w.agents;
+      for (const d of facts.moves?.domains ?? []) d.carry &&= null;
+    }
     const text = JSON.stringify(facts);
     // Said when it changes. (The service knows the host is there by its held questions, asked
     // again at least every 50 s.)
@@ -3139,7 +3373,7 @@ const serving = async () => {
         ],
         {
           stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, DESOLATE_PROGRESS: "1", NO_COLOR: "1" },
+          env: { ...process.env, DESOLATE_PROGRESS: "dashboard", NO_COLOR: "1" },
         },
       );
     } catch (error) {
@@ -3176,6 +3410,8 @@ const serving = async () => {
   };
   /** Each request is run once, however many times the root hands it over (toRun). */
   let taken = new Set<string>();
+  /** Until the root has answered once: what it has as running, a daemon before this one ran. */
+  let first = true;
   const requestsSaid = failuresSaid(log, "dashboard requests");
   /** How long to wait before asking the root again after a failure: half a second for the
    *  first 3 s (the service started again is back within a second or two: its keeper starts
@@ -3187,7 +3423,8 @@ const serving = async () => {
       const asked = Date.now();
       try {
         // (Held by the service until there are some, and answered within 50 s regardless.)
-        const requests = await toState.ask("requests", {}, 70_000);
+        const requests = await toState.ask("requests", { first }, 70_000);
+        first = false;
         const next = toRun(taken, requests.kept);
         taken = next.taken;
         for (const action of next.run)
@@ -3275,15 +3512,16 @@ const serving = async () => {
   fs.mkdirSync(paths.state, { recursive: true });
   fs.rmSync(SOCKET, { force: true });
   createServer((connection) => {
-    let buffer = "";
+    let buffer = Buffer.alloc(0);
     connection.on("error", () => connection.destroy());
     connection.on("data", async (chunk) => {
-      buffer += chunk.toString();
-      const end = buffer.indexOf("\n");
+      buffer = Buffer.concat([buffer, chunk as Buffer]);
+      const end = buffer.indexOf(10);
       if (end < 0) return;
       let reply: unknown = { ok: false, error: "unknown request" };
       try {
-        const request = JSON.parse(buffer.slice(0, end)) as { op: string } & Partial<Registered>;
+        const line = buffer.toString("utf8", 0, end);
+        const request = JSON.parse(line) as { op: string; to?: unknown } & Partial<Registered>;
         if (request.op === "register") {
           register(request as Registered);
           const entry = entries.get(request.vm!)!;
@@ -3297,14 +3535,41 @@ const serving = async () => {
           reply = { ok: true };
         } else if (request.op === "unregister") {
           unregister(request.vm!);
+          // (A send's last word on a workspace here: its domain may be on a box already.)
+          followedBoxes = "";
           tellRoot().catch(() => {});
           reply = { ok: true };
+        } else if (request.op === "reach") {
+          // On a box: a connection of its Mac's (toBox), counted as any into a workspace.
+          connection.removeAllListeners("data");
+          const found = reachOf(entries.values(), request);
+          if (found) {
+            const open = () => dial(found.entry.vm, found.target);
+            return carry(found.entry, "in", connection, open, buffer.subarray(end + 1), false);
+          }
+          if (request.to !== "watch") return void connection.destroy();
+          reply = { ok: false, error: NOT_THERE };
+        } else if (request.op === "box") {
+          // Whether a box's daemon answers over its connection (`box add` asks).
+          const { box } = request as { box?: unknown };
+          const said = await askOnce(
+            () => boxes.dial(String(box), BOX_DAEMON),
+            "code",
+            WSD_MOST,
+            30_000,
+          );
+          if (![...entries.values()].some((e) => e.box === box)) boxes.release(String(box));
+          // (Something was just started there: those not heard from are asked again now.)
+          followedBoxes = "[]";
+          void followBoxes().catch(() => {});
+          reply = { ok: said !== null };
         } else if (request.op === "editor") {
           // Whether this daemon holds its port, on both loopback addresses: cheap, for the
           // check before an address with a token in it is printed.
           reply = {
             ok: true,
             editor: { port: editorHostPort(), error: editorError },
+            address: ((e) => e?.box && editorOf(e))(entries.get(request.vm!)),
             state: { largest: toState.largest(), most: STATE_ANSWER_BYTES },
           };
         } else if (request.op === "ports") {
@@ -3367,6 +3632,7 @@ const serving = async () => {
           for (const server of [...forwards.values(), ...forwards6.values()]) server.close();
           for (const entry of entries.values()) entry.link?.();
           b.release?.();
+          boxes.release();
           fs.rmSync(SOCKET, { force: true });
           fs.rmSync(PIDFILE, { force: true });
           // Its lock (serve) stays, naming this process: once it has exited that holder is
@@ -3414,6 +3680,7 @@ const serving = async () => {
     const started = Date.now();
     reconcile();
     await tellRoot().catch(() => {});
+    await followBoxes().catch(() => {});
     // The pause is never shorter than a second, and never so short that the loop is all the
     // Mac does (the root's facts are a VM listing each pass).
     await sleep(Math.max(1000, 3 * (Date.now() - started)));

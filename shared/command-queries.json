@@ -770,6 +770,107 @@
         "undo domain add"
       ]
     },
+    "domain send": {
+      "from": "bd010fa8d7055b3d",
+      "queries": [
+        "send a domain to another machine",
+        "move a domain to a linux box",
+        "work on a remote server",
+        "put this project on my server",
+        "run a domain on a box",
+        "free up my mac",
+        "move my work to another computer",
+        "send uncommitted work to a server",
+        "let an agent run on a remote machine",
+        "close my laptop and keep the agent working",
+        "transfer a domain",
+        "copy a domain to linux",
+        "take a claude conversation to another machine",
+        "domain send",
+        "offload workspaces",
+        "continue on another machine"
+      ]
+    },
+    "domain bring": {
+      "from": "2d25275031138e2a",
+      "queries": [
+        "bring a domain back",
+        "get my work back from the box",
+        "fetch a domain from the server",
+        "return a domain to the mac",
+        "move it back home",
+        "the domain is on the box",
+        "get remote changes back",
+        "bring back the conversation",
+        "come back from linux",
+        "domain bring",
+        "retrieve work done on the server",
+        "stop working on the remote machine",
+        "bring home a domain",
+        "undo a send",
+        "back to this mac"
+      ]
+    },
+    "domain carry": {
+      "from": "b36b51aeb0f32d6f",
+      "queries": [
+        "what goes along with a domain",
+        "which files are sent to the box",
+        "what stayed behind",
+        "ignored files that did not go",
+        "list what is carried",
+        "are my conversations sent",
+        "what is left out of a move",
+        "files outside the repository that move",
+        "sizes of what stayed",
+        "domain carry",
+        "show the carry list",
+        "does node_modules go",
+        "is claude history sent",
+        "what travels with a domain",
+        "files marked to go"
+      ]
+    },
+    "domain carry add": {
+      "from": "35afd62ea90c7341",
+      "queries": [
+        "mark a file to transfer",
+        "send my .env too",
+        "take a secret to the box",
+        "include a folder in the move",
+        "carry files outside the repo",
+        "also transfer ~/notes",
+        "mark other files to go along",
+        "take an ignored file along",
+        "send a secret with the domain",
+        "domain carry add",
+        "add to the carry list",
+        "leave a folder out of the move",
+        "include my dotfiles",
+        "carry another tool's history",
+        "transfer extra files"
+      ]
+    },
+    "domain carry remove": {
+      "from": "7c33d9b353196bff",
+      "queries": [
+        "do not send this file any more",
+        "unmark a file",
+        "stop sending conversations",
+        "take it off the carry list",
+        "keep my secret here",
+        "do not transfer this folder",
+        "domain carry remove",
+        "leave the .env at home",
+        "no longer carry a file",
+        "remove a carried file",
+        "stop taking a folder along",
+        "keep claude history on this mac",
+        "drop an entry from the carry list",
+        "exclude from the move",
+        "unmark a secret for the box"
+      ]
+    },
     "domain size": {
       "from": "af9ea148ed721334",
       "queries": [
@@ -1380,6 +1481,86 @@
         "event log",
         "replay events",
         "watch pushes in a script"
+      ]
+    },
+    "box add": {
+      "from": "9313f8f034b53fbb",
+      "queries": [
+        "add a linux machine",
+        "set up a remote server",
+        "connect a box",
+        "use my home server",
+        "install desolate on linux",
+        "add a remote host",
+        "register a server",
+        "set up ubuntu for desolate",
+        "new box",
+        "box add",
+        "update desolate on the box",
+        "prepare a dedicated server",
+        "use a cloud machine",
+        "set up a machine over ssh",
+        "add another computer"
+      ]
+    },
+    "box list": {
+      "from": "7d9cb8f5486865e0",
+      "queries": [
+        "which boxes do i have",
+        "list remote machines",
+        "my servers",
+        "list boxes",
+        "what linux machines are added",
+        "where is my box",
+        "show boxes",
+        "box list",
+        "address of the box",
+        "which servers are set up",
+        "names of my machines",
+        "added hosts",
+        "list linux hosts",
+        "remote hosts",
+        "known boxes"
+      ]
+    },
+    "box remove": {
+      "from": "d418cb968df2705a",
+      "queries": [
+        "forget a box",
+        "remove a server",
+        "delete a remote machine",
+        "disconnect a linux machine",
+        "i no longer have that server",
+        "box remove",
+        "unregister a host",
+        "drop a box",
+        "get rid of a box",
+        "stop using a server",
+        "remove the box's key",
+        "forget a linux host",
+        "take a machine off the list",
+        "detach a server",
+        "remove remote host"
+      ]
+    },
+    "box run": {
+      "from": "4c0ae2f622674728",
+      "queries": [
+        "run a command on the box",
+        "desolate on the remote machine",
+        "continue claude on the server",
+        "shell on the box",
+        "list workspaces on the box",
+        "open a workspace on the remote",
+        "attach to an agent on the server",
+        "exec on the box",
+        "box run",
+        "use the box from my mac",
+        "remote command",
+        "see what runs on the server",
+        "start a workspace on the box",
+        "agent log on the server",
+        "run desolate remotely"
       ]
     },
     "suede changed": {

@@ -1,5 +1,5 @@
-// The Lima backend: `vz` (macOS Virtualization.framework), desolate's one backend, and so
-// desolate runs on macOS only, for now. How it enforces, OUTSIDE the VM, the two things the
+// The Lima backend: `vz` (macOS Virtualization.framework), desolate's backend on a Mac (a Linux
+// box's is systemd.ts, which runs Lima inside its units). How it enforces, OUTSIDE the VM, the two things the
 // interface demands (P5), with the measurements behind each in docs/v3/decisions.md:
 //
 //   read-only shares     virtiofs; the host refuses the write (measured on an M1). The same
@@ -1494,8 +1494,25 @@ const UNKNOWN_MOST = 3;
 /** Every VM's connections for channels from this Mac, under the Lima home `lima` (ssh run
  *  with `env`): `dial` a target, `release` what is kept for one, for one VM, or for every VM
  *  (and any an earlier process left), and `exit` a VM's master, as refreshSessions does. The
- *  backend's dial and release are these; a harness makes its own, in a short home. */
-export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs = 10_000) => {
+ *  backend's dial and release are these; a harness makes its own, in a short home. `configOf`:
+ *  a VM's connection's configuration, from Lima's own unless said (systemd.ts writes its own).
+ *  `far`: over a network, where a wait for the other side is felt. */
+export const channelsIn = (
+  lima: string,
+  env: () => NodeJS.ProcessEnv,
+  controlMs = 10_000,
+  configOf = async (name: string) =>
+    channelConfig(
+      name,
+      (
+        await run("ssh", ["-G", "-F", path.join(lima, name, "ssh.config"), `lima-${name}`], {
+          env: env(),
+          timeoutMs: 10_000,
+        })
+      ).stdout,
+    ),
+  far = false,
+) => {
   /** Each VM's connection for channels, as this process knows it: the pid its master gave
    *  when it came up, and each target's forward (by its local socket). `closed` once let go
    *  (released: a dial still on its way then makes nothing more; or `retired`: it no longer
@@ -1559,14 +1576,7 @@ export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs
       channelDir(lima, name);
       for (const entry of fs.readdirSync(dir))
         fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
-      const shown = await run(
-        "ssh",
-        ["-G", "-F", path.join(lima, name, "ssh.config"), `lima-${name}`],
-        { env: env(), timeoutMs: 10_000 },
-      );
-      fs.writeFileSync(path.join(dir, "ssh.config"), channelConfig(name, shown.stdout), {
-        mode: 0o600,
-      });
+      fs.writeFileSync(path.join(dir, "ssh.config"), await configOf(name), { mode: 0o600 });
       const master = await run("ssh", masterArgs(name, dir), { env: env(), timeoutMs: 60_000 });
       const check = master.code === 0 ? await control(name, dir, "-O", "check") : master;
       made.pid = Number(/\(pid=(\d+)\)/.exec(check.stderr)?.[1]);
@@ -1574,6 +1584,14 @@ export const channelsIn = (lima: string, env: () => NodeJS.ProcessEnv, controlMs
         throw new Error(
           `could not open desolate's connection to ${name}: ${printable(check.stderr || check.stdout, 300)}`,
         );
+      // An sshd turns off Nagle's wait on a connection only once a command has run on it. Without
+      // one, each small answer waited there for the last to be acknowledged: 40 writes made 10 ms
+      // apart came in clumps a round trip (90 ms) apart, and a terminal's echo took 187 ms, not 123.
+      if (far)
+        await run("ssh", [...channelArgs(name, dir), "true"], {
+          env: env(),
+          timeoutMs: controlMs,
+        });
     });
     made.up.catch(() => masters.get(name) === made && masters.delete(name));
     masters.set(name, made);
@@ -1760,7 +1778,12 @@ const quote = (arg: string) => `'${arg.replace(/'/g, "'\\''")}'`;
 /** The one line a session hands the shell sshd starts in the VM: in `cwd` (/ unless said), with
  *  `env` set, `argv` exactly as given (after `sudo`, for root), every word quoted so that it
  *  arrives as the one word it was, whatever it holds. ssh passes a command as one string. */
-const commandLine = (argv: string[], options: ExecOptions, sudo: boolean, totalMs?: number) => {
+export const commandLine = (
+  argv: string[],
+  options: ExecOptions,
+  sudo: boolean,
+  totalMs?: number,
+) => {
   const vars = Object.entries(options.env ?? {}).map(([key, value]) => `${key}=${value}`);
   const words = [...(sudo ? ["sudo"] : []), ...bounded(totalMs), "env", ...vars, ...argv];
   return `cd ${quote(options.cwd ?? "/")} && exec ${words.map(quote).join(" ")}`;

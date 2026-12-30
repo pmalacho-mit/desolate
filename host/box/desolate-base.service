@@ -1,0 +1,14 @@
+# The VM every other is made from: it installs packages (a network as the root VM's, in a
+# namespace of its own), and when it stops its disk becomes /image/base.img, by a rename.
+[Unit]
+Description=desolate base VM
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/desolate/run-vm.sh
+ExecStopPost=/bin/sh -c 'qemu-img convert -O qcow2 /vm/lima/vm/disk /image/new && mv /image/new /image/base.img'
+TimeoutStopSec=1800
+User=dsl-base
+NetworkNamespacePath=/run/netns/desolate-base
+Environment="NETWORK=eth0 lo"
+BindPaths=/srv/desolate/vm/base/state:/vm /srv/desolate/vm/base/out:/out /srv/desolate/vm/base/image:/image
+BindReadOnlyPaths=/srv/desolate/vm/base/conf:/conf
