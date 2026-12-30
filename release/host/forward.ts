@@ -296,10 +296,16 @@ declare namespace nameless {
   >;
 }
 
-/** Whether a request opens a WebSocket for a page that is not of its workspace's domain. No browser
- *  asks a server before it lets any page open one and read it, so it is refused here, whoever's page
- *  it is (`Origin: null`, a sandboxed frame's, is no one's). What is not a browser says no Origin. A
- *  head too long to have been read whole may say either further on: refused too. */
+/** A page of a program on the Mac itself: a front end served there may use a workspace's back end. It
+ *  is never a workspace's or a box's page, as nothing of theirs is served at a bare localhost
+ *  (inboundRoute sends it on to a name). Not any `*.localhost`: those are desolate's to give. */
+const THE_MACS_OWN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
+
+/** Whether a request opens a WebSocket for a page that is neither of its workspace's domain nor the
+ *  Mac's own. No browser asks a server before it lets any page open one and read it, so it is refused
+ *  here, whoever's page it is (`Origin: null`, a sandboxed frame's and a file's, is no one's). What is
+ *  not a browser says no Origin. A head too long to have been read whole may say either further on:
+ *  refused too. */
 const strangersSocket = (head: Buffer, domain: string, workspaces: Iterable<Routable>) => {
   const [said = "", rest] = head.toString("latin1").split(/\r?\n\r?\n/, 2);
   const all = [...workspaces];
@@ -310,7 +316,11 @@ const strangersSocket = (head: Buffer, domain: string, workspaces: Iterable<Rout
   return (
     rest === undefined ||
     (lines.some((line) => /^upgrade:/i.test(line)) &&
-      origins.some((origin) => byName(all, hostnameOf(origin, true))?.entry.domain !== domain))
+      origins.some(
+        (origin) =>
+          !THE_MACS_OWN.test(origin) &&
+          byName(all, hostnameOf(origin, true))?.entry.domain !== domain,
+      ))
   );
 };
 
@@ -336,6 +346,60 @@ declare namespace strangersSocket {
       [
         args: [judge: typeof strangersSocket, headers: "Upgrade: websocket\r\n\r\n"],
         expected: false,
+      ],
+    ]
+  >;
+  /** a front end that a program on the Mac serves, at a bare localhost */
+  export type OfTheMac = Table<
+    typeof judged,
+    [
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://localhost:3000\r\n\r\n",
+        ],
+        expected: false,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
+        ],
+        expected: false,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://[::1]:5173\r\n\r\n",
+        ],
+        expected: false,
+      ],
+    ]
+  >;
+  /** what only looks like it: a name under localhost, a website's, and it beside another's */
+  export type NotOfTheMac = Table<
+    typeof judged,
+    [
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://desolate.localhost:4000\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://localhost.example.com\r\n\r\n",
+        ],
+        expected: true,
+      ],
+      [
+        args: [
+          judge: typeof strangersSocket,
+          headers: "Upgrade: websocket\r\nOrigin: http://localhost:3000\r\nOrigin: https://example.com\r\n\r\n",
+        ],
+        expected: true,
       ],
     ]
   >;
@@ -456,7 +520,7 @@ const inboundRoute = <E extends Routable>(
       return {
         to: "refuse",
         status: "403 Forbidden",
-        text: `desolate: a WebSocket of ${target.entry.domain}/${target.entry.workspace} opens only for a page of the domain ${target.entry.domain} (or its request's headers were over ${LIMIT / 1024} KiB).\n`,
+        text: `desolate: a WebSocket of ${target.entry.domain}/${target.entry.workspace} opens only for a page of the domain ${target.entry.domain}, or one this Mac serves at http://localhost (or its request's headers were over ${LIMIT / 1024} KiB).\n`,
       };
     return { to: "pipe", entry: target.entry };
   }

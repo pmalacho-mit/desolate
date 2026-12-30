@@ -192,7 +192,7 @@ else {
     assert.match(upgrade, /ping/, "bytes flow both ways after the upgrade");
   });
 
-  it("a WebSocket opens for a page of its domain's own, and for no other page", async () => {
+  it("a WebSocket opens for a page of its domain's own, or of the Mac's, and for no other page", async () => {
     const [one, two] = ["web/one", "web/two"].map((at) => hostOf(urlOf(at, 5173)!));
     const openedBy = (origin: string) =>
       new Promise<string>((resolve) => {
@@ -210,13 +210,16 @@ else {
         socket.on("close", () => resolve(said));
         setTimeout(() => socket.destroy(), 5000);
       });
-    for (const own of [`http://${two}`, `http://${one}`])
+    const macs = ["http://localhost:3000", "http://127.0.0.1:3000"];
+    for (const own of [`http://${two}`, `http://${one}`, ...macs])
       assert.match(await openedBy(own), /hmr:two/, `control: ${own}`);
     for (const other of [
       "http://other-w1-abc123.localhost:5173",
       "https://example.com",
       "null",
       `http://${one}.example.com`,
+      "http://localhost.example.com",
+      "http://desolate.localhost:3000",
     ]) {
       const said = await openedBy(other);
       assert.match(said, /^HTTP\/1\.1 403 Forbidden\r\n/, `${other}: ${said}`);
