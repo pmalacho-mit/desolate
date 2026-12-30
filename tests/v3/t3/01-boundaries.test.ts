@@ -1328,17 +1328,44 @@ attempt(60);`,
         assert.equal(no.code, 255, no.stdout);
         assert.match(no.stderr, new RegExp(`${to} was not started by this workspace`));
       }
-      // What T2 cannot show: a real share, where a VM reads an old file for a second after another
-      // VM's edit. Neither side does around a command.
-      const stale = asUser(
+      // What T2 cannot show: on a real share a VM remembers a name it just looked up, and reads the
+      // old file after another VM's edit. The control does: read here, changed there by a plain
+      // command, read here again at once. With desolate exec, neither side reads an old one.
+      const dir = "/workspaces/acme/widgets/.worktrees/helper";
+      const put = (file: string, text: string) =>
+        `printf %s ${text} > ${dir}/.n && mv ${dir}/.n ${dir}/${file}`;
+      let old = 0;
+      for (let i = 0; i < 12; i++) {
+        asUser("a/helper", put("f", `${i}${"x".repeat(i)}`));
+        await sleep(i === 0 ? 1500 : 0);
+        asUser("a/w1", `cat ${dir}/f`);
+        asUser("a/helper", put("f", `${i}${"y".repeat(i + 1)}`));
+        if (!asUser("a/w1", `cat ${dir}/f`).stdout.includes("y")) old++;
+      }
+      assert.ok(old > 0, "control: without desolate exec an old file is read");
+      const ours = asUser(
         "a/w1",
-        `cd /workspaces/acme/widgets/.worktrees/helper; old=0
-for i in $(seq 1 20); do
-  echo p$i > .n; mv .n f; [ "$(desolate exec helper -- cat f)" = p$i ] || old=$((old+1))
-  desolate exec helper -- sh -c "echo c$i > .n; mv .n f"; [ "$(cat f)" = c$i ] || old=$((old+1))
-done; rm f; echo old=$old`,
+        `cat > /tmp/seen.mjs <<'J'
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+process.chdir("${dir}");
+const there = (...c) => spawnSync("desolate", ["exec", "helper", "--", ...c], { encoding: "utf8" }).stdout;
+let old = 0;
+writeFileSync("f", ""); writeFileSync("g", "");
+for (let i = 0; i < 15; i++) {
+  const text = i + "z".repeat(i);
+  there("cat", "f");
+  writeFileSync(".n", text); renameSync(".n", "f");
+  if (there("cat", "f") !== text) old++;
+  readFileSync("g");
+  there("sh", "-c", 'printf %s "$1" > .m; mv .m g', "_", text);
+  if (readFileSync("g", "utf8") !== text) old++;
+}
+console.log("old", old);
+J
+node /tmp/seen.mjs; rm -f ${dir}/f ${dir}/g`,
       );
-      assert.equal(stale.stdout, "old=0\n", stale.stderr);
+      assert.equal(ours.stdout, "old 0\n", ours.stderr);
       // Closed by the one that started it, once nothing in it would be lost.
       assert.equal(asUser("a/w1", "desolate close helper").code, 0);
       assert.ok(

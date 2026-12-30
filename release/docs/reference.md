@@ -764,7 +764,7 @@ host:       the daemon checks the signature against w1's key, its age, that it w
   starter), and only to one socket in it, the exec server's (`workspace/exec-server.ts`). A page
   in the workspace's browser cannot make the request. The command ends with the connection.
 - **Why its files are never old.** A VM remembers a name on a share for about a second, so just
-  after another VM's edit it can read the old file (36 of 100 reads on the M1). The child
+  after another VM's edit it can read the old file (61 of 100 reads on the M1). The child
   forgets what it remembers before each command, and the asking side once it ended. Files
   the asking side changes while a command runs are said to the child, which touches them,
   so that a watcher there hears of them.

@@ -346,6 +346,7 @@ describe("T2 workspaces that start workspaces, in their own domain only", () => 
     assert.equal(asked.code, 0, asked.stderr);
     assert.match(asked.stdout, /notes is up: desolate exec notes -- /);
     assert.match(stack.desolate("list", "dev").stdout, /dev\/notes .* 1 GiB\) {2}started by w1\n/);
+    stack.desolate("domain", "dev", "spawn", "--max", "none");
     // More memory than the Mac has: --wait says so, and what the host answered.
     const huge = inside(
       "w1",

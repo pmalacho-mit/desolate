@@ -1925,13 +1925,14 @@ An agent that starts a workspace for its memory wants to edit here and run there
 are one share, so editing was already possible; running was not, and two things about the share
 would have made it worse than useless.
 
-**Old files.** virtiofs lets a guest keep a name it looked up for about a second. After an edit by
-rename (what editors do) the other VM read the old file in 36 of 100 reads made at once, and the
-parent read the child's old output in 39 of 40. An agent would fix a file, run the tests and see
-the old result. Dropping the remembered names before the command and after it leaves none (0 of
-150, both ways). Tried and not enough: making or removing a file beside it; listing its folder
-works, for that folder alone. The share is remounted as it is, which drops its names and nothing
-else of the VM's.
+**Old files.** virtiofs lets a guest keep a name it looked up for about a second. When a file was
+read, changed in the other VM by rename (what editors do) and read again by a `desolate exec`, 61
+of 100 reads were of the old file, in both directions. An agent would fix a file, run the tests
+and see the old result. The names are dropped before the command and, on the asking side, after
+it: 0 of 100, for about 10 ms a command. The share is remounted as it is, which drops its names
+and nothing else of the VM's. (A loop that did not read the file just before the change showed
+none either way: a test of this needs its control.) Tried and not enough: making or removing a
+file beside it; listing its folder works, for that folder alone.
 
 **Silent edits.** inotify does not cross VMs. The asking side watches the child's checkout while its
 command runs (the folders git tracks something in, not node_modules) and names what changed; the
