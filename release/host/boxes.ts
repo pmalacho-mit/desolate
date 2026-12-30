@@ -139,7 +139,7 @@ const inTurn = (script: string) => `(flock 9; ${script}) 9>~/.up`;
 /** A box's desolate, up: after a restart nothing runs there. `quick`: its root's VM is, at least. */
 const up = (quick = false) =>
   inTurn(
-    `${quick ? "systemctl is-active -q desolate-root 2>/dev/null || " : ""}desolate list >/dev/null 2>&1 || ${BOOTSTRAP}`,
+    `${quick ? "systemctl is-active -q desolate-root >/dev/null 2>&1 || " : ""}desolate list >/dev/null 2>&1 || ${BOOTSTRAP}`,
   );
 const unreached = (name: string, stderr: string, lost: string) =>
   refuse(
